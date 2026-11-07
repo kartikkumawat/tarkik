@@ -1,229 +1,385 @@
-# CodeGraph Engine: Comprehensive Systems & Operational Workflows
+# CodeGraph Engine – Complete System Workflow
 
-**Document ID:** CG-WORKFLOW-001  
-**Version:** 1.0  
-**Status:** Approved Specification  
-**Scope:** Core Engine, Incremental Synchronization, AI Retrieval, Storage, and Engineering Lifecycles  
+Based on the architectural specifications ([`code_flow.md`](code_flow.md) and [`code_flow_tech.md`](code_flow_tech.md)), CodeGraph Engine operates as an end-to-end intelligence pipeline that starts when a developer opens a repository and culminates when an AI assistant receives accurate, relevant, revision-aware code context.
 
----
+The system continuously coordinates three core workflow loops:
 
-## 1. Executive Summary & Workflow Taxonomy
-
-CodeGraph Engine operates as a continuous software intelligence layer between source code repositories and consuming AI agents or developers. To maintain high throughput without saturating CPU or memory, the system divides all operations into five primary execution workflows:
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                       CODEGRAPH ENGINE WORKFLOW TAXONOMY                    │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 1. Cold Ingestion & Indexing    │ Full repository scan, AST parse, graph    │
-│                                 │ generation, and Tantivy search indexing.  │
-├─────────────────────────────────┼───────────────────────────────────────────┤
-│ 2. Incremental Synchronization  │ Sub-50ms reactive updates on file edits   │
-│                                 │ via Tree-sitter InputEdit & Salsa.        │
-├─────────────────────────────────┼───────────────────────────────────────────┤
-│ 3. Progressive Context Retrieval│ 5-tier hierarchical context assembly for  │
-│                                 │ Model Context Protocol (MCP) clients.     │
-├─────────────────────────────────┼───────────────────────────────────────────┤
-│ 4. Change Impact Analysis       │ Graph reachability walking to determine   │
-│                                 │ affected functions, modules, and tests.   │
-├─────────────────────────────────┼───────────────────────────────────────────┤
-│ 5. Contributor & Quality Loop   │ High-speed validation, test gates,        │
-│                                 │ and memory safety verification.           │
-└─────────────────────────────────┴───────────────────────────────────────────┘
-```
+1. **Indexing Workflow:** Ingest, parse, analyze, and maintain the codebase graph.
+2. **AI Query Workflow:** Progressively retrieve and rank context for developer questions via MCP.
+3. **Change & Synchronization Workflow:** Manage real-time incremental edits, Git revisions, and historical graph deltas.
 
 ---
 
-## 2. Workflow 1: Cold Repository Ingestion & Full Indexing
+## 1. Overall System Workflow
 
-The cold ingestion workflow is triggered on the initial onboarding of a repository or when a complete rebuild of derived state is requested.
+The end-to-end lifecycle from raw repository files to AI assistant consumption:
 
 ```mermaid
 flowchart TD
-    A["Repository Root Path"] --> B["Phase 1: File Discovery (ignore crate)"]
-    B --> C{"Exclusion Rules & Size Cap (<20MB)?"}
-    C -- "Violates" --> D["Skip / Log Warning"]
-    C -- "Passes" --> E["Phase 2: Parallel BLAKE3 Content Hashing"]
-    E --> F["Phase 3: Language Registry Grammar Dispatch"]
-    F --> G["Phase 4: Tree-sitter Syntax Parsing (CST/AST)"]
-    G --> H["Phase 5: Scope & Symbol Extraction"]
-    H --> I["Phase 6: Reference & Dependency Resolution"]
-    I --> J["Phase 7: CFG & DFG Graph Construction"]
-    J --> K["Phase 8: Tantivy Full-Text Index Writer"]
-    J --> L["Phase 9: SQLite WAL Persistence & Zstd Snapshot"]
-    K --> M["Publish Completed Graph Revision"]
+    A["Developer Opens Project"] --> B["Repository Discovery"]
+    B --> C["Project Initialization"]
+    C --> D["File Scanner & Filtering"]
+    D --> E["Language Detection"]
+    E --> F["Incremental Parser (Tree-sitter)"]
+    F --> G["AST / CST Generation"]
+    G --> H["Semantic Analysis"]
+    H --> I["Symbol Resolution"]
+    I --> J["Dependency & Call Graph"]
+    J --> K["CFG & DFG Generation"]
+    K --> L["API, Database & Config Analysis"]
+    L --> M["Evidence & Confidence Validation"]
+    M --> N["Graph & Context Storage"]
+    N --> O["Revision Snapshot & Search Index"]
+    O --> P["Context Engine Ready"]
+    P --> Q["MCP Server"]
+    Q --> R["AI Assistant / Developer IDE"]
+```
+
+---
+
+## 2. Repository Initialization Workflow
+
+Triggered when onboarding a new repository or registering an existing workspace.
+
+```mermaid
+flowchart TD
+    A["Add Repository"] --> B["Validate Repository Path"]
+    B --> C{"Valid Project?"}
+    C -- "No" --> D["Return Validation Error"]
+    C -- "Yes" --> E["Generate Project ID"]
+    E --> F["Detect Git Repository"]
+    F --> G["Read Git Branch & Commit"]
+    G --> H["Scan Project Files (ignore crate)"]
+    H --> I["Apply Ignore Rules (.gitignore, .ignore)"]
+    I --> J["Detect Programming Languages"]
+    J --> K["Generate File Metadata"]
+    K --> L["Calculate Content Hashes (BLAKE3)"]
+    L --> M["Compare Existing Records"]
+    M --> N["Queue Changed Files"]
+    N --> O["Start Analysis Pipeline"]
+    O --> P["Create Initial Graph Revision"]
+```
+
+### Core Initialization Invariants
+- **Stable Project Identity:** Assign a deterministic UUID or content-derived ID for the workspace.
+- **Git Context Awareness:** Detect active `.git` metadata, branch name, and commit hash.
+- **File Hygiene & DoS Defense:** Automatically exclude binary files, build artifacts (`target/`, `node_modules/`, `dist/`), and files exceeding `20MB`.
+- **Language Identification:** Query file extensions and shebangs against the `LanguageRegistry` (Python, Rust, JavaScript, TypeScript, Go, Java).
+- **Revision Baseline:** Calculate BLAKE3 hashes to build the root revision snapshot (`RevisionId`).
+
+---
+
+## 3. Code Analysis Workflow
+
+The core intelligence pipeline that transforms syntax trees into semantic knowledge graphs.
+
+```mermaid
+flowchart TD
+    A["Source File"] --> B["Tree-sitter Parser"]
+    B --> C["AST / CST Generation"]
+    C --> D["Extract Symbols (Functions, Classes, Variables)"]
+    D --> E["Scope & Reference Analysis"]
+    E --> F["Resolve Symbols"]
+    F --> G["Build Call Graph"]
+    G --> H["Build Dependency Graph"]
+    H --> I["Build CFG (Control Flow Graph)"]
+    I --> J["Build DFG (Data Flow Graph)"]
+    J --> K["Framework Intelligence (API & DB Mapping)"]
+    K --> L["Configuration Mapping"]
+    L --> M["Attach Source Evidence & Byte Spans"]
+    M --> N["Validate Relationships & Invariants"]
+    N --> O{"Analysis Status"}
+    O -- "Success" --> P["Mark COMPLETE"]
+    O -- "Partial Ambiguity" --> Q["Mark PARTIAL"]
+    O -- "Fatal Syntax/Memory Error" --> R["Record Failure"]
+    P --> S["Publish Analysis Revision"]
+    Q --> S
+```
+
+### Strict Confidence Rule
+The analyzer **never** silently assumes an unresolved function call or dynamic invocation is confirmed. All graph relationships are tagged with confidence:
+- `Confidence::Confirmed`: Direct static resolution or compiler-proven binding.
+- `Confidence::Inferred`: Heuristic match, scope rule, or naming convention.
+- `Confidence::Unresolved`: Dynamic dispatch, monkey patching, or external unknown target.
+
+---
+
+## 4. AI Question & Context Retrieval Workflow
+
+Delivers task-relevant, token-budgeted code context to AI assistants.
+
+**Example Prompt:** *"Explain how file restoration works and identify possible failure points."*
+
+```mermaid
+flowchart TD
+    A["AI Sends Question Through MCP"] --> B["Query Classification"]
+    B --> C["Identify Query Mode"]
+    C --> D["Search Symbols & Files (Tantivy BM25)"]
+    D --> E["Identify Entry Points"]
+    E --> F["Retrieve Relevant Graph Nodes"]
+    F --> G["Traverse Dependencies & Call Paths"]
+    G --> H["Retrieve CFG / DFG Paths"]
+    H --> I["Find Database & API Relationships"]
+    I --> J["Retrieve Source Evidence (Line Ranges)"]
+    J --> K["Rank Relevant Context"]
+    K --> L["Apply Token Budget"]
+    L --> M{"Enough Context?"}
+    M -- "No" --> N["Mark Missing Context"]
+    M -- "Yes" --> O["Generate Context Bundle"]
+    N --> O
+    O --> P["Return Context ID & Revision"]
+    P --> Q["AI Generates Answer"]
+    Q --> R{"Need More Detail?"}
+    R -- "Yes" --> S["MCP expand_context"]
+    S --> F
+    R -- "No" --> T["Finish"]
+```
+
+### Retrieval Modes
+
+| Mode | Main Purpose | Focus Areas |
+| :--- | :--- | :--- |
+| `QUICK_SEARCH` | Find code symbols | Exact names, signatures, file paths |
+| `FUNCTION_UNDERSTANDING` | Explain functions | Parameters, docstrings, caller/callee signatures |
+| `EXECUTION_FLOW` | Trace execution | Complete call graphs, CFG branches, exit points |
+| `BUG_INVESTIGATION` | Investigate failures | Error handling blocks, exception paths, DFG variable states |
+| `IMPACT_ANALYSIS` | Find affected components | Reverse caller reachability, downstream dependents, tests |
+| `ARCHITECTURE_ANALYSIS` | Understand architecture | Level 1 & Level 2 modules, frameworks, entrypoints |
+| `DATABASE_ANALYSIS` | Trace database usage | Tables, models, SQL queries, transactional blocks |
+| `HISTORICAL_ANALYSIS` | Compare revisions | Graph deltas, changed symbols, Git commit diffs |
+
+> [!IMPORTANT]
+> **Progressive Retrieval Invariant:** Return Level 1–Level 3 context first. Expand into Level 4 (CFG/DFG) and Level 5 (Raw source code) only when the AI explicitly invokes `expand_context`.
+
+---
+
+## 5. Real-Time Code-Change Workflow
+
+Synchronizes incremental edits from VS Code / IDE in under 50ms without rebuilding unaffected modules.
+
+```mermaid
+flowchart TD
+    A["Developer Edits File"] --> B["Editor Change Event"]
+    B --> C["Update Document Version"]
+    C --> D["Update Incremental Syntax Tree (InputEdit)"]
+    D --> E["Identify Changed Regions"]
+    E --> F["Identify Affected Symbols"]
+    F --> G["Invalidate Dependent Analysis (Salsa)"]
+    G --> H["Recompute Symbol Metadata"]
+    H --> I["Recompute Affected CFG / DFG"]
+    I --> J["Update Call & Dependency Graph"]
+    J --> K["Validate New Graph Invariants"]
+    K --> L{"Valid Revision?"}
+    L -- "Yes" --> M["Publish New Graph Revision"]
+    M --> N["Update Search Index (Tantivy)"]
+    N --> O["Notify Context Engine Ready"]
+    L -- "No" --> P["Keep Previous Valid Revision"]
+    P --> Q["Mark Analysis Pending or Failed"]
+```
+
+### Analysis Lifecycle States
+1. `PENDING`: Change event queued, awaiting worker thread.
+2. `SYNTAX_UPDATED`: Tree-sitter incremental parse completed.
+3. `SEMANTIC_ANALYSIS_PENDING`: Salsa queries invalidated, recomputation underway.
+4. `PARTIAL`: Completed with some unresolved references.
+5. `COMPLETE`: All symbols and edges cleanly validated.
+6. `FAILED`: Fatal syntax or parser error; prior valid revision retained.
+
+*Rule:* Never expose partially updated or invalid graph data as a complete revision.
+
+---
+
+## 6. Historical Revision Workflow
+
+Preserves the relationship between source code evolution and generated intelligence.
+
+```mermaid
+flowchart TD
+    A["Git Commit or Graph Change"] --> B["Identify Revision (Git SHA / BLAKE3)"]
+    B --> C["Compare Previous Graph"]
+    C --> D["Detect Added Symbols"]
+    C --> E["Detect Removed Symbols"]
+    C --> F["Detect Modified Symbols"]
+    C --> G["Detect Relationship Changes"]
+    D & E & F & G --> H["Generate Graph Delta"]
+    H --> I["Store Delta (Zstd Compressed)"]
+    I --> J{"Checkpoint Required? (e.g. Every N Deltas)"}
+    J -- "Yes" --> K["Create Full Graph Snapshot"]
+    J -- "No" --> L["Continue Delta History"]
+    K --> M["Update Revision Mapping"]
     L --> M
+    M --> N["Update Historical Index"]
 ```
 
-### Detailed Execution Steps
+### Delta Storage Strategy
+- **Revision 100:** Initial full graph checkpoint.
+- **Revision 101:** Function modified (delta stored).
+- **Revision 102:** Dependency added (delta stored).
+- **Revision 103:** CFG branch updated (delta stored).
+- **Revision 104:** New full graph checkpoint.
 
-#### Step 1: Traversal & Boundary Validation (`codegraph-filesystem`)
-- **Action:** `ignore::WalkBuilder` scans the repository root in parallel.
-- **Safety Invariant:** Paths are checked against traversal escapes (`..`). Symlinks outside the repository root are ignored.
-- **Size Gating:** Files exceeding `20MB` are flagged as oversized to prevent denial-of-service memory exhaustion.
-- **Ignore Rules:** Honors `.gitignore`, `.ignore`, and built-in defaults (`.git/`, `target/`, `node_modules/`, `.venv/`).
-
-#### Step 2: Content Addressing & Hashing
-- **Action:** Rayon thread pool hashes files using BLAKE3 (`ContentHasher::hash_file`).
-- **Deduplication:** The resulting 256-bit hash generates a `RevisionId`. If an existing identical hash exists in the content-addressed cache, re-parsing is bypassed.
-
-#### Step 3: Syntax Parsing (`codegraph-parser`)
-- **Action:** Dispatches file buffers to the corresponding language parser (`tree_sitter::Parser`).
-- **Thread Isolation:** Each Rayon worker maintains its own thread-local `Parser` instance (Tree-sitter parsers are not thread-safe).
-- **Safety Guard:** Traversals use an explicit heap-allocated node stack or recursion depth counters bounded at `depth <= 256` to prevent stack overflow.
-
-#### Step 4: Semantic Extraction & Graph Synthesis (`codegraph-semantic`, `codegraph-graph`)
-- **Action:** Walks the AST to extract:
-  - Symbol definitions (`SymbolKind`: Function, Struct, Trait, Class, Enum).
-  - Scope boundaries and variable declarations.
-  - Call expressions, imports, and inheritance chains.
-- **Adjacency Construction:** Assigns integer `SymbolId(u64)` and records directed edges (`RelationshipKind`: `CALLS`, `IMPORTS`, `INHERITS`, `READS_FROM`, `WRITES_TO`).
-- **Confidence Assignment:** Directly resolved static references receive `Confidence::Confirmed`; dynamic or heuristic matches receive `Confidence::Inferred`.
-
-#### Step 5: Tantivy Indexing & SQLite Storage (`codegraph-search`, `codegraph-storage`)
-- **Action:** Documents containing `symbol_name`, `qualified_name`, `file_path`, and `docstring` are submitted to a dedicated `IndexWriter` thread.
-- **Persistence:** Metadata, graph entities, and revision tags are committed to SQLite in batch transactions with `PRAGMA journal_mode = WAL`.
+*Advantage:* Eliminates database bloat by storing lightweight graph deltas between checkpoints.
 
 ---
 
-## 3. Workflow 2: Incremental Synchronization & Live Editing
+## 7. Model Context Protocol (MCP) Integration Workflow
 
-Incremental synchronization handles real-time editor changes or filesystem modification events with sub-50ms latency.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Editor as IDE / File Watcher
-    participant Ingest as Change Event Processor
-    participant Parser as Tree-sitter Parser
-    participant Salsa as Salsa Database
-    participant Graph as Graph Engine
-    participant Store as SQLite / Tantivy
-
-    Editor->>Ingest: Send File Edit (Path, Byte Range, New Content)
-    Ingest->>Ingest: Debounce (15ms window) & Compute BLAKE3
-    Ingest->>Parser: Apply InputEdit(start_byte, old_end, new_end)
-    Parser->>Parser: Incremental Parse (reuses unchanged AST nodes)
-    Parser->>Salsa: Update Salsa Input (FileId, AST revision)
-    Salsa->>Salsa: Invalidate affected symbol queries only
-    Salsa->>Graph: Recompute affected CFG/DFG & Call Edges
-    Graph->>Store: Generate Graph Delta & Commit Transaction
-    Store-->>Editor: Acknowledge Sync (New RevisionId)
-```
-
-### Invariants for Incremental Correctness
-
-1. **Tree-sitter `InputEdit`:** Rather than re-parsing entire files on keystrokes, the editor or watcher provides byte ranges. Tree-sitter edits the existing `Tree` in $O(\log N)$ time.
-2. **Salsa Query Purity:** Queries in `codegraph-incremental` depend strictly on inputs. If a function's body changes without altering its signature, downstream dependents are not recomputed.
-3. **Graph Deltas:** Only altered nodes and edges are updated. In-memory `StableGraph` preserves node indices upon removals.
-
----
-
-## 4. Workflow 3: Progressive AI Context Retrieval (MCP)
-
-When an AI assistant or MCP client requests context for a query (e.g., *"How does the authentication middleware validate tokens?"*), CodeGraph generates a token-bounded, progressive bundle.
+Exposes CodeGraph Engine intelligence to external AI agents via standard MCP protocols.
 
 ```mermaid
 flowchart TD
-    Q["Natural Language Query / Symbol Request via MCP"] --> C["Step 1: Query Intent Classifier"]
-    C --> S["Step 2: Tantivy BM25 & Symbol Table Lookup"]
-    S --> EP["Step 3: Graph Entry Points Identified"]
-    EP --> T["Step 4: Hierarchical Context Assembly"]
-    
-    subgraph "5-Tier Progressive Budgeting"
-        T --> L1["Level 1: Project Overview (Frameworks, Architecture)"]
-        L1 --> L2["Level 2: Module & File Hierarchy"]
-        L2 --> L3["Level 3: Symbol Signatures & Docstrings"]
-        L3 --> L4["Level 4: Relationships (CFG, DFG, Call Paths)"]
-        L4 --> L5["Level 5: Exact Source Evidence (Line-Bounded Code)"]
+    A["AI Client"] --> B["Establish MCP Connection (stdio / HTTP)"]
+    B --> C["Discover Available Tools"]
+    C --> D["Receive Tool Request (JSON-RPC)"]
+    D --> E["Validate Arguments & Schema"]
+    E --> F["Check Project Security Permissions"]
+    F --> G{"Authorized?"}
+    G -- "No" --> H["Return Authorization Error"]
+    G -- "Yes" --> I["Route to Context API"]
+    I --> J["Query Graph & SQLite Database"]
+    J --> K["Build Structured JSON Response"]
+    K --> L["Attach Revision Hash & Evidence Spans"]
+    L --> M["Return MCP Result"]
+    M --> N["AI Uses Structured Context"]
+```
+
+### Initial Core MCP Tools
+
+| Tool | Function | Context Tier |
+| :--- | :--- | :--- |
+| `get_project_overview` | Project architecture, frameworks, entry points | Level 1 |
+| `search_symbols` | Search code symbols by name or docstring | Level 2 / 3 |
+| `get_function_context` | Function signatures, parameters, return types | Level 3 |
+| `get_call_graph` | Direct and transitive callers/callees | Level 4 |
+| `get_control_flow` | Function CFG branches, loops, exceptions | Level 4 |
+| `get_data_flow` | Variable definitions, mutations, def-use chains | Level 4 |
+| `get_source_code` | Exact line-bounded source evidence | Level 5 |
+| `build_context` | Complete task-specific multi-tier context | Level 1–5 |
+| `expand_context` | Deepen details for a specific node in bundle | Level 4–5 |
+| `get_function_history` | Historical changes and evolution across revisions | History |
+| `get_impact_analysis` | Affected functions, modules, and tests | Impact |
+| `get_analysis_status` | Current freshness and indexing state | Status |
+
+---
+
+## 8. Storage & Data Lifecycle Workflow
+
+Controls storage footprint across in-memory graphs, SQLite tables, and Tantivy indexes.
+
+```mermaid
+flowchart TD
+    A["Analysis Results"] --> B["Normalize Typed Records"]
+    B --> C["Generate Compact SymbolId / FileId"]
+    C --> D["Store Current Graph in SQLite (WAL Mode)"]
+    C --> E["Store Historical Deltas (Zstd)"]
+    C --> F["Store Source by SHA-256 / BLAKE3"]
+    C --> G["Update Tantivy Search Index"]
+    D & E & F & G --> H["Storage Manager Daemon"]
+    H --> I["Measure Disk Usage"]
+    I --> J{"Quota Exceeded?"}
+    J -- "No" --> K["Normal Operation"]
+    J -- "Yes" --> L["Evict Rebuildable Caches (ASTs, Temp Buffers)"]
+    L --> M["Compact Historical Deltas"]
+    M --> N["Remove Unreferenced Content Blobs"]
+    N --> O["Report Storage Accounting"]
+```
+
+### Storage Priorities
+1. **Current Graph Availability:** Current graph state must always remain directly accessible.
+2. **Snapshot + Delta Architecture:** Retain historical states via periodic snapshots and compressed deltas.
+3. **Content Deduplication:** Unchanged source files are deduplicated by BLAKE3 hash.
+4. **Rebuildable Cache Eviction:** AST caches and intermediate query tables can be evicted on disk pressure.
+5. **Preservation Guarantee:** Original source code and Git history are never altered or deleted by the engine.
+
+---
+
+## 9. Complete System Lifecycle
+
+Unified operational map illustrating the interaction between all subsystems:
+
+```mermaid
+flowchart TD
+    subgraph "External World"
+        Dev["Developer / Repository"]
+        IDE["Editor Change Events"]
+        AI["AI Assistant / MCP Client"]
     end
-    
-    L5 --> B["Step 5: Token Budget Enforcement (< Max Tokens)"]
-    B --> R["Step 6: Return Structured MCP Context Response"]
+
+    subgraph "Ingestion & Discovery"
+        RepoMgr["Repository Manager"]
+        Scanner["File Scanner & Filter"]
+    end
+
+    subgraph "Parsing & Semantics"
+        Parser["Parser Engine (Tree-sitter)"]
+        Semantic["Semantic Analyzer"]
+        Incr["Incremental Runtime (Salsa)"]
+    end
+
+    subgraph "Graph Intelligence"
+        GraphAnalysis["Graph Analysis Engine"]
+        CFG_DFG["CFG / DFG / Dependencies"]
+        Validator["Evidence Validator"]
+    end
+
+    subgraph "Storage & History"
+        Store["Persistence Layer (SQLite WAL + Zstd)"]
+        History["Revision Manager"]
+    end
+
+    subgraph "Context & External Interface"
+        Context["Context Intelligence Engine"]
+        MCP["MCP Server"]
+    end
+
+    Dev --> RepoMgr
+    RepoMgr --> Scanner
+    Scanner --> Parser
+    IDE --> Incr
+    Incr --> Parser
+    Parser --> Semantic
+    Semantic --> GraphAnalysis
+    GraphAnalysis --> CFG_DFG
+    CFG_DFG --> Validator
+    Validator --> Store
+    Store --> History
+    Store --> Context
+    History --> Context
+    AI <--> MCP
+    MCP <--> Context
+    Context -- "Answer Context" --> Dev
 ```
-
-### The 5 Progressive Retrieval Tiers
-
-| Tier | Context Level | Information Provided | Token Weight |
-| :--- | :--- | :--- | :--- |
-| **Level 1** | Project Context | Languages, frameworks, key architectural layers, database models, entry routes. | ~5% of budget |
-| **Level 2** | Module Context | File hierarchy, module responsibilities, exported interfaces. | ~10% of budget |
-| **Level 3** | Symbol Context | Function/method signatures, parameter names, return types, doc comments. | ~25% of budget |
-| **Level 4** | Relationship Context | Directed call chains (`A -> B -> C`), control-flow branches, data mutations. | ~35% of budget |
-| **Level 5** | Source Evidence | Line-bounded source snippets for critical path symbols with revision hashes. | ~25% of budget |
-
-> [!NOTE]
-> AI clients can query Level 1 through Level 3 first to understand high-level architecture before requesting expensive Level 4 and Level 5 evidence, reducing LLM context window consumption by up to 80%.
 
 ---
 
-## 5. Workflow 4: Change Impact Analysis
+## 10. Recommended Development Order & Milestones
 
-When a developer or PR modifies code, this workflow computes the exact blast radius.
+To manage complexity and validate performance early, implementation proceeds across 10 sequential phases:
 
-```mermaid
-flowchart LR
-    A["Modified Symbol / File"] --> B["Upstream Caller Walk (Reverse Reachability)"]
-    A --> C["Downstream Dependency Walk (Forward Reachability)"]
-    B --> D["Affected Service APIs & Entrypoints"]
-    C --> E["Affected Database Models & Side Effects"]
-    B & C --> F["Impacted Unit & Integration Tests"]
-    D & E & F --> G["Ranked Impact Report Bundle"]
-```
-
-1. **Seed Identification:** Identify changed `SymbolId`s via Git diff or editor range.
-2. **Reverse Call Walk:** Traverse `CALLS` and `IMPORTS` edges backward to discover all direct and transitive callers.
-3. **Data-Flow Walk:** Traverse `WRITES_TO` and `READS_FROM` edges to identify mutated shared state.
-4. **Test Linkage:** Traverse `TESTED_BY` relationships to identify exactly which test cases must be re-run.
+| Priority | Module | Deliverables & Expected Result |
+| :---: | :--- | :--- |
+| **1** | **Core + Context Schema** | Standardized data model (`SymbolId`, `Span`, `Confidence`, `ContextLevel`). |
+| **2** | **Filesystem & Parser** | Fast discovery (`ignore`), BLAKE3 hashing, Tree-sitter AST & symbol extraction. |
+| **3** | **Semantic Analyzer** | Scope analysis, reference resolution, and type inference. |
+| **4** | **Dependency Engine** | Caller/callee graphs and cross-module dependencies. |
+| **5** | **CFG / DFG Engine** | Execution paths, branches, exceptions, and data mutations. |
+| **6** | **Storage & History** | SQLite WAL persistence, Zstd delta compression, revision tagging. |
+| **7** | **Incremental Runtime** | Salsa dependency tracking and sub-50ms reactive updates. |
+| **8** | **Context Engine** | Progressive 5-tier context assembly and token budget enforcement. |
+| **9** | **MCP + Python SDK** | Model Context Protocol tools and free-threaded (PEP 703) Python bindings. |
+| **10** | **Impact Analysis + UI** | Change blast radius calculation and IDE integration lenses. |
 
 ---
 
-## 6. Workflow 5: Python SDK & Free-Threaded (PEP 703) Execution
+### Recommended First Milestone: Working Prototype
 
-In Python 3.13+, the Global Interpreter Lock (GIL) can be disabled (`python3.13t`). The Python SDK workflow ensures true multi-core parallel execution without data races:
+Focus on building a reliable end-to-end prototype before implementing complex CFG/DFG algorithms:
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant PyThread1 as Python Thread 1 (Core A)
-    participant PyThread2 as Python Thread 2 (Core B)
-    participant RustPy as codegraph-python (PyO3 0.22+)
-    participant Core as Engine Core (parking_lot::RwLock)
+1. **Open a Repository:** Scan and filter source files.
+2. **Parse & Extract:** Extract functions, classes, and signatures using Tree-sitter.
+3. **Resolve Calls:** Build basic caller/callee relationships.
+4. **Persist in SQLite:** Store nodes and edges with revision hashes.
+5. **Search & Retrieve:** Given a symbol query, return its definition, callers, callees, and line-bounded source evidence.
 
-    Note over PyThread1,PyThread2: No GIL Active (Free-Threaded CPython)
-    PyThread1->>RustPy: engine.query_symbol("TokenValidator")
-    PyThread2->>RustPy: engine.query_relationships("validate")
-    RustPy->>Core: Acquire Read Lock (Read-Shared)
-    RustPy->>Core: Acquire Read Lock (Read-Shared)
-    Core-->>RustPy: Symbol Match Data
-    Core-->>RustPy: Relationship Path Data
-    RustPy-->>PyThread1: Return Py<ContextBundle>
-    RustPy-->>PyThread2: Return Py<GraphView>
-```
-
-- **Thread-Safety Invariant:** All exported `#[pyclass]` types implement `Send + Sync`.
-- **Zero-Copy Serialization:** Bulk results are transmitted via Python `memoryview` / Arrow buffers rather than allocating individual Python objects per node.
-- **Asyncio Interop:** Asynchronous Python calls bridge to Tokio via `pyo3-async-runtimes::tokio::future_into_py`.
-
----
-
-## 7. Workflow 6: Contributor & Quality Engineering Loop
-
-Engineering standards for contributors and automated agents working on `codegraph-engine`:
-
-```mermaid
-flowchart TD
-    Edit["1. Edit Code in crates/* or apps/*"] --> Check["2. Fast Compile Check (cargo check --workspace --all-targets)"]
-    Check -- "Compile Error" --> Edit
-    Check -- "Clean" --> Test["3. Narrow Test Execution (cargo test -p <crate> <name>)"]
-    Test -- "Failure" --> Edit
-    Test -- "Pass" --> Safety["4. Security & Unsafe Audit (Verify // SAFETY: rationale)"]
-    Safety --> FullTest["5. Full Workspace Suite (cargo test --workspace)"]
-    FullTest --> Commit["6. Atomic Git Commit (Clean working tree)"]
-```
-
-### High-Speed Development Directives
-- **Check Before Build:** Always use `cargo check` for rapid feedback; avoid invoking full `cargo build` until linking an executable.
-- **Batch Cargo Calls:** Because Cargo locks the `target/` directory, batch commands (`cargo check && cargo test`).
-- **Narrow API Inspections:** Avoid scanning the entire `.cargo/registry`. Check `Cargo.toml` feature flags first, or inspect single crates using `cargo doc -p <crate> --no-deps`.
-- **Zero Warnings:** All commits must pass `#![deny(clippy::all, clippy::pedantic)]` and have complete rustdoc comments.
+> [!TIP]
+> **Architectural Decoupling:** Keep the core Rust engine decoupled from MCP, IDE extensions, and UI layers. All external interfaces should communicate strictly through stable Rust API boundaries and typed data contracts.
