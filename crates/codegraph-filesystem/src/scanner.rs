@@ -81,13 +81,15 @@ impl RepositoryScanner {
             .git_global(true)
             .git_exclude(true);
 
-        // Add custom ignore rules
+        // Add custom ignore rules across all configured exclusions
+        let mut overrides = ignore::overrides::OverrideBuilder::new(repo_root);
         for exclusion in &self.config.custom_exclusions {
-            let mut overrides = ignore::overrides::OverrideBuilder::new(repo_root);
             let _ = overrides.add(&format!("!{exclusion}"));
-            if let Ok(ov) = overrides.build() {
-                builder.overrides(ov);
-            }
+            let _ = overrides.add(&format!("!{exclusion}/**"));
+            let _ = overrides.add(&format!("!**/{exclusion}/**"));
+        }
+        if let Ok(ov) = overrides.build() {
+            builder.overrides(ov);
         }
 
         // Collect matching file paths
