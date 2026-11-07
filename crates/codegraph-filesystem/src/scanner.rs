@@ -152,3 +152,4 @@ mod tests {
         assert!(!files[0].revision.as_str().is_empty());
     }
 }
+

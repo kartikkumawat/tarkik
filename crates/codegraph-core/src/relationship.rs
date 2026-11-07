@@ -66,3 +66,4 @@ mod tests {
         assert_eq!(RelationshipKind::ReadsFrom.as_str(), "READS_FROM");
     }
 }
+

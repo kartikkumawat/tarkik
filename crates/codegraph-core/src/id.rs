@@ -142,3 +142,4 @@ mod tests {
         assert_eq!(rev.to_string(), hash.to_hex().as_str());
     }
 }
+

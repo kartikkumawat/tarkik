@@ -14,8 +14,11 @@ pub enum CoreError {
     /// Invalid byte or line span within source file.
     #[error("invalid span [{start} - {end}] for source length {len}")]
     InvalidSpan {
+        /// Starting byte offset.
         start: usize,
+        /// Ending byte offset.
         end: usize,
+        /// Total source file byte length.
         len: usize,
     },
 
@@ -27,3 +30,4 @@ pub enum CoreError {
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 }
+

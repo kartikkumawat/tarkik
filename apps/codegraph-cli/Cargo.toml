@@ -18,3 +18,4 @@ tracing-subscriber.workspace = true
 [[bin]]
 name = "codegraph"
 path = "src/main.rs"
+

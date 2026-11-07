@@ -14,12 +14,19 @@
 //! 5. Unknown information remains unknown.
 //! 6. Context retrieval must be progressive across 5 tiers.
 
+/// Confidence levels for extracted entities and relationships.
 pub mod confidence;
+/// The 5-level hierarchical context representation schema.
 pub mod context;
+/// Core domain error types.
 pub mod error;
+/// Unique identifiers (SymbolId, FileId, RevisionId).
 pub mod id;
+/// Directed graph relationship kinds.
 pub mod relationship;
+/// Source code position and span representations.
 pub mod span;
+/// Symbol classifications and visibility modifiers.
 pub mod symbol;
 
 // Re-exports for convenience
@@ -30,3 +37,4 @@ pub use id::{FileId, RevisionId, SymbolId};
 pub use relationship::RelationshipKind;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
+

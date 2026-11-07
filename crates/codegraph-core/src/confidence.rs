@@ -66,3 +66,4 @@ mod tests {
         assert_eq!(Confidence::Unresolved.score(), 0.0);
     }
 }
+
