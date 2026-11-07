@@ -1,0 +1,48 @@
+# .ignore: Read by ripgrep, fd, silversearcher-ag, and language servers
+# Ignores files from search index while allowing git tracking if needed
+
+# Build & compiled targets
+target/
+**/target/
+*.rlib
+*.rmeta
+*.so
+*.dll
+*.dylib
+*.pyd
+
+# Search and Database artifacts
+*.index/
+tantivy_data/
+*.sqlite
+*.sqlite3
+*.db
+*.wal
+
+# Test data & benchmarks
+fixtures/large/
+tests/fixtures/huge/
+benches/data/
+target/criterion/
+flamegraph.svg
+
+# Python virtualenvs & caches
+.venv/
+**/__pycache__/
+
+# Documentation build outputs
+docs/book/
+docs/build/
+target/doc/
+
+# Vendor & generated code
+vendor/
+node_modules/
+dist/
+
+# Raw binary dumps and crash logs
+*.log
+*.profdata
+*.profraw
+crash.dump
+

@@ -1,0 +1,30 @@
+# .ripgreprc - Ripgrep Configuration File
+# Sets intelligent defaults for ultra-fast code search in CodeGraph Engine
+
+# Smart case: search case-insensitively if all lowercase, sensitively if uppercase present
+--smart-case
+
+# Follow symlinks cautiously (disabled by default for speed and loop prevention)
+--no-follow
+
+# Search hidden files (except those ignored by .ignore / .rgignore)
+--hidden
+
+# Max columns to prevent terminal/context flooding on minified or packed lines
+--max-columns=300
+--max-columns-preview
+
+# Add custom type aliases for quick searches
+--type-add=rust:*.rs
+--type-add=python:*.py
+--type-add=schema:*.{sql,prisma,graphql}
+--type-add=config:*.{toml,json,yaml,yml}
+--type-add=docs:*.{md,markdown,adoc}
+
+# Color formatting (when interactive)
+--color=auto
+--colors=path:fg:magenta
+--colors=line:fg:green
+--colors=match:fg:red
+--colors=match:style:bold
+
