@@ -68,3 +68,4 @@ impl ParsedDeclaration {
         sig
     }
 }
+

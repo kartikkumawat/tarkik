@@ -37,13 +37,15 @@ Its primary objective is to provide developers and AI systems with accurate, str
 - **Version Control:** Git integration
 - **AI Integration:** Model Context Protocol (MCP)
 
-## Documentation
+## Documentation & Testing Reports
 
 - **Architecture Specification:** [docs/code_flow.md](docs/code_flow.md)
 - **Technical Design & Library Integration:** [docs/code_flow_tech.md](docs/code_flow_tech.md)
 - **Comprehensive Systems & Operational Workflows:** [docs/workflow.md](docs/workflow.md)
 - **Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md)
-- **Workload Benchmark & Testing Report:** [docs/testing/workload_testing_report.md](docs/testing/workload_testing_report.md)
+- **Master Benchmark & Testing Index:** [docs/testing/workload_testing_report.md](docs/testing/workload_testing_report.md)
+  - **Phase 1 Ingestion Report (5,000+ files):** [docs/testing/phase_1/phase_1_workload_testing_report.md](docs/testing/phase_1/phase_1_workload_testing_report.md)
+  - **Phase 2 Parser Stress Report (25,000+ lines):** [docs/testing/phase_2/phase_2_parsing_stress_report.md](docs/testing/phase_2/phase_2_parsing_stress_report.md)
 
 ## Design Principles
 
