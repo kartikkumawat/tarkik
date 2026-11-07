@@ -42,6 +42,8 @@ Its primary objective is to provide developers and AI systems with accurate, str
 - **Architecture Specification:** [docs/code_flow.md](docs/code_flow.md)
 - **Technical Design & Library Integration:** [docs/code_flow_tech.md](docs/code_flow_tech.md)
 - **Comprehensive Systems & Operational Workflows:** [docs/workflow.md](docs/workflow.md)
+- **Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md)
+- **Workload Benchmark & Testing Report:** [docs/testing/workload_testing_report.md](docs/testing/workload_testing_report.md)
 
 ## Design Principles
 

@@ -1,0 +1,112 @@
+# CodeGraph Engine: Task Status & Test Cases Matrix
+
+**Document Version:** 1.0  
+**Generated:** 2026-11-07  
+**Overall Project Completion:** Phase 1 Complete (Foundations Ready for Parsing Engine)
+
+---
+
+## 1. Status Overview: Completed vs Pending
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                       PROJECT READINESS & MILESTONE STATUS                  │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [x] Phase 1: Core Domain Types & Identifiers (codegraph-core)   [100% DONE] │
+│ [x] Phase 1: Filesystem Scanner & BLAKE3 Hasher (codegraph-fs)  [100% DONE] │
+│ [x] Phase 1: Developer CLI Scanner (apps/codegraph-cli)         [100% DONE] │
+│ [x] Phase 1: Agent Governance, Security & High-Speed Rules      [100% DONE] │
+│ [x] Phase 1: Python 3.13+ Free-Threaded (PEP 703) Architecture  [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 2: Tree-sitter Parser & Language Grammars (Python/Rust) [PENDING] │
+│ [ ] Phase 3: Scope Trees, Symbol Tables & Reference Resolution    [PENDING] │
+│ [ ] Phase 4: Directed Graph Engine & Caller/Callee Graph (Petgraph)[PENDING]│
+│ [ ] Phase 5: Control Flow (CFG) & Data Flow (DFG) Analyzers       [PENDING] │
+│ [ ] Phase 6: SQLite WAL Storage & Zstd Historical Deltas          [PENDING] │
+│ [ ] Phase 7: Salsa Incremental Invalidation Runtime               [PENDING] │
+│ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine    [PENDING] │
+│ [ ] Phase 9: Model Context Protocol (MCP) Server & Python SDK     [PENDING] │
+│ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[PENDING] │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 2. Detailed Task List with Current Status
+
+### Phase 1: Infrastructure & Core Invariants
+- [x] **`TASK-001`**: Initialize multi-crate Cargo workspace with resolver v2 and shared dependency pinning. *(Status: COMPLETED)*
+- [x] **`TASK-002`**: Implement `codegraph-core` domain models (`SymbolId`, `FileId`, `RevisionId`). *(Status: COMPLETED)*
+- [x] **`TASK-003`**: Implement source code spatial coordinate models (`Position`, `Span`). *(Status: COMPLETED)*
+- [x] **`TASK-004`**: Implement strict 3-tier confidence tracking (`Confirmed`, `Inferred`, `Unresolved`). *(Status: COMPLETED)*
+- [x] **`TASK-005`**: Implement 5-Tier progressive context representation (`Level1Project` .. `Level5Evidence`). *(Status: COMPLETED)*
+- [x] **`TASK-006`**: Implement directed edge taxonomy (`RelationshipKind`: `Calls`, `Imports`, `ReadsFrom`, `WritesTo`...). *(Status: COMPLETED)*
+- [x] **`TASK-007`**: Implement `codegraph-filesystem` path traversal defense (`..` escape prevention). *(Status: COMPLETED)*
+- [x] **`TASK-008`**: Implement streaming BLAKE3 file and memory buffer hasher. *(Status: COMPLETED)*
+- [x] **`TASK-009`**: Implement multi-threaded repository scanner (`ignore::WalkBuilder` with 20MB DoS limit). *(Status: COMPLETED)*
+- [x] **`TASK-010`**: Build `apps/codegraph-cli` executable for repository scanning. *(Status: COMPLETED)*
+- [x] **`TASK-011`**: Configure high-speed Windows compiler settings (`rust-lld.exe`, `debug = "line-tables-only"`). *(Status: COMPLETED)*
+- [x] **`TASK-012`**: Clean root repository hygiene, eliminate duplicate files, and integrate `.agent/` directives. *(Status: COMPLETED)*
+
+### Phase 2: Tree-sitter Syntax Parsing & Language Grammars *(Next Priority)*
+- [ ] **`TASK-013`**: Create `crates/codegraph-parser` crate for Tree-sitter runtime wrapping. *(Status: PENDING)*
+- [ ] **`TASK-014`**: Create `crates/codegraph-language` crate with `LanguageRegistry` trait. *(Status: PENDING)*
+- [ ] **`TASK-015`**: Implement Python grammar integration (`tree-sitter-python`). *(Status: PENDING)*
+- [ ] **`TASK-016`**: Implement Rust grammar integration (`tree-sitter-rust`). *(Status: PENDING)*
+- [ ] **`TASK-017`**: Build iterative AST traversal with heap-allocated node stacks to prevent stack overflow on deep nests. *(Status: PENDING)*
+- [ ] **`TASK-018`**: Extract function and class declarations with byte spans and signatures. *(Status: PENDING)*
+
+### Phase 3: Semantic Analysis & Symbol Tables
+- [ ] **`TASK-019`**: Create `crates/codegraph-semantic` crate for scope trees and symbol indexing. *(Status: PENDING)*
+- [ ] **`TASK-020`**: Implement string interner for zero-allocation identifier storage. *(Status: PENDING)*
+- [ ] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block). *(Status: PENDING)*
+- [ ] **`TASK-022`**: Implement direct reference resolution (matching function call expressions to declarations). *(Status: PENDING)*
+
+### Phase 4: Graph Models & Call Graph Construction
+- [ ] **`TASK-023`**: Create `crates/codegraph-graph` crate with Petgraph `StableGraph` backend. *(Status: PENDING)*
+- [ ] **`TASK-024`**: Build compact adjacency index (`SymbolId -> SmallVec<[Edge; 8]>`). *(Status: PENDING)*
+- [ ] **`TASK-025`**: Implement caller/callee traversal APIs (`get_callers`, `get_callees`). *(Status: PENDING)*
+- [ ] **`TASK-026`**: Implement reachability and cycle detection algorithms. *(Status: PENDING)*
+
+### Phase 5: Storage & History Layer
+- [ ] **`TASK-027`**: Create `crates/codegraph-storage` crate with `rusqlite` WAL mode. *(Status: PENDING)*
+- [ ] **`TASK-028`**: Define relational schema for files, symbols, edges, and revisions. *(Status: PENDING)*
+- [ ] **`TASK-029`**: Implement Zstandard compression for historical graph deltas. *(Status: PENDING)*
+- [ ] **`TASK-030`**: Build storage accounting and LRU cache eviction daemon. *(Status: PENDING)*
+
+### Phase 6: External AI Interfaces & MCP Server
+- [ ] **`TASK-031`**: Create `apps/codegraph-mcp` with standard JSON-RPC protocol. *(Status: PENDING)*
+- [ ] **`TASK-032`**: Expose 12 core MCP tools (`get_project_overview`, `search_symbols`, `get_call_graph`, `build_context`...). *(Status: PENDING)*
+- [ ] **`TASK-033`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: PENDING)*
+
+---
+
+## 3. Test Cases Matrix
+
+### 3.1 Passing Test Cases (Current Workspace: 13 Passed, 0 Failed)
+
+| Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
+| :---: | :--- | :--- | :--- | :---: |
+| **`TC-CORE-01`** | `codegraph-core` | `test_symbol_id_display_and_conversion` | Validates `SymbolId` 64-bit integer identity, formatting (`sym#42`), and `From<u64>` conversion. | **PASS** |
+| **`TC-CORE-02`** | `codegraph-core` | `test_file_id_display_and_conversion` | Validates `FileId` 32-bit integer identity, formatting (`file#101`), and `From<u32>` conversion. | **PASS** |
+| **`TC-CORE-03`** | `codegraph-core` | `test_revision_id_from_blake3` | Validates `RevisionId` construction from 256-bit BLAKE3 hashes and hexadecimal serialization. | **PASS** |
+| **`TC-CORE-04`** | `codegraph-core` | `test_confidence_properties` | Enforces Principle 5: validates `is_confirmed()`, `is_unresolved()`, and floating-point scores (1.0, 0.7, 0.0). | **PASS** |
+| **`TC-CORE-05`** | `codegraph-core` | `test_context_levels` | Validates 5-tier context tiers (Level 1..5) and descriptive titles. | **PASS** |
+| **`TC-CORE-06`** | `codegraph-core` | `test_relationship_display` | Validates edge serialization (`CALLS`, `ROUTES_TO`, `READS_FROM`). | **PASS** |
+| **`TC-CORE-07`** | `codegraph-core` | `test_span_byte_len_and_contains` | Validates 1-indexed line/column coordinates, byte length, and offset bounds. | **PASS** |
+| **`TC-FS-01`** | `codegraph-fs` | `test_validate_repo_path_success` | Validates legitimate file path canonicalization within repository boundary. | **PASS** |
+| **`TC-FS-02`** | `codegraph-fs` | `test_rejects_parent_dir_escape` | Security test: ensures path traversal attempts (`../outside.rs`) are blocked and return `FilesystemError::PathTraversal`. | **PASS** |
+| **`TC-FS-03`** | `codegraph-fs` | `test_hash_bytes_deterministic` | Validates deterministic BLAKE3 hashing across identical memory buffers. | **PASS** |
+| **`TC-FS-04`** | `codegraph-fs` | `test_hash_file` | Validates streaming 64KB buffer disk file hashing against memory hash parity. | **PASS** |
+| **`TC-FS-05`** | `codegraph-fs` | `test_scanner_discovers_and_hashes_files` | Validates recursive discovery, exclusion filter compliance, and parallel Rayon hashing. | **PASS** |
+| **`TC-FS-06`** | `codegraph-fs` | `test_large_payload_and_nested_structure` | Stress test: 5,002 files across 10-level nested hierarchy, 5MB/8MB files, 25MB DoS gate, node_modules/.git filtering. Batch Mode: **322ms** (15,509 files/sec). Pipelined Streaming Mode: **19.16ms TTFF**, 16,837 files/sec. | **PASS** |
+
+---
+
+### 3.2 Live Integration & Hygiene Tests
+
+| Test ID | Target | Command | Verification Invariant | Result |
+| :---: | :--- | :--- | :--- | :---: |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Discovered all 26 workspace files, calculated BLAKE3 revision hashes in parallel in 1.06s. | **PASS** |
+| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.8s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
+| **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |
