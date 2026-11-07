@@ -24,7 +24,7 @@ thiserror = "2.0"
 anyhow = "1.0"
 
 # Cryptographic hashing & content addressing
-blake3 = "1.5"
+blake3 = { version = "1.5", features = ["mmap", "rayon"] }
 
 # File discovery & ignore filtering
 ignore = "0.4"
