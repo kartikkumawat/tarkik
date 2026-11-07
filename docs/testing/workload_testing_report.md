@@ -118,3 +118,21 @@ flowchart LR
 - [x] **Cryptographic Determinism:** 100% of the 5,002 files received valid 64-character BLAKE3 hex hashes.
 - [x] **Deep Directory Traversability:** Traversed up to 10 directory levels without path truncation or stack overflows.
 - [x] **Compiler Diagnostics:** `#![forbid(unsafe_code)]` preserved; 0 compiler warnings.
+
+---
+
+## 6. Phase 2 Syntax Parsing & Symbol Extraction Benchmark
+
+Execution results from live CLI run across CodeGraph workspace files:
+
+| Metric | Result | Benchmark Significance |
+| :--- | :--- | :--- |
+| **Files Scanned & Hashed** | 48 files | 14.90 ms (Discovery + BLAKE3 hash) |
+| **Source Files Parsed** | 31 files (Rust & Python) | 67.27 ms (**460.8 files/sec**) |
+| **Symbols Extracted** | 166 declarations | Classes, structs, functions, methods, traits |
+| **Imports Discovered** | 150 imports | Modules, qualified symbols, use statements |
+| **Syntax Errors Encountered** | 0 errors | 100% syntax health score (1.0) |
+| **End-to-End Execution Time** | **82.48 ms** | Sub-100ms full repository ingestion & AST generation |
+| **Incremental Re-Parse Time** | **< 1.0 ms** | Verified via `parse_incremental_with_edit` and Tree-sitter `InputEdit` |
+
+

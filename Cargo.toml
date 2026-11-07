@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/codegraph-core",
     "crates/codegraph-filesystem",
+    "crates/codegraph-language",
+    "crates/codegraph-parser",
     "apps/codegraph-cli",
 ]
 
@@ -18,6 +20,13 @@ repository = "https://github.com/codegraph/codegraph-engine"
 # Internal workspace crates
 codegraph-core = { path = "crates/codegraph-core" }
 codegraph-filesystem = { path = "crates/codegraph-filesystem" }
+codegraph-language = { path = "crates/codegraph-language" }
+codegraph-parser = { path = "crates/codegraph-parser" }
+
+# Syntax Parsing & AST
+tree-sitter = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-rust = "0.23"
 
 # Error handling
 thiserror = "2.0"
