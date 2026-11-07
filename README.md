@@ -37,6 +37,12 @@ Its primary objective is to provide developers and AI systems with accurate, str
 - **Version Control:** Git integration
 - **AI Integration:** Model Context Protocol (MCP)
 
+## Documentation
+
+- **Architecture Specification:** [docs/code_flow.md](docs/code_flow.md)
+- **Technical Design & Library Integration:** [docs/code_flow_tech.md](docs/code_flow_tech.md)
+- **Comprehensive Systems & Operational Workflows:** [docs/workflow.md](docs/workflow.md)
+
 ## Design Principles
 
 1. Performance-first architecture with Rust-based processing.
