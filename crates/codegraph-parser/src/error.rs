@@ -37,3 +37,4 @@ pub enum ParserError {
     #[error("Parsing was cancelled")]
     Cancelled,
 }
+

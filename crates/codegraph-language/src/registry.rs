@@ -92,3 +92,4 @@ mod tests {
         assert!(!registry.is_supported_extension("cpp"));
     }
 }
+

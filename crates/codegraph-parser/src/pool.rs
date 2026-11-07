@@ -89,3 +89,4 @@ mod tests {
         assert_eq!(parsed2.declarations[0].name, "second");
     }
 }
+

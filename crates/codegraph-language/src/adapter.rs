@@ -115,3 +115,4 @@ pub trait LanguageAdapter: Send + Sync {
     /// Extracts import information if the node is an import statement.
     fn extract_import<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<ImportInfo>;
 }
+

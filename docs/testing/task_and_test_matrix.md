@@ -87,7 +87,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 27 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 29 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -118,6 +118,8 @@
 | **`TC-PIPE-01`** | `codegraph-parser` | `test_streaming_ingestion_to_parser_pipeline` | End-to-end integration: streams files from `scan_repository_streaming` directly into `ParserPool` and extracts 6 declarations. | **PASS** |
 | **`TC-PIPE-02`** | `codegraph-parser` | `test_incremental_reparsing_efficiency` | Validates sub-millisecond incremental re-parsing using `parse_incremental_with_edit` and Tree-sitter `InputEdit`. | **PASS** |
 | **`TC-PIPE-03`** | `codegraph-parser` | `test_syntax_error_resilience` | Validates error tolerance: extracts valid declarations from broken code while capturing `SyntaxError` span and health score. | **PASS** |
+| **`TC-PARSE-07`** | `codegraph-parser` | `test_stress_25k_lines_rust_file` | Stress test: parses **25,118 lines** of Rust in 371ms (**67,694 lines/sec**), extracts 3,044 symbols, and re-parses incrementally in 177ms. | **PASS** |
+| **`TC-PARSE-08`** | `codegraph-parser` | `test_stress_25k_lines_python_file` | Stress test: parses **25,100 lines** of Python in 475ms (**52,771 lines/sec**), extracts 4,780 symbols with 100% syntax health. | **PASS** |
 
 ---
 

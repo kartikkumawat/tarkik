@@ -88,3 +88,4 @@ mod tests {
         assert_eq!(SupportedLanguage::from_path(Path::new("Cargo.lock")), None);
     }
 }
+
