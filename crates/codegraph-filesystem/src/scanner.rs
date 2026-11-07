@@ -157,6 +157,79 @@ impl RepositoryScanner {
 
         Ok(files)
     }
+
+    /// Streams discovered and hashed files through a bounded channel as they are found.
+    ///
+    /// Enables downstream pipeline stages (parsing, AST generation) to begin
+    /// executing immediately without waiting for the full repository traversal to complete.
+    /// Memory consumption is strictly bounded by the channel capacity.
+    pub fn scan_repository_streaming(
+        &self,
+        repo_root: &Path,
+        sender: crossbeam_channel::Sender<DiscoveredFile>,
+    ) -> Result<usize, FilesystemError> {
+        if !repo_root.is_dir() {
+            return Err(FilesystemError::InvalidRepositoryRoot(repo_root.to_path_buf()));
+        }
+
+        let mut builder = WalkBuilder::new(repo_root);
+        builder
+            .follow_links(self.config.follow_symlinks)
+            .hidden(true)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true);
+
+        let mut overrides = ignore::overrides::OverrideBuilder::new(repo_root);
+        for exclusion in &self.config.custom_exclusions {
+            let _ = overrides.add(&format!("!{exclusion}"));
+            let _ = overrides.add(&format!("!{exclusion}/**"));
+            let _ = overrides.add(&format!("!**/{exclusion}/**"));
+        }
+        if let Ok(ov) = overrides.build() {
+            builder.overrides(ov);
+        }
+
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_size = self.config.max_file_size_bytes;
+
+        let walker = builder.build_parallel();
+        walker.run(|| {
+            let tx = sender.clone();
+            let count = Arc::clone(&counter);
+
+            Box::new(move |entry_res| {
+                if let Ok(entry) = entry_res {
+                    let is_file = entry.file_type().map_or(false, |ft| ft.is_file());
+                    if is_file {
+                        if let Ok(metadata) = entry.metadata() {
+                            let size = metadata.len();
+                            if size <= max_size {
+                                let path = entry.path();
+                                if let Ok((_, revision)) = ContentHasher::hash_file(path) {
+                                    let relative_path = normalize_relative_path(repo_root, path);
+                                    let file = DiscoveredFile {
+                                        absolute_path: path.to_path_buf(),
+                                        relative_path,
+                                        size_bytes: size,
+                                        revision,
+                                    };
+                                    if tx.send(file).is_ok() {
+                                        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
+
+        drop(sender);
+
+        Ok(counter.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 impl Default for RepositoryScanner {
