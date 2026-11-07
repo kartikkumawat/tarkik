@@ -88,3 +88,19 @@ This document serves as the persistent memory and institutional knowledge base f
 - **Solution & Idiom:** Execute `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;` on connection setup. WAL mode allows concurrent readers alongside a single writer.
 - **Inferred Rule:** All SQLite connections in `codegraph-storage` must initialize with WAL mode and appropriate busy timeouts.
 
+---
+
+### [2026-11-08] [PARSER] Tree-sitter Incremental Parsing Requires InputEdit on Byte Length Changes
+- **Problem:** Re-parsing modified code with `parser.parse(new_code, Some(&old_tree))` produced truncated identifier names (e.g., `"compute_tot"` instead of `"compute_total"`).
+- **Root Cause:** When an `old_tree` is provided without prior modification, Tree-sitter assumes all node byte offsets in the old tree remain valid. If the edit altered token byte lengths, Tree-sitter reuses cached CST nodes with the old byte lengths, slicing corrupted substrings.
+- **Solution & Idiom:** Always apply `old_tree.edit(&InputEdit { start_byte, old_end_byte, new_end_byte, start_position, old_end_position, new_end_position })` before passing `Some(&old_tree)` to `parser.parse(...)`. When incremental range deltas are unavailable, pass `None` to force a clean, safe re-parse.
+- **Inferred Rule:** Never pass an un-edited `old_tree` to `parse_incremental` when source code offsets have shifted.
+
+---
+
+### [2026-11-08] [PARSER] Thread-Safe Multi-Core AST Parsing via ParserPool
+- **Problem:** `tree_sitter::Parser` is not thread-safe (`!Sync`) and allocating a new parser per file in Rayon work-stealing loops causes redundant C memory allocations.
+- **Root Cause:** Tree-sitter's internal C state requires thread-exclusive access and non-trivial allocation overhead per parser instance.
+- **Solution & Idiom:** Wrap parsers in a language-indexed `ParserPool` using `parking_lot::Mutex<Vec<CodeGraphParser>>`. Worker threads checkout a warm parser in $O(1)$ and return it after AST construction.
+- **Inferred Rule:** Always use `ParserPool::with_parser` or thread-local storage for parallel AST parsing.
+

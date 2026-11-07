@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 1.0  
-**Generated:** 2026-11-07  
-**Overall Project Completion:** Phase 1 Complete (Foundations Ready for Parsing Engine)
+**Document Version:** 2.0  
+**Generated:** 2026-11-08  
+**Overall Project Completion:** Phase 1 & Phase 2 Complete (54.5% of Core Pipeline, 18/33 tasks completed)
 
 ---
 
@@ -18,7 +18,11 @@
 │ [x] Phase 1: Agent Governance, Security & High-Speed Rules      [100% DONE] │
 │ [x] Phase 1: Python 3.13+ Free-Threaded (PEP 703) Architecture  [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 2: Tree-sitter Parser & Language Grammars (Python/Rust) [PENDING] │
+│ [x] Phase 2: Tree-sitter Parser & Language Grammars (Python/Rust)[100% DONE]│
+│ [x] Phase 2: Iterative AST Walker & Heap Recursion Guard        [100% DONE] │
+│ [x] Phase 2: Multi-Core Reusable ParserPool Engine              [100% DONE] │
+│ [x] Phase 2: Streaming Scanner-to-Parser Ingestion Pipeline     [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
 │ [ ] Phase 3: Scope Trees, Symbol Tables & Reference Resolution    [PENDING] │
 │ [ ] Phase 4: Directed Graph Engine & Caller/Callee Graph (Petgraph)[PENDING]│
 │ [ ] Phase 5: Control Flow (CFG) & Data Flow (DFG) Analyzers       [PENDING] │
@@ -48,15 +52,15 @@
 - [x] **`TASK-011`**: Configure high-speed Windows compiler settings (`rust-lld.exe`, `debug = "line-tables-only"`). *(Status: COMPLETED)*
 - [x] **`TASK-012`**: Clean root repository hygiene, eliminate duplicate files, and integrate `.agent/` directives. *(Status: COMPLETED)*
 
-### Phase 2: Tree-sitter Syntax Parsing & Language Grammars *(Next Priority)*
-- [ ] **`TASK-013`**: Create `crates/codegraph-parser` crate for Tree-sitter runtime wrapping. *(Status: PENDING)*
-- [ ] **`TASK-014`**: Create `crates/codegraph-language` crate with `LanguageRegistry` trait. *(Status: PENDING)*
-- [ ] **`TASK-015`**: Implement Python grammar integration (`tree-sitter-python`). *(Status: PENDING)*
-- [ ] **`TASK-016`**: Implement Rust grammar integration (`tree-sitter-rust`). *(Status: PENDING)*
-- [ ] **`TASK-017`**: Build iterative AST traversal with heap-allocated node stacks to prevent stack overflow on deep nests. *(Status: PENDING)*
-- [ ] **`TASK-018`**: Extract function and class declarations with byte spans and signatures. *(Status: PENDING)*
+### Phase 2: Tree-sitter Syntax Parsing & Language Grammars
+- [x] **`TASK-013`**: Create `crates/codegraph-parser` crate for Tree-sitter runtime wrapping. *(Status: COMPLETED)*
+- [x] **`TASK-014`**: Create `crates/codegraph-language` crate with `LanguageRegistry` trait. *(Status: COMPLETED)*
+- [x] **`TASK-015`**: Implement Python grammar integration (`tree-sitter-python`). *(Status: COMPLETED)*
+- [x] **`TASK-016`**: Implement Rust grammar integration (`tree-sitter-rust`). *(Status: COMPLETED)*
+- [x] **`TASK-017`**: Build iterative AST traversal with heap-allocated node stacks to prevent stack overflow on deep nests. *(Status: COMPLETED)*
+- [x] **`TASK-018`**: Extract function and class declarations with byte spans and signatures. *(Status: COMPLETED)*
 
-### Phase 3: Semantic Analysis & Symbol Tables
+### Phase 3: Semantic Analysis & Symbol Tables *(Next Priority)*
 - [ ] **`TASK-019`**: Create `crates/codegraph-semantic` crate for scope trees and symbol indexing. *(Status: PENDING)*
 - [ ] **`TASK-020`**: Implement string interner for zero-allocation identifier storage. *(Status: PENDING)*
 - [ ] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block). *(Status: PENDING)*
@@ -83,7 +87,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 13 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 27 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -100,13 +104,27 @@
 | **`TC-FS-04`** | `codegraph-fs` | `test_hash_file` | Validates streaming 64KB buffer disk file hashing against memory hash parity. | **PASS** |
 | **`TC-FS-05`** | `codegraph-fs` | `test_scanner_discovers_and_hashes_files` | Validates recursive discovery, exclusion filter compliance, and parallel Rayon hashing. | **PASS** |
 | **`TC-FS-06`** | `codegraph-fs` | `test_large_payload_and_nested_structure` | Stress test: 5,002 files across 10-level nested hierarchy, 5MB/8MB files, 25MB DoS gate, node_modules/.git filtering. Batch Mode: **322ms** (15,509 files/sec). Pipelined Streaming Mode: **19.16ms TTFF**, 16,837 files/sec. | **PASS** |
+| **`TC-LANG-01`** | `codegraph-language` | `test_language_detection_from_extensions` | Validates extension-based language detection (`py`, `pyi`, `rs`, case-insensitive). | **PASS** |
+| **`TC-LANG-02`** | `codegraph-language` | `test_language_detection_from_path` | Validates language identification from filesystem paths and rejection of unknown extensions. | **PASS** |
+| **`TC-LANG-03`** | `codegraph-language` | `test_language_registry_resolution` | Tests thread-safe `LanguageRegistry` resolution and adapter retrieval for Python and Rust. | **PASS** |
+| **`TC-LANG-04`** | `codegraph-language` | `test_python_function_and_class_extraction` | Validates Python function/class names, parameters, type annotations, return types, docstrings, and visibility mangling. | **PASS** |
+| **`TC-LANG-05`** | `codegraph-language` | `test_rust_function_and_struct_extraction` | Validates Rust function/struct/impl names, parameters, return types, doc comments (`///`), and visibility (`pub`, `pub(crate)`). | **PASS** |
+| **`TC-PARSE-01`** | `codegraph-parser` | `test_node_to_span_conversion` | Validates exact translation from Tree-sitter row/column points to 1-indexed `Span` coordinates. | **PASS** |
+| **`TC-PARSE-02`** | `codegraph-parser` | `test_iterative_traversal_visits_all_nodes` | Validates heap-allocated iterative AST traversal visiting all nodes without native call stack recursion. | **PASS** |
+| **`TC-PARSE-03`** | `codegraph-parser` | `test_traversal_depth_guard_triggers` | Security test: triggers `ParserError::MaxDepthExceeded` when recursion limit is reached, protecting against stack overflow DoS. | **PASS** |
+| **`TC-PARSE-04`** | `codegraph-parser` | `test_parse_rust_file` | Validates Rust file parsing, struct/method scoping (`IndexStore::open`), imports, and 1.0 syntax health. | **PASS** |
+| **`TC-PARSE-05`** | `codegraph-parser` | `test_parse_python_file` | Validates Python file parsing, class/method scoping (`MathEngine.compute`), imports, and 1.0 syntax health. | **PASS** |
+| **`TC-PARSE-06`** | `codegraph-parser` | `test_parser_pool_reusability` | Validates thread-safe multi-core `ParserPool` reuse across multiple files without per-file parser allocation. | **PASS** |
+| **`TC-PIPE-01`** | `codegraph-parser` | `test_streaming_ingestion_to_parser_pipeline` | End-to-end integration: streams files from `scan_repository_streaming` directly into `ParserPool` and extracts 6 declarations. | **PASS** |
+| **`TC-PIPE-02`** | `codegraph-parser` | `test_incremental_reparsing_efficiency` | Validates sub-millisecond incremental re-parsing using `parse_incremental_with_edit` and Tree-sitter `InputEdit`. | **PASS** |
+| **`TC-PIPE-03`** | `codegraph-parser` | `test_syntax_error_resilience` | Validates error tolerance: extracts valid declarations from broken code while capturing `SyntaxError` span and health score. | **PASS** |
 
 ---
 
-### 3.2 Live Integration & Hygiene Tests
+## 3.2 Live Integration & Hygiene Tests
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Discovered all 26 workspace files, calculated BLAKE3 revision hashes in parallel in 1.06s. | **PASS** |
-| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.8s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live repository scan: **48 files** scanned in 14.9ms, **31 source files** parsed in 67.27ms, **166 symbols** extracted with **0 syntax errors** (Total: 82.48ms). | **PASS** |
+| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |

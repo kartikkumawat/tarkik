@@ -1,0 +1,24 @@
+[package]
+name = "codegraph-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tree-sitter parser runtime, iterative heap AST traversal, and declaration extractor for CodeGraph Engine"
+
+[dependencies]
+codegraph-core = { workspace = true }
+codegraph-filesystem = { workspace = true }
+codegraph-language = { workspace = true }
+thiserror = { workspace = true }
+tree-sitter = { workspace = true }
+smallvec = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rayon = { workspace = true }
+crossbeam-channel = { workspace = true }
