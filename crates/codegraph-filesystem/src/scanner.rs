@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use ignore::WalkBuilder;
-use rayon::prelude::*;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use codegraph_core::RevisionId;
 use crate::error::FilesystemError;
@@ -49,7 +50,24 @@ impl Default for ScannerConfig {
     }
 }
 
-/// Discovers and hashes source files within a repository root.
+/// Thread-local collector that flushes its batch to the shared vector on drop.
+struct ParallelCollector<'a> {
+    repo_root: &'a Path,
+    max_file_size: u64,
+    local_batch: Vec<DiscoveredFile>,
+    shared_results: Arc<Mutex<Vec<DiscoveredFile>>>,
+}
+
+impl<'a> Drop for ParallelCollector<'a> {
+    fn drop(&mut self) {
+        if !self.local_batch.is_empty() {
+            let mut guard = self.shared_results.lock();
+            guard.append(&mut self.local_batch);
+        }
+    }
+}
+
+/// Discovers and hashes source files within a repository root using multi-core parallel walking.
 pub struct RepositoryScanner {
     config: ScannerConfig,
 }
@@ -67,7 +85,7 @@ impl RepositoryScanner {
         Self { config }
     }
 
-    /// Recursively scan repository root, filtering and computing BLAKE3 hashes in parallel.
+    /// Recursively scan repository root, filtering and computing BLAKE3 hashes with parallel work-stealing.
     pub fn scan_repository(&self, repo_root: &Path) -> Result<Vec<DiscoveredFile>, FilesystemError> {
         if !repo_root.is_dir() {
             return Err(FilesystemError::InvalidRepositoryRoot(repo_root.to_path_buf()));
@@ -92,39 +110,52 @@ impl RepositoryScanner {
             builder.overrides(ov);
         }
 
-        // Collect matching file paths
-        let mut raw_paths = Vec::new();
-        for entry_res in builder.build() {
-            let entry = entry_res.map_err(|e| FilesystemError::Traversal(e.to_string()))?;
-            let path = entry.path();
+        let shared_results = Arc::new(Mutex::new(Vec::new()));
+        let max_size = self.config.max_file_size_bytes;
 
-            if path.is_file() {
-                if let Ok(metadata) = entry.metadata() {
-                    let size = metadata.len();
-                    if size <= self.config.max_file_size_bytes {
-                        raw_paths.push((path.to_path_buf(), size));
+        // Multi-threaded work-stealing parallel walker: discovers and hashes simultaneously across CPU cores
+        let walker = builder.build_parallel();
+        walker.run(|| {
+            let mut collector = ParallelCollector {
+                repo_root,
+                max_file_size: max_size,
+                local_batch: Vec::with_capacity(512),
+                shared_results: Arc::clone(&shared_results),
+            };
+
+            Box::new(move |entry_res| {
+                if let Ok(entry) = entry_res {
+                    let is_file = entry.file_type().map_or(false, |ft| ft.is_file());
+                    if is_file {
+                        if let Ok(metadata) = entry.metadata() {
+                            let size = metadata.len();
+                            if size <= collector.max_file_size {
+                                let path = entry.path();
+                                if let Ok((_, revision)) = ContentHasher::hash_file(path) {
+                                    let relative_path = normalize_relative_path(collector.repo_root, path);
+                                    collector.local_batch.push(DiscoveredFile {
+                                        absolute_path: path.to_path_buf(),
+                                        relative_path,
+                                        size_bytes: size,
+                                        revision,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        }
-
-        // Hash files in parallel with Rayon
-        let files: Result<Vec<DiscoveredFile>, FilesystemError> = raw_paths
-            .into_par_iter()
-            .map(|(abs_path, size_bytes)| {
-                let (_, revision) = ContentHasher::hash_file(&abs_path)?;
-                let relative_path = normalize_relative_path(repo_root, &abs_path);
-
-                Ok(DiscoveredFile {
-                    absolute_path: abs_path,
-                    relative_path,
-                    size_bytes,
-                    revision,
-                })
+                ignore::WalkState::Continue
             })
-            .collect();
+        });
 
-        files
+        let mut files = Arc::try_unwrap(shared_results)
+            .map(|mutex| mutex.into_inner())
+            .unwrap_or_else(|arc| arc.lock().clone());
+
+        // Sort by relative path for deterministic ordering across runs
+        files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+        Ok(files)
     }
 }
 

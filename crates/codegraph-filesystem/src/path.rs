@@ -47,19 +47,18 @@ pub fn validate_repo_path(repo_root: &Path, target_path: &Path) -> Result<PathBu
 }
 
 /// Normalizes path slashes to forward slashes for consistent cross-platform keys.
+#[inline]
 pub fn normalize_relative_path(repo_root: &Path, absolute_path: &Path) -> String {
     let relative = absolute_path
         .strip_prefix(repo_root)
         .unwrap_or(absolute_path);
 
-    let mut normalized = String::new();
-    for (i, comp) in relative.components().enumerate() {
-        if i > 0 {
-            normalized.push('/');
-        }
-        normalized.push_str(&comp.as_os_str().to_string_lossy());
+    let s = relative.to_string_lossy();
+    if s.contains('\\') {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
     }
-    normalized
 }
 
 #[cfg(test)]
