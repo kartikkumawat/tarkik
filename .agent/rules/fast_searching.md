@@ -1,6 +1,6 @@
 # Fast Searching & Workspace Navigation Guide
 
-When working in `codegraph-engine`, you are navigating an engine that will contain multiple crates, complex syntax trees, and extensive specifications. Following these search rules ensures queries are answered in milliseconds without reading unnecessary files.
+When working in `codegraph-engine`, you are navigating an engine that contains multiple crates, complex syntax trees, and extensive specifications. Following these search rules ensures queries are answered in milliseconds without reading unnecessary files.
 
 ---
 
@@ -34,14 +34,59 @@ When working in `codegraph-engine`, you are navigating an engine that will conta
 
 ---
 
-## 2. Multi-Crate Navigation Patterns
+## 2. Fast Replacements for Common Agent Tasks
+
+Avoid full builds when a check is enough, never scan `target/` or the cargo registry blindly, and look up one crate and one symbol at a time.
+
+| Task | Slow | Fast |
+|---|---|---|
+| Check if code compiles | `cargo build` | `cargo check` (skips codegen, 2-5x faster) |
+| Lint | full build, then read | `cargo clippy --message-format=short` |
+| Run tests | `cargo test` (everything) | `cargo test -p <crate> <test_name>` or `cargo nextest run` |
+| Search code | `Get-ChildItem -Recurse` | `rg -n "fn name" -g "*.rs" -g "!target"` |
+| List source files | recursive scan | `git ls-files "*.rs"` |
+| Project structure | opening every folder | `cargo metadata --no-deps --format-version 1` |
+| Dependency list | reading `Cargo.lock` | `cargo tree --depth 1` |
+| Why a crate is included | manual search | `cargo tree -i <crate>` |
+| Duplicate versions | manual search | `cargo tree -d` |
+| Crate info and version | web browsing | `cargo info <crate>` |
+| Format check | rewriting files | `cargo fmt --check` |
+| Rebuild on change | rerunning by hand | `bacon` or `cargo watch -x check` |
+| Clean disk | `Remove-Item target` | `cargo clean` or `rd /s /q target` |
+
+---
+
+## 3. How the Agent Learns a Crate's API Without Scanning
+
+1. **Compiler & rust-analyzer Diagnostics:**
+   `cargo check` errors usually name the exact method, trait, or import. A failed check serves as a precise lookup.
+2. **Read Single Crate Source Only in Registry:**
+   ```cmd
+   :: find crate folder once
+   dir /b "%USERPROFILE%\.cargo\registry\src\*\tokio-*"
+   :: then search inside that single crate only
+   rg -n "pub fn spawn" "%USERPROFILE%\.cargo\registry\src\index.crates.io-*\tokio-*\src"
+   ```
+   *Never run `rg` across the entire `.cargo\registry`.*
+3. **Generate Local Docs for One Crate:**
+   ```cmd
+   cargo doc -p <crate> --no-deps
+   ```
+4. **Use docs.rs & Crate `examples/`:**
+   For API usage, `docs.rs/<crate>/<version>` and the crate's `examples/` folder provide canonical usage patterns.
+5. **Inspect `Cargo.toml` First:**
+   Verify versions and feature flags first. Missing feature flags are the #1 cause of "function not found" compiler errors.
+
+---
+
+## 4. Multi-Crate Navigation Patterns
 
 When looking for specific subsystems:
-- Core types (`SymbolId`, `Span`, `Confidence`) -> `crates/codegraph-core/`
+- Core types (`SymbolId`, `Span`, `Confidence`, `ContextLevel`) -> `crates/codegraph-core/`
+- Filesystem discovery & BLAKE3 hashing -> `crates/codegraph-filesystem/`
 - Tree-sitter parsers & AST models -> `crates/codegraph-parser/` and `crates/codegraph-language/`
 - Salsa incremental queries -> `crates/codegraph-incremental/`
-- Graph traversal & Petgraph -> `crates/codegraph-graph/`
+- Graph models & Petgraph -> `crates/codegraph-graph/`
 - Tantivy search index -> `crates/codegraph-search/`
 - SQLite & Zstd persistence -> `crates/codegraph-storage/`
 - MCP server handlers -> `apps/codegraph-mcp/`
-

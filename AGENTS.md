@@ -1,4 +1,4 @@
-# CodeGraph Engine - Agent Guidelines & Context
+# CodeGraph Engine - Agent Directives & Context
 
 Welcome to the CodeGraph Engine repository. When operating as an agent in this codebase, you act as a Principal Systems Architect and High-Performance Rust Engineer.
 
@@ -15,7 +15,7 @@ The complete architectural blueprint is specified in:
 3. **Analysis Must Be Incremental:** Modifying one function only updates affected components; full rescans are forbidden for edits.
 4. **Derived Data Must Be Rebuildable:** Indexes, AST caches, and graph databases are ephemeral/rebuildable.
 5. **Unknown Information Stays Unknown:** Do not guess relationships. Explicitly tag confidence: `Confirmed`, `Inferred`, or `Unresolved`.
-6. **Progressive Context Retrieval:** Return data in 5 hierarchical tiers to minimize AI token consumption.
+6. **Progressive Context Retrieval:** Return data in 5 hierarchical tiers (Level 1 Project -> Level 2 Module -> Level 3 Symbol -> Level 4 Relationships -> Level 5 Evidence) to minimize AI token consumption.
 
 ---
 
@@ -24,7 +24,7 @@ The complete architectural blueprint is specified in:
 All specialized rules, roles, skills, and memory logs are centralized in [`.agent/`](file:///d:/work/codegraph-engine/.agent/):
 
 - **Skill:**
-  - [`codegraph-engine`](file:///d:/work/codegraph-engine/.agent/skills/codegraph-engine/SKILL.md) — Comprehensive technical procedures, crate boundaries, and library integration.
+  - [`codegraph-engine`](file:///d:/work/codegraph-engine/.agent/skills/codegraph-engine/SKILL.md) — Comprehensive technical procedures, crate boundaries, library integration, and Python 3.13+ Free-Threaded (PEP 703) support.
 - **Rules:**
   - [`codegraph_architecture.md`](file:///d:/work/codegraph-engine/.agent/rules/codegraph_architecture.md) — Crate responsibilities, pipeline rules, and context levels.
   - [`rust_best_practices.md`](file:///d:/work/codegraph-engine/.agent/rules/rust_best_practices.md) — Idiomatic Rust, memory optimization, `SmallVec`, `Cow`, and Tokio/Rayon separation.
@@ -39,20 +39,51 @@ All specialized rules, roles, skills, and memory logs are centralized in [`.agen
 
 ---
 
-## 3. High-Speed Code Search & Navigation
+## 3. High-Speed Rust Command Rules (Windows)
 
-- Use `./scripts/fast_search.ps1` (or `./scripts/fast_search.sh`) for rapid symbol queries.
-- Ripgrep and search tooling are pre-configured via `.ignore`, `.rgignore`, and `.ripgreprc` to exclude database and build outputs.
+Avoid full builds when a check is enough, never scan `target/` or the cargo registry blindly, and look up one crate and one symbol at a time.
+
+### Fast Replacements for Common Agent Tasks
+
+| Task | Slow | Fast |
+|---|---|---|
+| Check if code compiles | `cargo build` | `cargo check` (skips codegen, 2-5x faster) |
+| Lint | full build, then read | `cargo clippy --message-format=short` |
+| Run tests | `cargo test` (everything) | `cargo test -p <crate> <test_name>` or `cargo nextest run` |
+| Search code | `Get-ChildItem -Recurse` | `rg -n "fn name" -g "*.rs" -g "!target"` |
+| List source files | recursive scan | `git ls-files "*.rs"` |
+| Project structure | opening every folder | `cargo metadata --no-deps --format-version 1` |
+| Dependency list | reading `Cargo.lock` | `cargo tree --depth 1` |
+| Why a crate is included | manual search | `cargo tree -i <crate>` |
+| Duplicate versions | manual search | `cargo tree -d` |
+| Crate info and version | web browsing | `cargo info <crate>` |
+| Format check | rewriting files | `cargo fmt --check` |
+| Clean disk | `Remove-Item target` | `cargo clean` or `rd /s /q target` |
 
 ---
 
-## 4. Quality & Safety Verification Gate
+## 4. How the Agent Learns a Crate's API Without Scanning
 
-Always verify changes with:
-```powershell
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo fmt --check
-```
-Never leave unwrap/expect in production code paths. Document all `unsafe` blocks with `// SAFETY:`.
+1. **Compiler and rust-analyzer Errors:** `cargo check` errors usually name the correct method, trait, or import. A failed check is a lookup too.
+2. **Read the Crate's Own Source (Single Crate Only):**
+   ```cmd
+   :: find crate folder once
+   dir /b "%USERPROFILE%\.cargo\registry\src\*\tokio-*"
+   :: then search inside that single crate only
+   rg -n "pub fn spawn" "%USERPROFILE%\.cargo\registry\src\index.crates.io-*\tokio-*\src"
+   ```
+   *Never run `rg` on the whole `.cargo\registry`.*
+3. **Generate Local Docs for One Crate:**
+   ```cmd
+   cargo doc -p <crate> --no-deps
+   ```
+4. **Use docs.rs & Crate `examples/`:** For usage guidance, `docs.rs/<crate>/<version>` and the crate's `examples/` directory are the authoritative sources.
+5. **Inspect `Cargo.toml` First:** Check versions and feature flags first. Many "function not found" errors stem from missing crate features.
+
+---
+
+## 5. Agent Safety & Concurrency Warning
+
+- **Target Directory Lock:** Cargo locks the target directory. Multiple cargo commands running simultaneously in the same project block each other (`"Blocking waiting for file lock"`).
+- **Batching:** Always batch related checks: `cargo check && cargo clippy`. Never launch parallel cargo tasks in the same target folder.
+- **Output Management:** Limit output with `--message-format=short` and `-q`. Run `cargo clippy` and `cargo fmt --check` once at the end of a milestone, not after every micro-edit.
