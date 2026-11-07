@@ -1,0 +1,24 @@
+# .rgignore - Ripgrep-specific search exclusions
+# Ensures lightning-fast regex and symbol searching in Rust & Python projects
+
+target/
+*.pdb
+*.bin
+*.index/
+tantivy_data/
+*.sqlite
+*.db
+*.wal
+*.lock
+Cargo.lock
+pnpm-lock.yaml
+package-lock.json
+*.min.js
+*.min.css
+*.map
+flamegraph.svg
+target/criterion/
+docs/book/
+vendor/
+.git/
+

@@ -1,0 +1,77 @@
+# --- Rust & Cargo ---
+/target/
+**/*.rs.bk
+*.bk
+*.pdb
+
+# Cargo build locks & temporary artifacts
+Cargo.lock.snapshot
+.cargo/bin/
+
+# --- Tantivy & Search Indexes ---
+*.index/
+.tantivy/
+tantivy_data/
+*.idx
+*.pack
+
+# --- SQLite & Local Databases ---
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# --- Python & PyO3 / Maturin ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+*.dylib
+.venv/
+env/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+wheels/
+*.egg-info/
+
+# --- Tree-sitter Parser artifacts ---
+src/parser.c
+src/grammar.json
+src/node-types.json
+tree-sitter.json
+
+# --- OS & IDE Files ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.history/
+
+# --- Logs, Dumps & Benchmarks ---
+*.log
+criterion/
+target/criterion/
+flamegraph.svg
+perf.data*
+crash.dump
+*.profraw
+*.profdata
+
+# --- Environment & Secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+

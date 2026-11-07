@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/codegraph-core",
+    "crates/codegraph-filesystem",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+authors = ["CodeGraph Team"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/codegraph/codegraph-engine"
+
+[workspace.dependencies]
+# Internal workspace crates
+codegraph-core = { path = "crates/codegraph-core" }
+codegraph-filesystem = { path = "crates/codegraph-filesystem" }
+
+# Error handling
+thiserror = "2.0"
+anyhow = "1.0"
+
+# Cryptographic hashing & content addressing
+blake3 = "1.5"
+
+# File discovery & ignore filtering
+ignore = "0.4"
+
+# Parallel processing & Concurrency
+rayon = "1.10"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+
+# Serialization & Deserialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Memory optimization
+smallvec = { version = "1.13", features = ["serde"] }
+
+# Logging & Diagnostics
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Testing & Property tests
+tempfile = "3.13"
+
+[profile.dev]
+opt-level = 1
+debug = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+

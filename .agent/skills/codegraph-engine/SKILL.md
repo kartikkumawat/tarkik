@@ -1,0 +1,170 @@
+---
+name: codegraph-engine
+description: Comprehensive architecture, engineering standards, and technical workflow skill for CodeGraph Engine. Use whenever designing, implementing, refactoring, or optimizing Rust crates, Tree-sitter parsers, Salsa incremental queries, Petgraph graphs, Tantivy search indices, PyO3 bindings, or MCP tools for CodeGraph Engine.
+---
+
+# CodeGraph Engine: Core Architecture & Engineering Skill
+
+This skill equips the agent with deep architectural understanding, idiomatic Rust systems programming patterns, and engineering procedures for **CodeGraph Engine**.
+
+Reference documentation:
+- Architecture Specification: [code_flow.md](file:///d:/work/codegraph-engine/docs/code_flow.md)
+- Technical Design & Library Integration: [code_flow_tech.md](file:///d:/work/codegraph-engine/docs/code_flow_tech.md)
+
+---
+
+## 1. The 6 Core Architecture Principles
+
+Every design, implementation, and code change must comply with these six inviolable principles:
+
+1. **Source Code is Authoritative:** Summaries, AST caches, and graph nodes must never replace original source files.
+2. **Analysis Must Be Revision-Aware:** Every graph node, edge, and context response must be linked to its source code revision (Git commit / content hash).
+3. **Analysis Must Be Incremental:** A function modification must only recompute affected components; whole-repository rescanning is strictly prohibited for edits.
+4. **Derived Data Must Be Rebuildable:** AST caches, Tantivy indices, and graph representations are derived data that can be purged and rebuilt deterministically.
+5. **Unknown Information Remains Unknown:** Never synthesize or guess relationships that static analysis cannot verify. Use confidence tags: `confirmed`, `inferred`, or `unresolved`.
+6. **Context Must Be Progressive:** Context retrieval for AI must be layered across 5 levels to minimize token consumption.
+
+---
+
+## 2. The 5-Level Context Representation Schema
+
+When constructing data structures, serialization formats, or MCP tools, adhere to the 5 context levels:
+
+```
+Level 1: Project Context
+  └── Overall architecture, entry points, frameworks, workflows, external services.
+Level 2: Module & File Context
+  └── File hierarchies, imports, exports, module-level symbols, responsibility summaries.
+Level 3: Symbol Context (Functions, Types, Classes)
+  └── Signatures, parameters, return types, docstrings, variable definitions, error paths.
+Level 4: Relationship Context (CFG, DFG, Call Graph)
+  └── Directed edges: CALLS, IMPORTS, INHERITS, READS_FROM, WRITES_TO, ROUTES_TO, TESTED_BY.
+Level 5: Evidence & Source Code
+  └── Exact line-bounded source snippets, content hashes, confidence scores, AST ranges.
+```
+
+---
+
+## 3. Workspace Crate Architecture
+
+The planned project structure consists of specialized, decoupled crates under `crates/` and executables under `apps/`:
+
+```
+codegraph/
+├── Cargo.toml
+├── crates/
+│   ├── codegraph-core/        # Fundamental types (SymbolId, Span, Confidence, ContextLevel)
+│   ├── codegraph-filesystem/  # Discovery (ignore crate), path canonicalization, file watchers
+│   ├── codegraph-search/      # Tantivy search index + ripgrep grep-searcher integration
+│   ├── codegraph-parser/      # Tree-sitter runtime integration and AST abstractions
+│   ├── codegraph-language/    # Language grammars (Rust, Python, JS/TS, Go, Java)
+│   ├── codegraph-semantic/    # Scope trees, symbol resolution, type inferencing
+│   ├── codegraph-incremental/ # Salsa database & memoized query definitions
+│   ├── codegraph-control-flow/# CFG construction (branching, loops, returns, exceptions)
+│   ├── codegraph-data-flow/   # DFG construction (def-use chains, variable mutations)
+│   ├── codegraph-graph/       # Graph representations (petgraph + compact adjacency)
+│   ├── codegraph-dependency/  # Dependency resolution across packages and modules
+│   ├── codegraph-history/     # Revision tracking, graph deltas, Git commit alignment
+│   ├── codegraph-storage/     # rusqlite metadata persistence, zstd compression, BLAKE3
+│   ├── codegraph-impact/      # Change impact analysis & affected component reachability
+│   ├── codegraph-context/     # Context builder, token budget management, ranking
+│   ├── codegraph-runtime/     # Worker pools, crossbeam pipeline scheduling
+│   └── codegraph-python/      # PyO3 bindings & Maturin packaging
+└── apps/
+    ├── codegraph-cli/         # Developer command-line interface
+    ├── codegraph-mcp/         # Model Context Protocol (MCP) server for AI assistants
+    └── codegraph-server/      # Standalone background daemon / HTTP service
+```
+
+---
+
+## 4. Technology Stack & Integration Patterns
+
+### 4.1 Tree-sitter (Parsing)
+- Use `tree_sitter::Parser` per worker thread (parsers are not thread-safe).
+- Support incremental parsing by feeding previous `Tree` and `InputEdit` on edits.
+- Guard against recursive stack overflow on adversarial inputs: limit traversal depth or use an explicit heap stack.
+
+### 4.2 Salsa (Incremental Computation)
+- Queries must be **pure functions** of their inputs.
+- Never read filesystem, system time, or global mutable state inside a Salsa query.
+- Use `salsa::input` for file content hashes and AST tokens.
+- Keep query keys small and interned (`SymbolId`, `FileId`).
+
+### 4.3 Graph Processing & Memory Locality
+- Initial implementation uses `petgraph::graph::DiGraph` or `StableGraph`.
+- For large codebases, migrate to compact representation:
+  ```rust
+  pub type SymbolId = u64;
+  
+  #[repr(u8)]
+  #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+  pub enum RelationshipKind {
+      Calls = 0,
+      Imports = 1,
+      Inherits = 2,
+      ReadsFrom = 3,
+      WritesTo = 4,
+      DependsOn = 5,
+      RoutesTo = 6,
+      TestedBy = 7,
+  }
+  ```
+- Store strings in a dedicated string interner or symbol table, not inside graph nodes/edges.
+
+### 4.4 Concurrency: Rayon vs Tokio
+- **Rule:** Never execute CPU-heavy AST parsing, BLAKE3 hashing, or graph traversal directly on a Tokio async task thread.
+- Use `tokio::task::spawn_blocking` to offload work to a worker thread or dispatch to `rayon::par_iter()`.
+- Use `crossbeam::channel::bounded` for backpressure between processing pipeline stages:
+  `Discovery -> Hash -> Parser -> Semantic -> Graph -> Storage Writer`
+
+### 4.5 Tantivy (Full-Text & Symbol Search)
+- Fields: `symbol_name` (exact), `qualified_name`, `description` (BM25), `file_path`, `docstring`, `code_tokens`.
+- Maintain a single writer with dedicated commit intervals to prevent write-lock contention.
+- On Windows, ensure directory handles are properly closed during index compaction.
+
+### 4.6 Storage (SQLite & Zstandard)
+- SQLite (`rusqlite`): configure WAL mode (`journal_mode=WAL`), `synchronous=NORMAL`, and busy timeout (5000ms).
+- Zstandard (`zstd`): compress historical graph snapshots and delta diffs; never compress small individual database records.
+- BLAKE3: compute 256-bit hashes of file contents for deduplication and cache keys.
+
+### 4.7 Python & PyO3 Integration (Python 3.13+ & Free-Threaded / Optional GIL)
+CodeGraph exposes high-performance native Rust intelligence to Python via `codegraph-python` (Maturin + PyO3 0.22+).
+
+1. **Free-Threaded CPython (PEP 703 / Python 3.13+):**
+   - In Python 3.13+, the Global Interpreter Lock (GIL) is **optional** (`python3.13t` / `--disable-gil`).
+   - **Critical Architecture Shift:** Python threads can now call Rust `#[pymethods]` **truly simultaneously** on separate OS cores on the exact same Python object!
+   - Never rely on the GIL to provide thread synchronization. Every `#[pyclass]` that holds mutable internal state MUST be `Send + Sync` and synchronize internal state using `parking_lot::RwLock`, `parking_lot::Mutex`, or lock-free atomics.
+   - For standard GIL builds, always call `py.allow_threads(...)` before entering Rayon parallelism, Salsa queries, or disk I/O. In free-threaded builds, `allow_threads` continues to function safely as a no-op/cooperative yield.
+
+2. **Modern PyO3 `Bound<'py, T>` API:**
+   - Always use the modern `Bound<'py, T>` smart pointer pattern (PyO3 0.21+ / 0.22+); do not use deprecated `&'py PyAny` or `&'py PyCell<T>` references.
+   - Store persistent Python objects in Rust structs as `Py<T>` and re-bind them with `.bind(py)` or `.bind_borrowed(py)`.
+
+3. **Asynchronous Python & Tokio Interop (`pyo3-async-runtimes`):**
+   - Provide non-blocking `async def` methods in Python by bridging Tokio futures to Python `asyncio.Future` via `pyo3-async-runtimes::tokio::future_into_py`.
+   - Never block Python's `asyncio` event loop thread with synchronous Rust work.
+
+4. **Zero-Copy Data Exchange & Serialization:**
+   - Avoid converting hundreds of thousands of individual graph nodes/edges into individual Python heap objects.
+   - Expose bulk query and context results via Python `memoryview` / `PyBuffer`, Arrow RecordBatches, or compact JSON strings (`serde_json::to_string`) decoded directly in Python.
+
+5. **Type Safety & Python Developer Experience:**
+   - Generate complete, PEP 561-compliant `.pyi` type stub files with modern Python type hints (PEP 695 generics, `typing.Self`, `TypedDict`, `Literal`).
+   - Provide ergonomic Python SDK classes (`codegraph.CodeGraph`, `codegraph.ContextBundle`, `codegraph.GraphView`).
+
+---
+
+## 5. Development Workflows & Validation
+
+When writing or changing code for CodeGraph Engine:
+1. Verify crate boundaries: ensure no circular dependencies between crates.
+2. Ensure zero warnings:
+   ```powershell
+   cargo check --workspace --all-targets
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   ```
+3. Check memory safety: all `unsafe` blocks must contain a `// SAFETY:` rationale.
+4. Record non-obvious engineering patterns in `.agent/learnings/LEARNINGS.md`.
+
