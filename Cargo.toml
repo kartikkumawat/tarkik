@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/codegraph-core",
     "crates/codegraph-filesystem",
+    "apps/codegraph-cli",
 ]
 
 [workspace.package]
@@ -47,14 +48,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Testing & Property tests
 tempfile = "3.13"
 
+# --- Fast Dev Build Configuration ---
 [profile.dev]
-opt-level = 1
-debug = true
+debug = "line-tables-only"     # smaller debug info, significantly faster builds
+incremental = true
 
+[profile.dev.package."*"]
+opt-level = 2                  # optimize dependencies once; they rarely change
+
+# --- Release Configuration ---
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
 panic = "unwind"
-
