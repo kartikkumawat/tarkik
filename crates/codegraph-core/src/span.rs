@@ -88,3 +88,4 @@ mod tests {
         assert_eq!(span.to_string(), "1:1-1:10");
     }
 }
+

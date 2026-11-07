@@ -7,15 +7,20 @@ pub enum FilesystemError {
     /// File size exceeds the maximum ingestion threshold (DoS defense).
     #[error("file '{path}' size ({size} bytes) exceeds maximum limit of {limit} bytes")]
     FileTooLarge {
+        /// Target file path.
         path: PathBuf,
+        /// Detected size in bytes.
         size: u64,
+        /// Maximum allowed size in bytes.
         limit: u64,
     },
 
     /// Path traversal detected attempting to escape the repository root.
     #[error("path traversal detected: '{path}' escapes repository root '{root}'")]
     PathTraversal {
+        /// Attempted path.
         path: PathBuf,
+        /// Root boundary.
         root: PathBuf,
     },
 
@@ -26,7 +31,9 @@ pub enum FilesystemError {
     /// Standard I/O error occurred during file operations.
     #[error("i/o error for '{path}': {source}")]
     Io {
+        /// Associated file path.
         path: PathBuf,
+        /// Underlying standard I/O error.
         #[source]
         source: std::io::Error,
     },
@@ -35,3 +42,4 @@ pub enum FilesystemError {
     #[error("directory traversal error: {0}")]
     Traversal(String),
 }
+

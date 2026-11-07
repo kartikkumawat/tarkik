@@ -102,3 +102,4 @@ impl fmt::Display for Visibility {
         }
     }
 }
+

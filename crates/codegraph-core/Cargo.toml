@@ -16,3 +16,4 @@ smallvec.workspace = true
 blake3.workspace = true
 
 [dev-dependencies]
+
