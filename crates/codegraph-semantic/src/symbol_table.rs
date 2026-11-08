@@ -136,6 +136,12 @@ impl SymbolTable {
         self.inner.read().records.len()
     }
 
+    /// Returns a snapshot of all registered symbol records.
+    pub fn all_records(&self) -> Vec<SymbolRecord> {
+        let inner = self.inner.read();
+        inner.records.values().cloned().collect()
+    }
+
     /// Returns true if no symbols are indexed.
     pub fn is_empty(&self) -> bool {
         self.len() == 0

@@ -40,6 +40,18 @@ impl Confidence {
             Self::Unresolved => 0.0,
         }
     }
+
+    /// Returns `true` if this confidence level meets or exceeds the required threshold.
+    #[inline]
+    pub fn meets_threshold(self, threshold: Self) -> bool {
+        self.score() >= threshold.score()
+    }
+
+    /// Returns `true` if this confidence level has strictly higher certainty than `other`.
+    #[inline]
+    pub fn is_higher_than(self, other: Self) -> bool {
+        self.score() > other.score()
+    }
 }
 
 impl fmt::Display for Confidence {
