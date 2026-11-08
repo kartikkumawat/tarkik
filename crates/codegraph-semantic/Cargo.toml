@@ -1,0 +1,26 @@
+[package]
+name = "codegraph-semantic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Semantic analysis, lexical scope hierarchy, symbol indexing, and reference resolution for CodeGraph Engine"
+
+[dependencies]
+codegraph-core.workspace = true
+codegraph-language.workspace = true
+codegraph-parser.workspace = true
+tree-sitter.workspace = true
+
+smallvec.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

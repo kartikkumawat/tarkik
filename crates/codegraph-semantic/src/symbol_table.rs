@@ -1,0 +1,197 @@
+//! Symbol table and fast multi-index repository storage.
+//!
+//! Complies with Phase 3 architectural requirements: manages authoritative
+//! symbol definitions, indexed by unique `SymbolId`, interned `StringId` identifiers,
+//! file containers, and hierarchical lexical scopes.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use codegraph_core::{Confidence, FileId, Span, StringId, SymbolId, SymbolKind, Visibility};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+
+use crate::scope::ScopeId;
+
+/// An authoritative declaration record registered in the symbol table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolRecord {
+    /// Unique compact 64-bit identifier.
+    pub id: SymbolId,
+    /// Interned identifier name (e.g. `calculate_total`).
+    pub name: StringId,
+    /// Fully qualified hierarchical name (e.g. `BillingService::calculate_total`).
+    pub qualified_name: StringId,
+    /// Semantic classification of the symbol.
+    pub kind: SymbolKind,
+    /// Access control visibility.
+    pub visibility: Visibility,
+    /// Enclosing source file identifier.
+    pub file_id: FileId,
+    /// Enclosing lexical scope identifier.
+    pub scope_id: ScopeId,
+    /// Exact byte span and coordinates in the source file.
+    pub span: Span,
+    /// Analysis confidence (Principle 5: direct AST symbols are `Confirmed`).
+    pub confidence: Confidence,
+    /// Whether the declaration is asynchronous (`async`).
+    pub is_async: bool,
+    /// Human-readable declaration signature.
+    pub signature: Option<String>,
+    /// Extracted documentation comment or docstring.
+    pub docstring: Option<String>,
+}
+
+struct TableInner {
+    records: HashMap<SymbolId, SymbolRecord>,
+    by_name: HashMap<StringId, SmallVec<[SymbolId; 2]>>,
+    by_qualified_name: HashMap<StringId, SymbolId>,
+    by_file: HashMap<FileId, Vec<SymbolId>>,
+    by_scope: HashMap<(FileId, ScopeId), SmallVec<[SymbolId; 4]>>,
+}
+
+impl TableInner {
+    fn new() -> Self {
+        Self {
+            records: HashMap::new(),
+            by_name: HashMap::new(),
+            by_qualified_name: HashMap::new(),
+            by_file: HashMap::new(),
+            by_scope: HashMap::new(),
+        }
+    }
+}
+
+/// Concurrent, multi-indexed symbol table for fast symbol lookups across repository files.
+pub struct SymbolTable {
+    inner: RwLock<TableInner>,
+    counter: AtomicU64,
+}
+
+impl SymbolTable {
+    /// Initializes an empty `SymbolTable`.
+    pub fn new() -> Self {
+        Self {
+            inner: RwLock::new(TableInner::new()),
+            counter: AtomicU64::new(1),
+        }
+    }
+
+    /// Allocates a new monotonically increasing `SymbolId`.
+    pub fn next_symbol_id(&self) -> SymbolId {
+        SymbolId::new(self.counter.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Inserts a symbol record into the table and updates all indexes.
+    pub fn insert(&self, record: SymbolRecord) -> SymbolId {
+        let id = record.id;
+        let name = record.name;
+        let qualified_name = record.qualified_name;
+        let file_id = record.file_id;
+        let scope_id = record.scope_id;
+
+        let mut inner = self.inner.write();
+        inner.by_name.entry(name).or_default().push(id);
+        inner.by_qualified_name.insert(qualified_name, id);
+        inner.by_file.entry(file_id).or_default().push(id);
+        inner.by_scope.entry((file_id, scope_id)).or_default().push(id);
+        inner.records.insert(id, record);
+
+        id
+    }
+
+    /// Retrieves a clone of a symbol record by its `SymbolId`.
+    pub fn get(&self, id: SymbolId) -> Option<SymbolRecord> {
+        let inner = self.inner.read();
+        inner.records.get(&id).cloned()
+    }
+
+    /// Finds all symbol IDs matching the given interned identifier name.
+    pub fn find_by_name(&self, name: StringId) -> SmallVec<[SymbolId; 2]> {
+        let inner = self.inner.read();
+        inner.by_name.get(&name).cloned().unwrap_or_default()
+    }
+
+    /// Finds a symbol record by its fully qualified name.
+    pub fn find_by_qualified_name(&self, qualified_name: StringId) -> Option<SymbolRecord> {
+        let inner = self.inner.read();
+        let id = inner.by_qualified_name.get(&qualified_name)?;
+        inner.records.get(id).cloned()
+    }
+
+    /// Finds all symbol IDs declared in a specific file.
+    pub fn find_in_file(&self, file_id: FileId) -> Vec<SymbolId> {
+        let inner = self.inner.read();
+        inner.by_file.get(&file_id).cloned().unwrap_or_default()
+    }
+
+    /// Finds all symbol IDs declared in a specific lexical scope of a file.
+    pub fn find_in_scope(&self, file_id: FileId, scope_id: ScopeId) -> SmallVec<[SymbolId; 4]> {
+        let inner = self.inner.read();
+        inner.by_scope.get(&(file_id, scope_id)).cloned().unwrap_or_default()
+    }
+
+    /// Returns the total number of indexed symbols.
+    pub fn len(&self) -> usize {
+        self.inner.read().records.len()
+    }
+
+    /// Returns true if no symbols are indexed.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Default for SymbolTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codegraph_core::Position;
+
+    #[test]
+    fn test_symbol_table_insert_and_lookup() {
+        let table = SymbolTable::new();
+        let span = Span::new(Position::new(1, 1, 0), Position::new(5, 1, 100));
+
+        let sym_id = table.next_symbol_id();
+        let name_id = StringId::new(10);
+        let qname_id = StringId::new(20);
+
+        let record = SymbolRecord {
+            id: sym_id,
+            name: name_id,
+            qualified_name: qname_id,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: FileId::new(1),
+            scope_id: ScopeId::new(0),
+            span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: Some("fn process() -> ()".to_string()),
+            docstring: Some("Processes payload".to_string()),
+        };
+
+        table.insert(record.clone());
+
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.get(sym_id), Some(record.clone()));
+
+        let by_name = table.find_by_name(name_id);
+        assert_eq!(by_name.as_slice(), &[sym_id]);
+
+        let by_qname = table.find_by_qualified_name(qname_id);
+        assert_eq!(by_qname, Some(record));
+
+        let by_file = table.find_in_file(FileId::new(1));
+        assert_eq!(by_file.as_slice(), &[sym_id]);
+
+        let by_scope = table.find_in_scope(FileId::new(1), ScopeId::new(0));
+        assert_eq!(by_scope.as_slice(), &[sym_id]);
+    }
+}
