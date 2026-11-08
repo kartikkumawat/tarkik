@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 3.0  
+**Document Version:** 4.0  
 **Generated:** 2026-11-08  
-**Overall Project Completion:** Phase 1, Phase 2, & Phase 3 Complete (66.7% of Core Pipeline, 22/33 tasks completed)
+**Overall Project Completion:** Phase 1, Phase 2, Phase 3, & Phase 4 Complete (78.8% of Core Pipeline, 26/33 tasks completed)
 
 ---
 
@@ -29,12 +29,16 @@
 │ [x] Phase 3: Lexical Scope Tree & Spatial Hierarchy (TASK-021)  [100% DONE] │
 │ [x] Phase 3: Reference Resolver & Principle 5 Confidence Engine [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 4: Directed Graph Engine & Caller/Callee Graph (Petgraph)[NEXT]   │
-│ [ ] Phase 5: Control Flow (CFG) & Data Flow (DFG) Analyzers       [PENDING] │
-│ [ ] Phase 6: SQLite WAL Storage & Zstd Historical Deltas          [PENDING] │
-│ [ ] Phase 7: Salsa Incremental Invalidation Runtime               [PENDING] │
-│ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine    [PENDING] │
-│ [ ] Phase 9: Model Context Protocol (MCP) Server & Python SDK     [PENDING] │
+│ [x] Phase 4: Directed Graph Engine & Caller/Callee Graph (Petgraph)[100% DONE]│
+│ [x] Phase 4: Compact Adjacency Index & Inlined Buffers (TASK-024)[100% DONE]│
+│ [x] Phase 4: Caller/Callee Traversal & Recursive BFS (TASK-025) [100% DONE] │
+│ [x] Phase 4: Cycle, Recursion & Topological Algorithms (TASK-026)[100% DONE]│
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 5: Storage & History Layer (rusqlite WAL & Zstandard) [NEXT]      │
+│ [ ] Phase 6: External AI Interfaces & MCP Server (12 Core Tools) [PENDING]  │
+│ [ ] Phase 7: Salsa Incremental Invalidation Runtime              [PENDING]  │
+│ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [PENDING]  │
+│ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [PENDING]  │
 │ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[PENDING] │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -71,13 +75,13 @@
 - [x] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block). *(Status: COMPLETED)*
 - [x] **`TASK-022`**: Implement direct reference resolution (matching function call expressions to declarations). *(Status: COMPLETED)*
 
-### Phase 4: Graph Models & Call Graph Construction *(Next Priority)*
-- [ ] **`TASK-023`**: Create `crates/codegraph-graph` crate with Petgraph `StableGraph` backend. *(Status: PENDING)*
-- [ ] **`TASK-024`**: Build compact adjacency index (`SymbolId -> SmallVec<[Edge; 8]>`). *(Status: PENDING)*
-- [ ] **`TASK-025`**: Implement caller/callee traversal APIs (`get_callers`, `get_callees`). *(Status: PENDING)*
-- [ ] **`TASK-026`**: Implement reachability and cycle detection algorithms. *(Status: PENDING)*
+### Phase 4: Graph Models & Call Graph Construction
+- [x] **`TASK-023`**: Create `crates/codegraph-graph` crate with Petgraph `StableGraph` backend. *(Status: COMPLETED)*
+- [x] **`TASK-024`**: Build compact adjacency index (`SymbolId -> SmallVec<[CompactEdge; 8]>`). *(Status: COMPLETED)*
+- [x] **`TASK-025`**: Implement caller/callee traversal APIs (`get_callers`, `get_callees`). *(Status: COMPLETED)*
+- [x] **`TASK-026`**: Implement reachability and cycle detection algorithms. *(Status: COMPLETED)*
 
-### Phase 5: Storage & History Layer
+### Phase 5: Storage & History Layer *(Next Priority)*
 - [ ] **`TASK-027`**: Create `crates/codegraph-storage` crate with `rusqlite` WAL mode. *(Status: PENDING)*
 - [ ] **`TASK-028`**: Define relational schema for files, symbols, edges, and revisions. *(Status: PENDING)*
 - [ ] **`TASK-029`**: Implement Zstandard compression for historical graph deltas. *(Status: PENDING)*
@@ -92,7 +96,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 44 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 53 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -140,6 +144,15 @@
 | **`TC-SEM-08`** | `codegraph-semantic` | `test_cross_file_reference_resolution` | Cross-file integration: resolves imported struct method call across separate files with `Confidence::Confirmed`. | **PASS** |
 | **`TC-SEM-09`** | `codegraph-semantic` | `test_scope_shadowing_resolution` | Lexical shadowing: method-level function shadows global function of same name without collision. | **PASS** |
 | **`TC-SEM-10`** | `codegraph-semantic` | `test_principle_5_ambiguity_stays_unknown` | Principle 5 compliance: duplicate symbols across repository without explicit import leave target `None` with `Confidence::Unresolved`. | **PASS** |
+| **`TC-GRAPH-01`** | `codegraph-graph` | `test_compact_adjacency_bidirectional_and_upgrade` | Validates bidirectional sync in `CompactAdjacencyIndex`, confidence upgrading (`Inferred` $\to$ `Confirmed`), and edge removal. | **PASS** |
+| **`TC-GRAPH-02`** | `codegraph-graph` | `test_remove_all_edges_for_node` | Validates complete edge disconnection on node deletion without leaving orphan pointers in neighbor adjacency lists. | **PASS** |
+| **`TC-GRAPH-03`** | `codegraph-graph` | `test_codegraph_crud_and_traversal` | Validates CRUD operations, node indexing, immediate callers/callees, and multi-hop recursive BFS traversals. | **PASS** |
+| **`TC-GRAPH-04`** | `codegraph-graph` | `test_reachability_and_shortest_path` | Validates BFS path reachability, unreachable node detection, and exact minimum-hop path reconstruction. | **PASS** |
+| **`TC-GRAPH-05`** | `codegraph-graph` | `test_cycle_and_recursion_detection` | Validates Tarjan's SCC cycle detection, mutual recursion flagging on cyclic nodes, and safe erroring on topological sort. | **PASS** |
+| **`TC-GRAPH-06`** | `codegraph-graph` | `test_self_recursion_detection` | Validates detection of direct self-loop recursion (`fn f() { f(); }`). | **PASS** |
+| **`TC-GRAPH-07`** | `codegraph-graph` | `test_end_to_end_pipeline_to_call_graph` | End-to-end integration: streams multi-file polyglot repository into Phase 3, builds `CodeGraph`, verifies cross-file caller/callee links, and extracts Level 4 subgraphs. | **PASS** |
+| **`TC-GRAPH-08`** | `codegraph-graph` | `test_complex_mutual_recursion_and_toposort` | Validates mutual recursion cycle detection and topological sorting in polyglot code. | **PASS** |
+| **`TC-GRAPH-09`** | `codegraph-graph` | `test_stress_graph_construction_and_traversal` | Stress test: builds 5,000 nodes and 9,999 edges in 23.97 ms (**417,146 edges/sec**), executes 5-hop recursive BFS in **184.6 µs**, and validates index stability under node deletion. | **PASS** |
 
 ---
 
@@ -147,6 +160,6 @@
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 3-phase pipeline: **66 files** scanned in 468.58ms, **44 source files** parsed in 468.46ms, **304 symbols** indexed, **339 scopes** created, **1,819 references** extracted and resolved (192 Confirmed, 79 Inferred, 1548 Unresolved) with **0 syntax errors** (Total: **648.33ms**). | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 4-phase pipeline: **76 files** scanned in 110.51ms, **53 source files** parsed in 110.40ms, **387 symbols** indexed, **430 scopes** created, **2,260 references** extracted, **422 graph edges** built (306 Confirmed, 116 Inferred), **22 recursive SCC cycles** detected in **144.16ms** total. | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |

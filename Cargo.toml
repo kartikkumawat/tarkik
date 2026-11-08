@@ -6,6 +6,7 @@ members = [
     "crates/codegraph-language",
     "crates/codegraph-parser",
     "crates/codegraph-semantic",
+    "crates/codegraph-graph",
     "apps/codegraph-cli",
 ]
 
@@ -24,11 +25,15 @@ codegraph-filesystem = { path = "crates/codegraph-filesystem" }
 codegraph-language = { path = "crates/codegraph-language" }
 codegraph-parser = { path = "crates/codegraph-parser" }
 codegraph-semantic = { path = "crates/codegraph-semantic" }
+codegraph-graph = { path = "crates/codegraph-graph" }
 
 # Syntax Parsing & AST
 tree-sitter = "0.24"
 tree-sitter-python = "0.23"
 tree-sitter-rust = "0.23"
+
+# Graph Data Structures & Algorithms
+petgraph = { version = "0.7", features = ["serde-1"] }
 
 # Error handling
 thiserror = "2.0"

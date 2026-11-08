@@ -1,0 +1,125 @@
+//! Graph builder bridging Phase 3 semantic analysis artifacts to the Phase 4 `CodeGraph`.
+//!
+//! Complies with Phase 4 architecture (`TASK-023`, `TASK-024`):
+//! - Transforms authoritative symbol records into `GraphNode` entities.
+//! - Maps resolved cross-file and intra-file references into directed `GraphEdge`s.
+//! - Resolves caller-callee scopes via spatial span containment.
+//! - Enforces Principle 5: unresolved references are not fabricated into false edges.
+
+use codegraph_core::{RelationshipKind, Span, SymbolId};
+use codegraph_semantic::{ProcessedFileReport, ReferenceKind, SemanticIngestionSummary, SymbolRecord, SymbolTable};
+
+use crate::edge::GraphEdge;
+use crate::graph::CodeGraph;
+use crate::node::GraphNode;
+
+/// Constructs a fully populated `CodeGraph` from Phase 3 semantic analysis artifacts.
+pub struct GraphBuilder;
+
+impl GraphBuilder {
+    /// Builds a unified `CodeGraph` from a `SemanticIngestionSummary` and the repository `SymbolTable`.
+    pub fn build(
+        summary: &SemanticIngestionSummary,
+        symbol_table: &SymbolTable,
+    ) -> CodeGraph {
+        let mut graph = CodeGraph::with_capacity(
+            summary.total_symbols_indexed,
+            summary.confirmed_references + summary.inferred_references,
+        );
+
+        // Stage 1: Ingest all authoritative symbol records as GraphNodes
+        for record in symbol_table.all_records() {
+            let mut node = GraphNode::new(
+                record.id,
+                record.name,
+                record.qualified_name,
+                record.kind,
+                record.visibility,
+                record.file_id,
+                record.span,
+                record.confidence,
+                record.is_async,
+            );
+
+            if let Some(ref sig) = record.signature {
+                node = node.with_signature(sig.clone());
+            }
+            if let Some(ref doc) = record.docstring {
+                node = node.with_docstring(doc.clone());
+            }
+
+            graph.add_node(node);
+        }
+
+        // Stage 2: Ingest resolved references as directed GraphEdges
+        for file_report in &summary.files {
+            Self::ingest_file_references(&mut graph, file_report);
+        }
+
+        graph
+    }
+
+    fn ingest_file_references(graph: &mut CodeGraph, file_report: &ProcessedFileReport) {
+        let symbols = &file_report.semantic.symbols;
+        let references = &file_report.semantic.references;
+        let revision = &file_report.revision;
+
+        for reference in references {
+            // Principle 5: Unknown stays unknown. Skip unresolved references with no target.
+            let Some(target_id) = reference.resolved_symbol else {
+                continue;
+            };
+
+            // Identify innermost caller symbol whose span encloses this reference
+            if let Some(caller_id) = find_innermost_enclosing_symbol(symbols, reference.span) {
+                let relationship = match reference.kind {
+                    ReferenceKind::Call => RelationshipKind::Calls,
+                    ReferenceKind::Import => RelationshipKind::Imports,
+                    ReferenceKind::Inheritance => RelationshipKind::Inherits,
+                    ReferenceKind::TypeUsage => RelationshipKind::DependsOn,
+                    ReferenceKind::VariableAccess => RelationshipKind::ReadsFrom,
+                };
+
+                let mut edge = GraphEdge::new(relationship, reference.confidence)
+                    .with_call_site(reference.span);
+
+                edge = edge.with_revision(revision.clone());
+
+                let _ = graph.add_edge(caller_id, target_id, edge);
+            }
+        }
+    }
+}
+
+/// Identifies the innermost symbol whose byte span completely contains `target_span`.
+fn find_innermost_enclosing_symbol(
+    symbols: &[SymbolRecord],
+    target_span: Span,
+) -> Option<SymbolId> {
+    let mut best_match: Option<(SymbolId, usize)> = None;
+
+    for sym in symbols {
+        let sym_start = sym.span.start.byte_offset;
+        let sym_end = sym.span.end.byte_offset;
+        let ref_start = target_span.start.byte_offset;
+        let ref_end = target_span.end.byte_offset;
+
+        // Check if sym.span encloses target_span
+        if sym_start <= ref_start && ref_end <= sym_end {
+            let span_len = sym_end.saturating_sub(sym_start);
+            match best_match {
+                None => {
+                    best_match = Some((sym.id, span_len));
+                }
+                Some((_, best_len)) => {
+                    // Innermost declaration has the smallest enclosing span length
+                    if span_len < best_len {
+                        best_match = Some((sym.id, span_len));
+                    }
+                }
+            }
+        }
+    }
+
+    best_match.map(|(id, _)| id)
+}
