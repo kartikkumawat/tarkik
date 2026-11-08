@@ -59,9 +59,9 @@ impl<'a> ReferenceResolver<'a> {
                     || import.alias.as_deref() == Some(name_str.as_ref());
 
                 if matches_direct {
-                    let candidates = self.symbol_table.find_by_name(reference.name);
-                    for cand_id in candidates {
-                        if self.symbol_table.get_file_id(cand_id) != Some(reference.file_id) {
+                    let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
+                    for (cand_id, cand_file_id, _) in candidates {
+                        if cand_file_id != reference.file_id {
                             reference.resolve(cand_id, Confidence::Confirmed);
                             return;
                         }
@@ -75,20 +75,18 @@ impl<'a> ReferenceResolver<'a> {
                     .last()
                     .unwrap_or(&import.module_path);
 
-                let candidates = self.symbol_table.find_by_name(reference.name);
-                for cand_id in candidates {
-                    if self.symbol_table.get_file_id(cand_id) != Some(reference.file_id) {
-                        if let Some(qname_id) = self.symbol_table.get_qualified_name(cand_id) {
-                            if let Some(qname) = interner.resolve(qname_id) {
-                                if qname.starts_with(imported_module)
-                                    || import
-                                        .imported_symbols
-                                        .iter()
-                                        .any(|s| qname.starts_with(s.as_str()))
-                                {
-                                    reference.resolve(cand_id, Confidence::Confirmed);
-                                    return;
-                                }
+                let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
+                for (cand_id, cand_file_id, qname_id) in candidates {
+                    if cand_file_id != reference.file_id {
+                        if let Some(qname) = interner.resolve(qname_id) {
+                            if qname.starts_with(imported_module)
+                                || import
+                                    .imported_symbols
+                                    .iter()
+                                    .any(|s| qname.starts_with(s.as_str()))
+                            {
+                                reference.resolve(cand_id, Confidence::Confirmed);
+                                return;
                             }
                         }
                     }

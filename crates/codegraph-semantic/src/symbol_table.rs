@@ -130,6 +130,25 @@ impl SymbolTable {
         inner.by_name.get(&name).cloned().unwrap_or_default()
     }
 
+    /// Finds all symbol IDs matching the given identifier name along with their `FileId` and
+    /// qualified name `StringId` under a single read lock.
+    ///
+    /// Eliminates multiple lock acquisitions during cross-file import resolution.
+    pub fn find_candidates_with_meta(&self, name: StringId) -> SmallVec<[(SymbolId, FileId, StringId); 2]> {
+        let inner = self.inner.read();
+        let Some(ids) = inner.by_name.get(&name) else {
+            return SmallVec::new();
+        };
+
+        let mut result = SmallVec::with_capacity(ids.len());
+        for &id in ids {
+            if let Some(record) = inner.records.get(&id) {
+                result.push((id, record.file_id, record.qualified_name));
+            }
+        }
+        result
+    }
+
     /// Finds all symbol IDs matching the given name declared in a specific file.
     pub fn find_in_file_by_name(&self, file_id: FileId, name: StringId) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
