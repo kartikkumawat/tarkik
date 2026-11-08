@@ -143,6 +143,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "codegraph-semantic"
+version = "0.1.0"
+dependencies = [
+ "codegraph-core",
+ "codegraph-language",
+ "codegraph-parser",
+ "parking_lot",
+ "rayon",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tree-sitter",
+]
+
+[[package]]
 name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

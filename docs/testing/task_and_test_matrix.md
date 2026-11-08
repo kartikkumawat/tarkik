@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 2.0  
+**Document Version:** 3.0  
 **Generated:** 2026-11-08  
-**Overall Project Completion:** Phase 1 & Phase 2 Complete (54.5% of Core Pipeline, 18/33 tasks completed)
+**Overall Project Completion:** Phase 1, Phase 2, & Phase 3 Complete (66.7% of Core Pipeline, 22/33 tasks completed)
 
 ---
 
@@ -22,9 +22,14 @@
 │ [x] Phase 2: Iterative AST Walker & Heap Recursion Guard        [100% DONE] │
 │ [x] Phase 2: Multi-Core Reusable ParserPool Engine              [100% DONE] │
 │ [x] Phase 2: Streaming Scanner-to-Parser Ingestion Pipeline     [100% DONE] │
+│ [x] Phase 2: Memory Optimization (SmallVec, Arc<str>, Pipelining)[100% DONE]│
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 3: Scope Trees, Symbol Tables & Reference Resolution    [PENDING] │
-│ [ ] Phase 4: Directed Graph Engine & Caller/Callee Graph (Petgraph)[PENDING]│
+│ [x] Phase 3: Scope Trees, Symbol Tables & Reference Resolution  [100% DONE] │
+│ [x] Phase 3: StringInterner Zero-Allocation Storage (TASK-020)  [100% DONE] │
+│ [x] Phase 3: Lexical Scope Tree & Spatial Hierarchy (TASK-021)  [100% DONE] │
+│ [x] Phase 3: Reference Resolver & Principle 5 Confidence Engine [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 4: Directed Graph Engine & Caller/Callee Graph (Petgraph)[NEXT]   │
 │ [ ] Phase 5: Control Flow (CFG) & Data Flow (DFG) Analyzers       [PENDING] │
 │ [ ] Phase 6: SQLite WAL Storage & Zstd Historical Deltas          [PENDING] │
 │ [ ] Phase 7: Salsa Incremental Invalidation Runtime               [PENDING] │
@@ -60,13 +65,13 @@
 - [x] **`TASK-017`**: Build iterative AST traversal with heap-allocated node stacks to prevent stack overflow on deep nests. *(Status: COMPLETED)*
 - [x] **`TASK-018`**: Extract function and class declarations with byte spans and signatures. *(Status: COMPLETED)*
 
-### Phase 3: Semantic Analysis & Symbol Tables *(Next Priority)*
-- [ ] **`TASK-019`**: Create `crates/codegraph-semantic` crate for scope trees and symbol indexing. *(Status: PENDING)*
+### Phase 3: Semantic Analysis & Symbol Tables
+- [x] **`TASK-019`**: Create `crates/codegraph-semantic` crate for scope trees and symbol indexing. *(Status: COMPLETED)*
 - [x] **`TASK-020`**: Implement string interner for zero-allocation identifier storage. *(Status: COMPLETED)*
-- [ ] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block). *(Status: PENDING)*
-- [ ] **`TASK-022`**: Implement direct reference resolution (matching function call expressions to declarations). *(Status: PENDING)*
+- [x] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block). *(Status: COMPLETED)*
+- [x] **`TASK-022`**: Implement direct reference resolution (matching function call expressions to declarations). *(Status: COMPLETED)*
 
-### Phase 4: Graph Models & Call Graph Construction
+### Phase 4: Graph Models & Call Graph Construction *(Next Priority)*
 - [ ] **`TASK-023`**: Create `crates/codegraph-graph` crate with Petgraph `StableGraph` backend. *(Status: PENDING)*
 - [ ] **`TASK-024`**: Build compact adjacency index (`SymbolId -> SmallVec<[Edge; 8]>`). *(Status: PENDING)*
 - [ ] **`TASK-025`**: Implement caller/callee traversal APIs (`get_callers`, `get_callees`). *(Status: PENDING)*
@@ -87,7 +92,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 34 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 44 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -125,6 +130,16 @@
 | **`TC-PARSE-08`** | `codegraph-parser` | `test_stress_25k_lines_python_file` | Stress test: parses **25,100 lines** of Python in 475ms (**52,771 lines/sec**), extracts 4,780 symbols with 100% syntax health. | **PASS** |
 | **`TC-SANDBOX-01`** | `codegraph-parser` | `test_real_world_polyglot_repository_sandbox` | End-to-end sandbox: 10 scanned, 8 parsed polyglot files in **18.77 ms** (**22,238 lines/sec**). Extracts async fns, generics, decorators, enums, traits, macros, relative imports. | **PASS** |
 | **`TC-SANDBOX-02`** | `codegraph-parser` | `test_real_world_sandbox_error_recovery` | Error tolerance: recovers declarations from broken code in sandbox without interrupting healthy files. | **PASS** |
+| **`TC-SEM-01`** | `codegraph-semantic` | `test_find_innermost_scope` | Spatial resolution: maps coordinate position to innermost lexical method, class, or global scope. | **PASS** |
+| **`TC-SEM-02`** | `codegraph-semantic` | `test_scope_tree_hierarchy` | Validates scope parent-child linking, ancestor chain ascending, and root exit guard. | **PASS** |
+| **`TC-SEM-03`** | `codegraph-semantic` | `test_symbol_table_insert_and_lookup` | Multi-index storage: validates retrieval by `SymbolId`, `StringId`, `FileId`, and `(FileId, ScopeId)`. | **PASS** |
+| **`TC-SEM-04`** | `codegraph-semantic` | `test_lexical_scope_resolution` | Resolves method-local variable access with `Confidence::Confirmed`. | **PASS** |
+| **`TC-SEM-05`** | `codegraph-semantic` | `test_unresolved_external_reference` | Enforces Principle 5: missing external references remain `Confidence::Unresolved`. | **PASS** |
+| **`TC-SEM-06`** | `codegraph-semantic` | `test_end_to_end_semantic_analysis_rust` | Full Rust analysis: extracts struct, impl methods, and resolves intra-class `validate()` call. | **PASS** |
+| **`TC-SEM-07`** | `codegraph-semantic` | `test_end_to_end_semantic_analysis_python` | Full Python analysis: extracts class, methods, and resolves intra-class `compute_tax()` call. | **PASS** |
+| **`TC-SEM-08`** | `codegraph-semantic` | `test_cross_file_reference_resolution` | Cross-file integration: resolves imported struct method call across separate files with `Confidence::Confirmed`. | **PASS** |
+| **`TC-SEM-09`** | `codegraph-semantic` | `test_scope_shadowing_resolution` | Lexical shadowing: method-level function shadows global function of same name without collision. | **PASS** |
+| **`TC-SEM-10`** | `codegraph-semantic` | `test_principle_5_ambiguity_stays_unknown` | Principle 5 compliance: duplicate symbols across repository without explicit import leave target `None` with `Confidence::Unresolved`. | **PASS** |
 
 ---
 

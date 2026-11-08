@@ -5,6 +5,7 @@ members = [
     "crates/codegraph-filesystem",
     "crates/codegraph-language",
     "crates/codegraph-parser",
+    "crates/codegraph-semantic",
     "apps/codegraph-cli",
 ]
 
@@ -22,6 +23,7 @@ codegraph-core = { path = "crates/codegraph-core" }
 codegraph-filesystem = { path = "crates/codegraph-filesystem" }
 codegraph-language = { path = "crates/codegraph-language" }
 codegraph-parser = { path = "crates/codegraph-parser" }
+codegraph-semantic = { path = "crates/codegraph-semantic" }
 
 # Syntax Parsing & AST
 tree-sitter = "0.24"

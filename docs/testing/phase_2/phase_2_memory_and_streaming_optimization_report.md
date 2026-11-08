@@ -174,3 +174,4 @@ This optimization milestone fulfills:
 - **Rule 1 (Source is Authoritative)** & **Rule 3 (Incremental Analysis)**: Bounded memory and content hashing enable scalable incremental re-indexing without full rescans.
 - **Rule 6 (Progressive Context Retrieval)**: Prepares the underlying data representation for lightweight Tier 1–5 graph nodes.
 - **Phase 3 (Semantic Analysis & Symbol Tables)**: Next milestone will leverage `StringId` and `StringInterner` to build lexical scope trees and resolve cross-file references.
+
