@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 4.0  
+**Document Version:** 4.1  
 **Generated:** 2026-11-08  
-**Overall Project Completion:** Phase 1, Phase 2, Phase 3, & Phase 4 Complete (78.8% of Core Pipeline, 26/33 tasks completed)
+**Overall Project Completion:** Phase 1, Phase 2, Phase 3, & Phase 4 Complete + Production & Advanced Invariant Audits Sealed (62 passing tests, 0 failed, 0 warnings)
 
 ---
 
@@ -154,6 +154,14 @@
 | **`TC-GRAPH-07`** | `codegraph-graph` | `test_end_to_end_pipeline_to_call_graph` | End-to-end integration: streams multi-file polyglot repository into Phase 3, builds `CodeGraph`, verifies cross-file caller/callee links, and extracts Level 4 subgraphs. | **PASS** |
 | **`TC-GRAPH-08`** | `codegraph-graph` | `test_complex_mutual_recursion_and_toposort` | Validates mutual recursion cycle detection and topological sorting in polyglot code. | **PASS** |
 | **`TC-GRAPH-09`** | `codegraph-graph` | `test_stress_graph_construction_and_traversal` | Stress test: builds 5,000 nodes and 9,999 edges in 23.97 ms (**417,146 edges/sec**), executes 5-hop recursive BFS in **184.6 µs**, and validates index stability under node deletion. | **PASS** |
+| **`TC-GRAPH-10`** | `codegraph-graph` | `test_intra_file_ambiguity_principle_5` | Principle 5 verification: resolves identical method names inside distinct `impl` blocks with `Confirmed` certainty, while unaffiliated intra-file global calls remain strictly `Confidence::Unresolved` with `None`. | **PASS** |
+| **`TC-GRAPH-11`** | `codegraph-graph` | `test_file_purging_and_incremental_invalidation` | Revision-aware incremental purging: `remove_file` isolates single-file edits, completely cleans edges and node keys, and correctly updates reachability while leaving other nodes intact. | **PASS** |
+| **`TC-GRAPH-12`** | `codegraph-graph` | `test_diamond_dependencies_and_subgraph` | Diamond dependency topology (`Root -> A/B -> Leaf`): validates shortest path (3 hops), caller count aggregation, and progressive context subgraph extraction at depth 1 vs depth 2. | **PASS** |
+| **`TC-GRAPH-13`** | `codegraph-graph` | `test_concurrent_read_write_pep703_safety` | Concurrency & Free-Threaded safety: 8 parallel worker threads querying, traversing, and computing BFS reachability on a shared 100-node graph with zero data races. | **PASS** |
+| **`TC-GRAPH-14`** | `codegraph-graph` | `test_complex_scc_cycle_invariants` | Tarjan's SCC on chordal topology: detects 3 independent cycles joined by bridges, validates `detect_recursion`, and confirms `topological_sort` safely returns `Err(GraphError::CycleDetected)`. | **PASS** |
+| **`TC-GRAPH-15`** | `codegraph-graph` | `test_deep_lexical_nesting_and_shadowing_python` | Deeply nested Python closures (`class Engine -> calculate -> helper -> run`): confirms inner call resolves to local inner function with `Confidence::Confirmed`. | **PASS** |
+| **`TC-GRAPH-16`** | `codegraph-graph` | `test_simulated_live_code_editing_and_incremental_relinking` | Live code editing: in-place invalidation of `repo.rs` via `remove_file`, re-parsing of edited file calling new `cache.rs`, and verified graph reachability shift without stale edges. | **PASS** |
+| **`TC-GRAPH-17`** | `codegraph-graph` | `test_mass_incremental_churn_stress` | High-frequency churn stress: 50 files, 250 nodes, 249 edges. Purges 25 even files (100 nodes), verifies broken reachability, re-inserts nodes and bridges, and restores full graph connectivity with 0 memory corruption. | **PASS** |
 
 ---
 

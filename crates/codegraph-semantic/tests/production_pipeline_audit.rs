@@ -134,3 +134,4 @@ class APIHandler:
     assert_eq!(auth_call.confidence, Confidence::Confirmed);
     assert_eq!(auth_call.resolved_symbol, Some(auth_matches[0]));
 }
+

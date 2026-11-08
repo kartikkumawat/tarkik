@@ -7,12 +7,13 @@
 //! - Iterative BFS traversals with cycle prevention and depth limits.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use codegraph_core::{Confidence, RelationshipKind, SymbolId};
+use codegraph_core::{Confidence, FileId, RelationshipKind, SymbolId};
 use petgraph::graph::{EdgeIndex, NodeIndex};
 use petgraph::stable_graph::StableGraph;
 use petgraph::visit::EdgeRef;
 use petgraph::Directed;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use crate::adjacency::CompactAdjacencyIndex;
 use crate::edge::{CompactEdge, GraphEdge, TraversalHop};
@@ -28,6 +29,8 @@ pub struct CodeGraph {
     symbol_to_node: HashMap<SymbolId, NodeIndex<u32>>,
     /// Reverse mapping `NodeIndex` -> `SymbolId`.
     node_to_symbol: HashMap<NodeIndex<u32>, SymbolId>,
+    /// Fast index mapping `FileId` -> list of `SymbolId`s declared in that file for O(1) incremental invalidation.
+    file_to_nodes: HashMap<FileId, SmallVec<[SymbolId; 4]>>,
     /// Dual compact adjacency index for instantaneous caller/callee traversal.
     adjacency: CompactAdjacencyIndex,
 }
@@ -45,6 +48,7 @@ impl CodeGraph {
             graph: StableGraph::default(),
             symbol_to_node: HashMap::new(),
             node_to_symbol: HashMap::new(),
+            file_to_nodes: HashMap::new(),
             adjacency: CompactAdjacencyIndex::new(),
         }
     }
@@ -55,6 +59,7 @@ impl CodeGraph {
             graph: StableGraph::with_capacity(nodes, edges),
             symbol_to_node: HashMap::with_capacity(nodes),
             node_to_symbol: HashMap::with_capacity(nodes),
+            file_to_nodes: HashMap::new(),
             adjacency: CompactAdjacencyIndex::with_capacity(nodes),
         }
     }
@@ -64,13 +69,25 @@ impl CodeGraph {
     /// If the symbol already exists, updates the node weight in place and returns its index.
     pub fn add_node(&mut self, node: GraphNode) -> NodeIndex<u32> {
         let sym_id = node.id;
+        let file_id = node.file_id;
         if let Some(&existing_idx) = self.symbol_to_node.get(&sym_id) {
+            let old_file_id = self.graph[existing_idx].file_id;
+            if old_file_id != file_id {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = self.file_to_nodes.entry(old_file_id) {
+                    e.get_mut().retain(|x| *x != sym_id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                self.file_to_nodes.entry(file_id).or_default().push(sym_id);
+            }
             self.graph[existing_idx] = node;
             existing_idx
         } else {
             let idx = self.graph.add_node(node);
             self.symbol_to_node.insert(sym_id, idx);
             self.node_to_symbol.insert(idx, sym_id);
+            self.file_to_nodes.entry(file_id).or_default().push(sym_id);
             idx
         }
     }
@@ -112,7 +129,37 @@ impl CodeGraph {
         let idx = self.symbol_to_node.remove(&symbol_id)?;
         self.node_to_symbol.remove(&idx);
         self.adjacency.remove_all_edges_for_node(symbol_id);
-        self.graph.remove_node(idx)
+        let removed = self.graph.remove_node(idx);
+        if let Some(ref node) = removed {
+            if let std::collections::hash_map::Entry::Occupied(mut e) = self.file_to_nodes.entry(node.file_id) {
+                e.get_mut().retain(|x| *x != symbol_id);
+                if e.get().is_empty() {
+                    e.remove_entry();
+                }
+            }
+        }
+        removed
+    }
+
+    /// Removes all nodes declared in a specific file and disconnects all their incoming and outgoing edges in $O(K)$ time.
+    ///
+    /// Preserves index stability for all other nodes in the graph.
+    pub fn remove_file(&mut self, file_id: FileId) -> Vec<SymbolId> {
+        let node_ids_to_remove = self
+            .file_to_nodes
+            .remove(&file_id)
+            .map(|vec| vec.into_vec())
+            .unwrap_or_default();
+
+        for &sym_id in &node_ids_to_remove {
+            if let Some(idx) = self.symbol_to_node.remove(&sym_id) {
+                self.node_to_symbol.remove(&idx);
+                self.adjacency.remove_all_edges_for_node(sym_id);
+                self.graph.remove_node(idx);
+            }
+        }
+
+        node_ids_to_remove
     }
 
     /// Removes a directed edge between `source` and `target`.

@@ -39,9 +39,12 @@ impl<'a> ReferenceResolver<'a> {
             let in_scope = self
                 .symbol_table
                 .find_in_scope_by_name(reference.file_id, ancestor_scope_id, reference.name);
-            if let Some(&sym_id) = in_scope.first() {
-                reference.resolve(sym_id, Confidence::Confirmed);
+            if in_scope.len() == 1 {
+                reference.resolve(in_scope[0], Confidence::Confirmed);
                 return;
+            } else if in_scope.len() > 1 {
+                // Principle 5: Ambiguity within this scope: do not guess an arbitrary candidate
+                break;
             }
         }
 
@@ -97,8 +100,8 @@ impl<'a> ReferenceResolver<'a> {
         let same_file_symbols = self
             .symbol_table
             .find_in_file_by_name(reference.file_id, reference.name);
-        if let Some(&sym_id) = same_file_symbols.first() {
-            reference.resolve(sym_id, Confidence::Confirmed);
+        if same_file_symbols.len() == 1 {
+            reference.resolve(same_file_symbols[0], Confidence::Confirmed);
             return;
         }
 
