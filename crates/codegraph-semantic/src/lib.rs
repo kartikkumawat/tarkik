@@ -26,9 +26,12 @@ pub mod reference;
 pub mod resolution;
 /// Semantic analyzer coordinating syntax trees, scopes, and symbols.
 pub mod analyzer;
+/// Unified, three-phase semantic ingestion pipeline.
+pub mod pipeline;
 
 pub use analyzer::{SemanticAnalyzer, SemanticFileSummary};
 pub use error::{SemanticError, SemanticResult};
+pub use pipeline::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
 pub use reference::{Reference, ReferenceKind};
 pub use resolution::ReferenceResolver;
 pub use scope::{Scope, ScopeId, ScopeKind, ScopeTree};
@@ -144,3 +147,4 @@ class OrderService:
         assert_eq!(r.confidence, codegraph_core::Confidence::Confirmed);
     }
 }
+

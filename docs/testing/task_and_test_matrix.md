@@ -147,6 +147,6 @@
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live end-to-end pipeline: **53 files** scanned in 13.03ms, **34 source files** parsed in 39.61ms (**110,422.76 lines/sec**), **197 symbols** extracted with **0 syntax errors** (Total: **52.73ms**). | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 3-phase pipeline: **66 files** scanned in 468.58ms, **44 source files** parsed in 468.46ms, **304 symbols** indexed, **339 scopes** created, **1,819 references** extracted and resolved (192 Confirmed, 79 Inferred, 1548 Unresolved) with **0 syntax errors** (Total: **648.33ms**). | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |

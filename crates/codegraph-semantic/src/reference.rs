@@ -91,3 +91,4 @@ impl Reference {
         self.resolved_symbol.is_some()
     }
 }
+
