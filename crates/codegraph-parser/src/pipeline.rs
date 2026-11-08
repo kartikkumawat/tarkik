@@ -13,11 +13,25 @@ use codegraph_filesystem::{DiscoveredFile, RepositoryScanner, ScannerConfig};
 use codegraph_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
 use crossbeam_channel::bounded;
 use parking_lot::Mutex;
-use rayon::prelude::*;
 
 use crate::declaration::ParsedDeclaration;
 use crate::error::{ParserError, ParserResult};
 use crate::pool::ParserPool;
+
+/// Computes exact source line counts via fast byte-level newline scanning.
+#[inline]
+pub fn count_source_lines(source: &str) -> usize {
+    if source.is_empty() {
+        return 0;
+    }
+    let bytes = source.as_bytes();
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    if bytes.ends_with(b"\n") {
+        newlines
+    } else {
+        newlines + 1
+    }
+}
 
 /// Summary metadata and declarations extracted from a single parsed source file.
 #[derive(Debug, Clone)]
@@ -130,7 +144,7 @@ impl IngestionPipeline {
         }
 
         let total_start = Instant::now();
-        let (tx, rx) = bounded::<DiscoveredFile>(256);
+        let (tx, rx) = bounded::<DiscoveredFile>(512);
 
         let scanner = self.scanner.clone();
         let root_buf = repo_root.to_path_buf();
@@ -140,11 +154,57 @@ impl IngestionPipeline {
             scanner.scan_repository_streaming(&root_buf, tx)
         });
 
-        // Collect discovered files from channel
-        let mut discovered_files = Vec::new();
-        while let Ok(file) = rx.recv() {
-            discovered_files.push(file);
-        }
+        // Concurrently parse discovered source files as they stream from the channel
+        let parse_start = Instant::now();
+        let shared_results = Mutex::new(Vec::new());
+        let num_workers = rayon::current_num_threads().max(1);
+
+        rayon::scope(|s| {
+            for _ in 0..num_workers {
+                let rx = rx.clone();
+                let repo_root = repo_root;
+                let shared_results = &shared_results;
+                let registry = &self.registry;
+                let pool = &self.pool;
+
+                s.spawn(move |_| {
+                    let mut local_batch = Vec::with_capacity(64);
+
+                    while let Ok(discovered) = rx.recv() {
+                        let full_path = repo_root.join(&discovered.relative_path);
+                        if let Some(adapter) = registry.get_for_path(&full_path) {
+                            let lang = adapter.language();
+                            if let Ok(source) = fs::read_to_string(&full_path) {
+                                if let Ok(parsed) = pool.parse_source(lang, &source) {
+                                    let line_count = count_source_lines(&source);
+                                    let summary = ParsedFileSummary {
+                                        relative_path: discovered.relative_path,
+                                        revision: discovered.revision,
+                                        language: lang,
+                                        size_bytes: discovered.size_bytes,
+                                        line_count,
+                                        declarations: parsed.declarations,
+                                        imports: parsed.imports,
+                                        syntax_errors_count: parsed.syntax_errors.len(),
+                                    };
+
+                                    local_batch.push(summary);
+                                    if local_batch.len() >= 64 {
+                                        let mut guard = shared_results.lock();
+                                        guard.append(&mut local_batch);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !local_batch.is_empty() {
+                        let mut guard = shared_results.lock();
+                        guard.append(&mut local_batch);
+                    }
+                });
+            }
+        });
 
         let total_scanned = scan_handle
             .join()
@@ -152,36 +212,6 @@ impl IngestionPipeline {
             .map_err(|e| ParserError::ParseFailed(e.to_string()))?;
 
         let scan_duration = scan_start.elapsed();
-
-        // Concurrently parse all discovered source files using Rayon and ParserPool
-        let parse_start = Instant::now();
-        let shared_results = Mutex::new(Vec::new());
-
-        discovered_files.par_iter().for_each(|discovered| {
-            let full_path = repo_root.join(&discovered.relative_path);
-            if let Some(adapter) = self.registry.get_for_path(&full_path) {
-                let lang = adapter.language();
-                if let Ok(source) = fs::read_to_string(&full_path) {
-                    if let Ok(parsed) = self.pool.parse_source(lang, &source) {
-                        let line_count = source.lines().count();
-                        let summary = ParsedFileSummary {
-                            relative_path: discovered.relative_path.clone(),
-                            revision: discovered.revision.clone(),
-                            language: lang,
-                            size_bytes: discovered.size_bytes,
-                            line_count,
-                            declarations: parsed.declarations,
-                            imports: parsed.imports,
-                            syntax_errors_count: parsed.syntax_errors.len(),
-                        };
-
-                        let mut guard = shared_results.lock();
-                        guard.push(summary);
-                    }
-                }
-            }
-        });
-
         let parse_duration = parse_start.elapsed();
         let mut parsed_files = shared_results.into_inner();
 

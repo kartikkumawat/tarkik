@@ -1,5 +1,6 @@
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 /// Compact, 64-bit unique identifier for symbols within the graph.
@@ -72,18 +73,19 @@ impl From<u32> for FileId {
 /// Revision identifier linking analysis artifacts to a specific source state.
 ///
 /// Can represent a Git commit SHA or a BLAKE3 content-addressed hash.
+/// Backed by an `Arc<str>` for O(1) pointer copies and low memory overhead.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct RevisionId(String);
+pub struct RevisionId(Arc<str>);
 
 impl RevisionId {
     /// Create a new `RevisionId` from a validated hash or commit string.
-    pub fn new(hash: impl Into<String>) -> Self {
+    pub fn new(hash: impl Into<Arc<str>>) -> Self {
         Self(hash.into())
     }
 
     /// Create a `RevisionId` from a BLAKE3 content hash.
     pub fn from_blake3(hash: &blake3::Hash) -> Self {
-        Self(hash.to_hex().to_string())
+        Self(Arc::from(hash.to_hex().as_str()))
     }
 
     /// Return the string slice of the revision identifier.

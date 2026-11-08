@@ -365,3 +365,4 @@ def malformed_fn(a, b,
     assert_eq!(user_file.syntax_errors_count, 0);
     assert!(!user_file.declarations.is_empty());
 }
+

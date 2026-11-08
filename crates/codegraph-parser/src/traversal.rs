@@ -4,6 +4,7 @@
 //! guarded by a strict depth limit (default: 256) to defend against stack-overflow
 //! denial-of-service vulnerabilities on adversarial inputs.
 
+use std::sync::Arc;
 use tree_sitter::Node;
 use crate::error::{ParserError, ParserResult};
 
@@ -28,8 +29,8 @@ pub struct AstStackFrame<'tree> {
     pub node: Node<'tree>,
     /// Hierarchical depth from root (0-indexed).
     pub depth: usize,
-    /// Optional enclosing scope identifier (e.g. class or module name).
-    pub scope: Option<String>,
+    /// Optional enclosing scope identifier backed by `Arc<str>` for zero-copy cloning.
+    pub scope: Option<Arc<str>>,
 }
 
 /// Iteratively walks a Tree-sitter AST using a heap-allocated stack without recursive call frames.

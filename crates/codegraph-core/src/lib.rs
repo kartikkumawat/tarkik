@@ -28,12 +28,15 @@ pub mod relationship;
 pub mod span;
 /// Symbol classifications and visibility modifiers.
 pub mod symbol;
+/// Concurrent, zero-allocation string interner for identifiers.
+pub mod interner;
 
 // Re-exports for convenience
 pub use confidence::Confidence;
 pub use context::ContextLevel;
 pub use error::CoreError;
 pub use id::{FileId, RevisionId, SymbolId};
+pub use interner::{StringId, StringInterner};
 pub use relationship::RelationshipKind;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
