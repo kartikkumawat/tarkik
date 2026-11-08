@@ -7,7 +7,10 @@
 //! - Enforces Principle 5: unresolved references are not fabricated into false edges.
 
 use codegraph_core::{RelationshipKind, Span, SymbolId};
-use codegraph_semantic::{ProcessedFileReport, ReferenceKind, SemanticIngestionSummary, SymbolSpan, SymbolTable};
+use codegraph_semantic::{
+    ProcessedFileReport, ReferenceKind, SemanticIngestionSummary, SymbolRecord, SymbolSpan,
+    SymbolTable,
+};
 
 use crate::edge::GraphEdge;
 use crate::graph::CodeGraph;
@@ -29,26 +32,7 @@ impl GraphBuilder {
 
         // Stage 1: Ingest all authoritative symbol records as GraphNodes without allocating a temporary Vec
         symbol_table.for_each_record(|record| {
-            let mut node = GraphNode::new(
-                record.id,
-                record.name,
-                record.qualified_name,
-                record.kind,
-                record.visibility,
-                record.file_id,
-                record.span,
-                record.confidence,
-                record.is_async,
-            );
-
-            if let Some(ref sig) = record.signature {
-                node = node.with_signature(sig.clone());
-            }
-            if let Some(ref doc) = record.docstring {
-                node = node.with_docstring(doc.clone());
-            }
-
-            graph.add_node(node);
+            Self::ingest_symbol_record(&mut graph, record);
         });
 
         // Stage 2: Ingest resolved references as directed GraphEdges
@@ -59,7 +43,32 @@ impl GraphBuilder {
         graph
     }
 
-    fn ingest_file_references(graph: &mut CodeGraph, file_report: &ProcessedFileReport) {
+    /// Ingests a single authoritative `SymbolRecord` as a `GraphNode` into an existing `CodeGraph`.
+    pub fn ingest_symbol_record(graph: &mut CodeGraph, record: &SymbolRecord) {
+        let mut node = GraphNode::new(
+            record.id,
+            record.name,
+            record.qualified_name,
+            record.kind,
+            record.visibility,
+            record.file_id,
+            record.span,
+            record.confidence,
+            record.is_async,
+        );
+
+        if let Some(ref sig) = record.signature {
+            node = node.with_signature(sig.clone());
+        }
+        if let Some(ref doc) = record.docstring {
+            node = node.with_docstring(doc.clone());
+        }
+
+        graph.add_node(node);
+    }
+
+    /// Ingests resolved references from a `ProcessedFileReport` as directed `GraphEdge`s into an existing `CodeGraph`.
+    pub fn ingest_file_references(graph: &mut CodeGraph, file_report: &ProcessedFileReport) {
         let symbols = &file_report.semantic.symbols;
         let references = &file_report.semantic.references;
         let revision = &file_report.revision;

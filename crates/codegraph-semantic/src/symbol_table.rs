@@ -188,6 +188,46 @@ impl SymbolTable {
         inner.records.values().cloned().collect()
     }
 
+    /// Removes all symbol records and associated indexes for a specific file.
+    ///
+    /// Essential for revision-aware incremental updates (Principle 3).
+    pub fn remove_file(&self, file_id: FileId) -> Vec<SymbolId> {
+        let mut inner = self.inner.write();
+        let sym_ids = inner.by_file.remove(&file_id).unwrap_or_default();
+
+        for &id in &sym_ids {
+            if let Some(record) = inner.records.remove(&id) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(record.name) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                inner.by_qualified_name.remove(&record.qualified_name);
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file_and_name.entry((file_id, record.name)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((file_id, record.scope_id), record.name)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope.entry((file_id, record.scope_id)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+            }
+        }
+
+        sym_ids
+    }
+
     /// Returns true if no symbols are indexed.
     pub fn is_empty(&self) -> bool {
         self.len() == 0

@@ -85,3 +85,4 @@ With all hidden overheads eliminated:
 2. **Deterministic IDs:** `SymbolId`, `FileId`, and `RevisionId` provide consistent relational keys ready for SQLite tables.
 3. **Graph Invariants:** `CodeGraph` preserves node/edge index stability via Petgraph `StableGraph` and maintains dual $O(1)$ adjacency indexing for callers and callees.
 4. **Principle 5:** No ambiguous or external references are fabricated into directed edges; the call graph strictly reflects verified relationships.
+

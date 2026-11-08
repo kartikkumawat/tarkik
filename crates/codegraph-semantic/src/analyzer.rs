@@ -97,6 +97,9 @@ impl SemanticAnalyzer {
         let file_span = node_span(&root_node);
         let mut scope_tree = ScopeTree::new(file_span);
 
+        // Phase 3.0: Discover AST Container Scopes (e.g. Rust impl_item blocks)
+        self.discover_ast_container_scopes(&root_node, source, &mut scope_tree);
+
         // Phase 3.1: Build Scope Tree from Declarations
         let mut symbols = Vec::with_capacity(parsed.declarations.len());
 
@@ -255,6 +258,56 @@ impl SemanticAnalyzer {
             }
 
             // High-speed iterative CST cursor traversal: down, next, or up
+            if cursor.goto_first_child() {
+                continue;
+            }
+            if cursor.goto_next_sibling() {
+                continue;
+            }
+            loop {
+                if !cursor.goto_parent() {
+                    visiting = false;
+                    break;
+                }
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Discovers container scopes defined directly in the AST that are not discrete declarations
+    /// (e.g. Rust `impl_item` blocks) to ensure correct lexical scoping and method resolution.
+    fn discover_ast_container_scopes(
+        &self,
+        root: &Node<'_>,
+        source: &[u8],
+        scope_tree: &mut ScopeTree,
+    ) {
+        let mut cursor = root.walk();
+        let mut visiting = true;
+
+        while visiting {
+            let node = cursor.node();
+            if node.kind() == "impl_item" {
+                let span = node_span(&node);
+                let parent_scope = scope_tree
+                    .find_innermost_scope(span.start)
+                    .unwrap_or_else(|| scope_tree.root());
+
+                let target_name = node
+                    .child_by_field_name("type")
+                    .and_then(|n| n.utf8_text(source).ok())
+                    .map(|text| self.interner.intern(text.trim()));
+
+                scope_tree.add_child_scope(
+                    parent_scope,
+                    ScopeKind::ClassOrStruct,
+                    target_name,
+                    span,
+                );
+            }
+
             if cursor.goto_first_child() {
                 continue;
             }
