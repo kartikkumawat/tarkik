@@ -79,6 +79,7 @@ dependencies = [
  "codegraph-filesystem",
  "codegraph-language",
  "codegraph-parser",
+ "codegraph-semantic",
  "tracing",
  "tracing-subscriber",
 ]
@@ -147,8 +148,10 @@ name = "codegraph-semantic"
 version = "0.1.0"
 dependencies = [
  "codegraph-core",
+ "codegraph-filesystem",
  "codegraph-language",
  "codegraph-parser",
+ "crossbeam-channel",
  "parking_lot",
  "rayon",
  "serde",

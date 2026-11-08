@@ -13,6 +13,7 @@ codegraph-core.workspace = true
 codegraph-filesystem.workspace = true
 codegraph-language.workspace = true
 codegraph-parser.workspace = true
+codegraph-semantic.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

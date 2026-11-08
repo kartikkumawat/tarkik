@@ -30,3 +30,4 @@ pub enum SemanticError {
 
 /// Specialized `Result` alias for semantic analysis operations.
 pub type SemanticResult<T> = Result<T, SemanticError>;
+
