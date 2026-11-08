@@ -33,19 +33,15 @@ impl<'a> ReferenceResolver<'a> {
         imports: &[ImportInfo],
         interner: &codegraph_core::StringInterner,
     ) {
-        // Step 1: Lexical Scope Ancestor Walk (Innermost to Global)
+        // Step 1: Lexical Scope Ancestor Walk (Innermost to Global, O(1) indexed)
         let ancestors = scope_tree.ancestor_chain(reference.scope_id);
         for &ancestor_scope_id in &ancestors {
-            let declared_in_scope = self
+            let in_scope = self
                 .symbol_table
-                .find_in_scope(reference.file_id, ancestor_scope_id);
-            for sym_id in declared_in_scope {
-                if let Some(record) = self.symbol_table.get(sym_id) {
-                    if record.name == reference.name {
-                        reference.resolve(sym_id, Confidence::Confirmed);
-                        return;
-                    }
-                }
+                .find_in_scope_by_name(reference.file_id, ancestor_scope_id, reference.name);
+            if let Some(&sym_id) = in_scope.first() {
+                reference.resolve(sym_id, Confidence::Confirmed);
+                return;
             }
         }
 
@@ -62,11 +58,9 @@ impl<'a> ReferenceResolver<'a> {
                 if matches_direct {
                     let candidates = self.symbol_table.find_by_name(reference.name);
                     for cand_id in candidates {
-                        if let Some(cand) = self.symbol_table.get(cand_id) {
-                            if cand.file_id != reference.file_id {
-                                reference.resolve(cand_id, Confidence::Confirmed);
-                                return;
-                            }
+                        if self.symbol_table.get_file_id(cand_id) != Some(reference.file_id) {
+                            reference.resolve(cand_id, Confidence::Confirmed);
+                            return;
                         }
                     }
                 }
@@ -80,9 +74,9 @@ impl<'a> ReferenceResolver<'a> {
 
                 let candidates = self.symbol_table.find_by_name(reference.name);
                 for cand_id in candidates {
-                    if let Some(cand) = self.symbol_table.get(cand_id) {
-                        if cand.file_id != reference.file_id {
-                            if let Some(qname) = interner.resolve(cand.qualified_name) {
+                    if self.symbol_table.get_file_id(cand_id) != Some(reference.file_id) {
+                        if let Some(qname_id) = self.symbol_table.get_qualified_name(cand_id) {
+                            if let Some(qname) = interner.resolve(qname_id) {
                                 if qname.starts_with(imported_module)
                                     || import
                                         .imported_symbols
@@ -99,15 +93,13 @@ impl<'a> ReferenceResolver<'a> {
             }
         }
 
-        // Step 3: Same-File Global Declaration Lookup
-        let same_file_symbols = self.symbol_table.find_in_file(reference.file_id);
-        for sym_id in same_file_symbols {
-            if let Some(record) = self.symbol_table.get(sym_id) {
-                if record.name == reference.name {
-                    reference.resolve(sym_id, Confidence::Confirmed);
-                    return;
-                }
-            }
+        // Step 3: Same-File Global Declaration Lookup (O(1) direct index lookup)
+        let same_file_symbols = self
+            .symbol_table
+            .find_in_file_by_name(reference.file_id, reference.name);
+        if let Some(&sym_id) = same_file_symbols.first() {
+            reference.resolve(sym_id, Confidence::Confirmed);
+            return;
         }
 
         // Step 4: Repository-Wide Lookup (Unambiguous Single Candidate)

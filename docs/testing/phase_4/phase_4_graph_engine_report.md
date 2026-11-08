@@ -99,3 +99,4 @@ Total elapsed time:    144.16ms
 | **`TC-GRAPH-07`** | `codegraph-graph` | `test_end_to_end_pipeline_to_call_graph` | End-to-end integration: streams multi-file polyglot repository into Phase 3, builds `CodeGraph`, verifies cross-file caller/callee links, and extracts Level 4 subgraphs. | **PASS** |
 | **`TC-GRAPH-08`** | `codegraph-graph` | `test_complex_mutual_recursion_and_toposort` | Validates mutual recursion cycle detection and topological sorting in polyglot code. | **PASS** |
 | **`TC-GRAPH-09`** | `codegraph-graph` | `test_stress_graph_construction_and_traversal` | Stress test: builds 5,000 nodes and 9,999 edges in 23.97 ms (**417,146 edges/sec**), executes 5-hop recursive BFS in **184.6 µs**, and validates index stability under node deletion. | **PASS** |
+

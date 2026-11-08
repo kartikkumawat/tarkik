@@ -7,7 +7,7 @@
 //! - Enforces Principle 5: unresolved references are not fabricated into false edges.
 
 use codegraph_core::{RelationshipKind, Span, SymbolId};
-use codegraph_semantic::{ProcessedFileReport, ReferenceKind, SemanticIngestionSummary, SymbolRecord, SymbolTable};
+use codegraph_semantic::{ProcessedFileReport, ReferenceKind, SemanticIngestionSummary, SymbolSpan, SymbolTable};
 
 use crate::edge::GraphEdge;
 use crate::graph::CodeGraph;
@@ -27,8 +27,8 @@ impl GraphBuilder {
             summary.confirmed_references + summary.inferred_references,
         );
 
-        // Stage 1: Ingest all authoritative symbol records as GraphNodes
-        for record in symbol_table.all_records() {
+        // Stage 1: Ingest all authoritative symbol records as GraphNodes without allocating a temporary Vec
+        symbol_table.for_each_record(|record| {
             let mut node = GraphNode::new(
                 record.id,
                 record.name,
@@ -49,7 +49,7 @@ impl GraphBuilder {
             }
 
             graph.add_node(node);
-        }
+        });
 
         // Stage 2: Ingest resolved references as directed GraphEdges
         for file_report in &summary.files {
@@ -92,25 +92,34 @@ impl GraphBuilder {
 }
 
 /// Identifies the innermost symbol whose byte span completely contains `target_span`.
+///
+/// Uses $O(\log N)$ binary search partitioning followed by reverse candidate pruning
+/// to locate the innermost enclosing declaration without scanning entire symbol lists.
 fn find_innermost_enclosing_symbol(
-    symbols: &[SymbolRecord],
+    symbols: &[SymbolSpan],
     target_span: Span,
 ) -> Option<SymbolId> {
+    let target_start = target_span.start.byte_offset;
+    let target_end = target_span.end.byte_offset;
+
+    // Prune symbols that start after the target reference span
+    let partition_idx = symbols.partition_point(|s| s.span.start.byte_offset <= target_start);
+    if partition_idx == 0 {
+        return None;
+    }
+
     let mut best_match: Option<(SymbolId, usize)> = None;
 
-    for sym in symbols {
+    // Scan backwards from partition point (closest enclosing declarations checked first)
+    for sym in symbols[..partition_idx].iter().rev() {
         let sym_start = sym.span.start.byte_offset;
         let sym_end = sym.span.end.byte_offset;
-        let ref_start = target_span.start.byte_offset;
-        let ref_end = target_span.end.byte_offset;
 
         // Check if sym.span encloses target_span
-        if sym_start <= ref_start && ref_end <= sym_end {
+        if sym_end >= target_end {
             let span_len = sym_end.saturating_sub(sym_start);
             match best_match {
-                None => {
-                    best_match = Some((sym.id, span_len));
-                }
+                None => best_match = Some((sym.id, span_len)),
                 Some((_, best_len)) => {
                     // Innermost declaration has the smallest enclosing span length
                     if span_len < best_len {

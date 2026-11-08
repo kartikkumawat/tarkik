@@ -38,3 +38,4 @@ pub use edge::{CompactEdge, GraphEdge, TraversalHop};
 pub use error::{GraphError, GraphResult};
 pub use graph::CodeGraph;
 pub use node::GraphNode;
+

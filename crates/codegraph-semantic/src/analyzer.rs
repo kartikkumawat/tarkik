@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use codegraph_core::{Confidence, FileId, Position, Span, StringInterner};
+use codegraph_core::{Confidence, FileId, Position, Span, StringInterner, SymbolId};
 use codegraph_parser::ParsedFile;
 use tree_sitter::Node;
 
@@ -15,6 +15,15 @@ use crate::resolution::ReferenceResolver;
 use crate::scope::{ScopeKind, ScopeTree};
 use crate::symbol_table::{SymbolRecord, SymbolTable};
 
+/// Spatial coordinate span paired with an authoritative symbol identifier.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SymbolSpan {
+    /// Unique compact 64-bit symbol identifier.
+    pub id: SymbolId,
+    /// Spatial coordinates in source code.
+    pub span: Span,
+}
+
 /// Aggregated semantic analysis results for a single source file.
 #[derive(Debug, Clone)]
 pub struct SemanticFileSummary {
@@ -22,8 +31,8 @@ pub struct SemanticFileSummary {
     pub file_id: FileId,
     /// Lexical scope tree constructed for this file.
     pub scope_tree: ScopeTree,
-    /// Authoritative symbols declared in this file.
-    pub symbols: Vec<SymbolRecord>,
+    /// Authoritative symbols declared in this file (lean ID and span).
+    pub symbols: Vec<SymbolSpan>,
     /// Syntactic references extracted and resolved in this file.
     pub references: Vec<Reference>,
     /// Count of references confirmed with strict lexical or import certainty.
@@ -137,8 +146,8 @@ impl SemanticAnalyzer {
             };
 
             scope_tree.register_symbol(enclosing_scope, sym_id)?;
-            self.symbol_table.insert(record.clone());
-            symbols.push(record);
+            self.symbol_table.insert(record);
+            symbols.push(SymbolSpan { id: sym_id, span: decl.span });
         }
 
         // Phase 3.2: Extract Syntactic Identifier References from AST
@@ -186,50 +195,80 @@ impl SemanticAnalyzer {
 
     fn extract_ast_references(
         &self,
-        node: &Node<'_>,
+        root_node: &Node<'_>,
         source: &[u8],
         file_id: FileId,
         scope_tree: &ScopeTree,
         out: &mut Vec<Reference>,
     ) {
-        let kind = node.kind();
+        let mut cursor = root_node.walk();
+        let mut visiting = true;
 
-        // Recognize call expressions across Rust and Python
-        if kind == "call_expression" || kind == "call" {
-            // Function or method name node
-            let target_node = node
-                .child_by_field_name("function")
-                .or_else(|| node.child(0));
+        while visiting {
+            let node = cursor.node();
+            let kind = node.kind();
 
-            if let Some(target) = target_node {
-                if let Ok(text) = target.utf8_text(source) {
-                    // Extract function name, stripping leading receiver for methods
-                    let ident = text.split('.').last().unwrap_or(text).trim();
-                    if !ident.is_empty() && ident.chars().next().map_or(false, |c| c.is_alphabetic() || c == '_') {
-                        let name_id = self.interner.intern(ident);
-                        let span = node_span(&target);
-                        let scope_id = scope_tree
-                            .find_innermost_scope(span.start)
-                            .unwrap_or_else(|| scope_tree.root());
+            // Recognize call expressions across Rust and Python, as well as Rust macros
+            if kind == "call_expression" || kind == "call" || kind == "macro_invocation" {
+                let target_node = if kind == "macro_invocation" {
+                    node.child_by_field_name("macro").or_else(|| node.child(0))
+                } else {
+                    node.child_by_field_name("function").or_else(|| node.child(0))
+                };
 
-                        out.push(Reference::unresolved(
-                            self.next_ref_id(),
-                            name_id,
-                            ReferenceKind::Call,
-                            file_id,
-                            scope_id,
-                            span,
-                        ));
+                if let Some(target) = target_node {
+                    if let Ok(text) = target.utf8_text(source) {
+                        // Extract function/macro name, stripping receiver and Rust module prefixes
+                        let ident = text
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(text)
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(text)
+                            .trim_end_matches('!')
+                            .trim();
+
+                        if !ident.is_empty()
+                            && ident
+                                .chars()
+                                .next()
+                                .map_or(false, |c| c.is_alphabetic() || c == '_')
+                        {
+                            let name_id = self.interner.intern(ident);
+                            let span = node_span(&target);
+                            let scope_id = scope_tree
+                                .find_innermost_scope(span.start)
+                                .unwrap_or_else(|| scope_tree.root());
+
+                            out.push(Reference::unresolved(
+                                self.next_ref_id(),
+                                name_id,
+                                ReferenceKind::Call,
+                                file_id,
+                                scope_id,
+                                span,
+                            ));
+                        }
                     }
                 }
             }
-        }
 
-        // Traverse children
-        let count = node.child_count();
-        for i in 0..count {
-            if let Some(child) = node.child(i) {
-                self.extract_ast_references(&child, source, file_id, scope_tree, out);
+            // High-speed iterative CST cursor traversal: down, next, or up
+            if cursor.goto_first_child() {
+                continue;
+            }
+            if cursor.goto_next_sibling() {
+                continue;
+            }
+            loop {
+                if !cursor.goto_parent() {
+                    visiting = false;
+                    break;
+                }
+                if cursor.goto_next_sibling() {
+                    break;
+                }
             }
         }
     }
