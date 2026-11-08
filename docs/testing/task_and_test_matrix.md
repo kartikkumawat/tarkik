@@ -87,7 +87,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 29 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 32 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -109,6 +109,7 @@
 | **`TC-LANG-03`** | `codegraph-language` | `test_language_registry_resolution` | Tests thread-safe `LanguageRegistry` resolution and adapter retrieval for Python and Rust. | **PASS** |
 | **`TC-LANG-04`** | `codegraph-language` | `test_python_function_and_class_extraction` | Validates Python function/class names, parameters, type annotations, return types, docstrings, and visibility mangling. | **PASS** |
 | **`TC-LANG-05`** | `codegraph-language` | `test_rust_function_and_struct_extraction` | Validates Rust function/struct/impl names, parameters, return types, doc comments (`///`), and visibility (`pub`, `pub(crate)`). | **PASS** |
+| **`TC-LANG-06`** | `codegraph-language` | `test_rust_async_function` | Validates `function_modifiers` CST parsing to detect asynchronous Rust functions (`pub async fn`). | **PASS** |
 | **`TC-PARSE-01`** | `codegraph-parser` | `test_node_to_span_conversion` | Validates exact translation from Tree-sitter row/column points to 1-indexed `Span` coordinates. | **PASS** |
 | **`TC-PARSE-02`** | `codegraph-parser` | `test_iterative_traversal_visits_all_nodes` | Validates heap-allocated iterative AST traversal visiting all nodes without native call stack recursion. | **PASS** |
 | **`TC-PARSE-03`** | `codegraph-parser` | `test_traversal_depth_guard_triggers` | Security test: triggers `ParserError::MaxDepthExceeded` when recursion limit is reached, protecting against stack overflow DoS. | **PASS** |
@@ -120,6 +121,8 @@
 | **`TC-PIPE-03`** | `codegraph-parser` | `test_syntax_error_resilience` | Validates error tolerance: extracts valid declarations from broken code while capturing `SyntaxError` span and health score. | **PASS** |
 | **`TC-PARSE-07`** | `codegraph-parser` | `test_stress_25k_lines_rust_file` | Stress test: parses **25,118 lines** of Rust in 371ms (**67,694 lines/sec**), extracts 3,044 symbols, and re-parses incrementally in 177ms. | **PASS** |
 | **`TC-PARSE-08`** | `codegraph-parser` | `test_stress_25k_lines_python_file` | Stress test: parses **25,100 lines** of Python in 475ms (**52,771 lines/sec**), extracts 4,780 symbols with 100% syntax health. | **PASS** |
+| **`TC-SANDBOX-01`** | `codegraph-parser` | `test_real_world_polyglot_repository_sandbox` | End-to-end sandbox: 10 scanned, 8 parsed polyglot files in **18.77 ms** (**22,238 lines/sec**). Extracts async fns, generics, decorators, enums, traits, macros, relative imports. | **PASS** |
+| **`TC-SANDBOX-02`** | `codegraph-parser` | `test_real_world_sandbox_error_recovery` | Error tolerance: recovers declarations from broken code in sandbox without interrupting healthy files. | **PASS** |
 
 ---
 
@@ -127,6 +130,6 @@
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live repository scan: **48 files** scanned in 14.9ms, **31 source files** parsed in 67.27ms, **166 symbols** extracted with **0 syntax errors** (Total: 82.48ms). | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live end-to-end pipeline: **53 files** scanned in 13.03ms, **34 source files** parsed in 39.61ms (**110,422.76 lines/sec**), **197 symbols** extracted with **0 syntax errors** (Total: **52.73ms**). | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |

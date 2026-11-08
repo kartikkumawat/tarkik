@@ -175,7 +175,6 @@ impl CodeGraphParser {
 
             let mut next_scope = frame.scope.clone();
 
-            // Extract declarations
             let category = self.adapter.node_category(kind);
             match category {
                 NodeCategory::Function => {
@@ -197,17 +196,25 @@ impl CodeGraphParser {
                         let parameters = self.adapter.extract_parameters(&node, source);
                         let return_type = self.adapter.extract_return_type(&node, source);
                         let docstring = self.adapter.extract_doc_comment(&node, source);
+                        let is_async = self.adapter.is_async(&node, source);
+                        let decorators = self.adapter.extract_decorators(&node, source);
+                        let generics = self.adapter.extract_generics(&node, source);
 
-                        declarations.push(ParsedDeclaration::new(
-                            symbol_kind,
-                            name,
-                            qualified_name,
-                            span,
-                            visibility,
-                            parameters,
-                            return_type,
-                            docstring,
-                        ));
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                symbol_kind,
+                                name,
+                                qualified_name,
+                                span,
+                                visibility,
+                                parameters,
+                                return_type,
+                                docstring,
+                            )
+                            .with_async(is_async)
+                            .with_decorators(decorators)
+                            .with_generics(generics),
+                        );
                     }
                 }
                 NodeCategory::ClassOrStruct => {
@@ -225,17 +232,23 @@ impl CodeGraphParser {
                         let span = node_to_span(&node);
                         let visibility = self.adapter.extract_visibility(&node, source);
                         let docstring = self.adapter.extract_doc_comment(&node, source);
+                        let decorators = self.adapter.extract_decorators(&node, source);
+                        let generics = self.adapter.extract_generics(&node, source);
 
-                        declarations.push(ParsedDeclaration::new(
-                            symbol_kind,
-                            name,
-                            qualified_name.clone(),
-                            span,
-                            visibility,
-                            Vec::new(),
-                            None,
-                            docstring,
-                        ));
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                symbol_kind,
+                                name,
+                                qualified_name.clone(),
+                                span,
+                                visibility,
+                                Vec::new(),
+                                None,
+                                docstring,
+                            )
+                            .with_decorators(decorators)
+                            .with_generics(generics),
+                        );
 
                         next_scope = Some(qualified_name);
                     }
@@ -249,17 +262,21 @@ impl CodeGraphParser {
                         let span = node_to_span(&node);
                         let visibility = self.adapter.extract_visibility(&node, source);
                         let docstring = self.adapter.extract_doc_comment(&node, source);
+                        let generics = self.adapter.extract_generics(&node, source);
 
-                        declarations.push(ParsedDeclaration::new(
-                            SymbolKind::Enum,
-                            name,
-                            qualified_name.clone(),
-                            span,
-                            visibility,
-                            Vec::new(),
-                            None,
-                            docstring,
-                        ));
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                SymbolKind::Enum,
+                                name,
+                                qualified_name.clone(),
+                                span,
+                                visibility,
+                                Vec::new(),
+                                None,
+                                docstring,
+                            )
+                            .with_generics(generics),
+                        );
 
                         next_scope = Some(qualified_name);
                     }
@@ -278,19 +295,87 @@ impl CodeGraphParser {
                         let span = node_to_span(&node);
                         let visibility = self.adapter.extract_visibility(&node, source);
                         let docstring = self.adapter.extract_doc_comment(&node, source);
+                        let generics = self.adapter.extract_generics(&node, source);
+
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                symbol_kind,
+                                name,
+                                qualified_name.clone(),
+                                span,
+                                visibility,
+                                Vec::new(),
+                                None,
+                                docstring,
+                            )
+                            .with_generics(generics),
+                        );
+
+                        next_scope = Some(qualified_name);
+                    }
+                }
+                NodeCategory::TypeAlias => {
+                    if let Some(name) = self.adapter.extract_name(&node, source) {
+                        let qualified_name = match frame.scope.as_deref() {
+                            Some(scope) => format!("{scope}{delimiter}{name}"),
+                            None => name.to_string(),
+                        };
+                        let span = node_to_span(&node);
+                        let visibility = self.adapter.extract_visibility(&node, source);
+                        let docstring = self.adapter.extract_doc_comment(&node, source);
+                        let generics = self.adapter.extract_generics(&node, source);
+
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                SymbolKind::TypeAlias,
+                                name,
+                                qualified_name,
+                                span,
+                                visibility,
+                                Vec::new(),
+                                None,
+                                docstring,
+                            )
+                            .with_generics(generics),
+                        );
+                    }
+                }
+                NodeCategory::ConstOrStatic => {
+                    if let Some(name) = self.adapter.extract_name(&node, source) {
+                        let qualified_name = match frame.scope.as_deref() {
+                            Some(scope) => format!("{scope}{delimiter}{name}"),
+                            None => name.to_string(),
+                        };
+                        let span = node_to_span(&node);
+                        let visibility = self.adapter.extract_visibility(&node, source);
+                        let docstring = self.adapter.extract_doc_comment(&node, source);
 
                         declarations.push(ParsedDeclaration::new(
-                            symbol_kind,
+                            SymbolKind::Constant,
                             name,
-                            qualified_name.clone(),
+                            qualified_name,
                             span,
                             visibility,
                             Vec::new(),
                             None,
                             docstring,
                         ));
-
-                        next_scope = Some(qualified_name);
+                    }
+                }
+                NodeCategory::Macro => {
+                    if let Some(name) = self.adapter.extract_name(&node, source) {
+                        let span = node_to_span(&node);
+                        let visibility = self.adapter.extract_visibility(&node, source);
+                        declarations.push(ParsedDeclaration::new(
+                            SymbolKind::Macro,
+                            name,
+                            name,
+                            span,
+                            visibility,
+                            Vec::new(),
+                            None,
+                            None,
+                        ));
                     }
                 }
                 NodeCategory::ImplBlock => {

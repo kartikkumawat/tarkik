@@ -68,6 +68,7 @@ impl<'a> Drop for ParallelCollector<'a> {
 }
 
 /// Discovers and hashes source files within a repository root using multi-core parallel walking.
+#[derive(Clone, Debug)]
 pub struct RepositoryScanner {
     config: ScannerConfig,
 }
