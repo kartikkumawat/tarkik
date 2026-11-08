@@ -17,8 +17,8 @@ tree-sitter = { workspace = true }
 smallvec = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
+rayon = { workspace = true }
+crossbeam-channel = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-rayon = { workspace = true }
-crossbeam-channel = { workspace = true }

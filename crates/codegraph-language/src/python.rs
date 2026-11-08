@@ -34,6 +34,7 @@ impl LanguageAdapter for PythonAdapter {
         match node_kind {
             "function_definition" => NodeCategory::Function,
             "class_definition" => NodeCategory::ClassOrStruct,
+            "type_alias_statement" => NodeCategory::TypeAlias,
             "import_statement" | "import_from_statement" => NodeCategory::Import,
             "comment" => NodeCategory::Comment,
             _ => NodeCategory::Other,
@@ -240,6 +241,17 @@ impl LanguageAdapter for PythonAdapter {
             "import_from_statement" => {
                 let mod_name = node
                     .child_by_field_name("module_name")
+                    .or_else(|| {
+                        let count = node.child_count();
+                        for i in 0..count {
+                            if let Some(c) = node.child(i) {
+                                if c.kind() == "relative_import" {
+                                    return Some(c);
+                                }
+                            }
+                        }
+                        None
+                    })
                     .and_then(|n| Self::text(&n, source))
                     .unwrap_or("");
 
@@ -275,6 +287,52 @@ impl LanguageAdapter for PythonAdapter {
             }
             _ => None,
         }
+    }
+
+    fn is_async<'a>(&self, node: &Node<'a>, _source: &'a [u8]) -> bool {
+        let target = if node.kind() == "decorated_definition" {
+            node.child_by_field_name("definition").unwrap_or(*node)
+        } else {
+            *node
+        };
+
+        let mut cursor = target.walk();
+        for child in target.children(&mut cursor) {
+            if child.kind() == "async" {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn extract_decorators<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<String> {
+        let parent = node.parent();
+        let target = if node.kind() == "decorated_definition" {
+            Some(*node)
+        } else if let Some(ref p) = parent {
+            if p.kind() == "decorated_definition" {
+                Some(*p)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let Some(dec_def) = target else {
+            return Vec::new();
+        };
+
+        let mut decorators = Vec::new();
+        let mut cursor = dec_def.walk();
+        for child in dec_def.children(&mut cursor) {
+            if child.kind() == "decorator" {
+                if let Some(txt) = Self::text(&child, source) {
+                    decorators.push(txt.trim().to_string());
+                }
+            }
+        }
+        decorators
     }
 }
 

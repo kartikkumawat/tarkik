@@ -37,6 +37,9 @@ impl LanguageAdapter for RustAdapter {
             "enum_item" => NodeCategory::Enum,
             "trait_item" => NodeCategory::TraitOrInterface,
             "impl_item" => NodeCategory::ImplBlock,
+            "type_item" => NodeCategory::TypeAlias,
+            "const_item" | "static_item" => NodeCategory::ConstOrStatic,
+            "macro_definition" => NodeCategory::Macro,
             "use_declaration" => NodeCategory::Import,
             "line_comment" | "block_comment" => NodeCategory::Comment,
             _ => NodeCategory::Other,
@@ -45,7 +48,14 @@ impl LanguageAdapter for RustAdapter {
 
     fn extract_name<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<&'a str> {
         match node.kind() {
-            "function_item" | "struct_item" | "enum_item" | "trait_item" => node
+            "function_item"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "type_item"
+            | "const_item"
+            | "static_item"
+            | "macro_definition" => node
                 .child_by_field_name("name")
                 .and_then(|n| Self::text(&n, source)),
             "impl_item" => {
@@ -182,12 +192,76 @@ impl LanguageAdapter for RustAdapter {
             is_glob,
         })
     }
+
+    fn is_async<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> bool {
+        if node.kind() != "function_item" {
+            return false;
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() == "function_modifiers" {
+                if let Ok(text) = child.utf8_text(source) {
+                    if text.contains("async") {
+                        return true;
+                    }
+                }
+            } else if child.kind() == "async" {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn extract_generics<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<String> {
+        node.child_by_field_name("type_parameters")
+            .and_then(|n| Self::text(&n, source))
+            .map(|s| s.to_string())
+    }
+
+    fn extract_decorators<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<String> {
+        let mut attributes = Vec::new();
+        let mut prev = node.prev_sibling();
+        while let Some(sibling) = prev {
+            if sibling.kind() == "attribute_item" {
+                if let Some(txt) = Self::text(&sibling, source) {
+                    attributes.push(txt.trim().to_string());
+                }
+            } else if sibling.kind() != "line_comment" && sibling.kind() != "block_comment" {
+                break;
+            }
+            prev = sibling.prev_sibling();
+        }
+        attributes.reverse();
+        attributes
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tree_sitter::Parser;
+
+    #[test]
+    fn test_rust_async_function() {
+        let adapter = RustAdapter::new();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&adapter.tree_sitter_language())
+            .expect("Error loading rust grammar");
+
+        let code = "pub async fn test_async() {}";
+        let tree = parser.parse(code, None).unwrap();
+        let root = tree.root_node();
+        let fn_node = root.child(0).unwrap();
+
+        let mut child_kinds = Vec::new();
+        let mut cursor = fn_node.walk();
+        for child in fn_node.children(&mut cursor) {
+            child_kinds.push((child.kind().to_string(), child.utf8_text(code.as_bytes()).unwrap_or("").to_string()));
+        }
+        println!("Child kinds: {:?}", child_kinds);
+        assert!(adapter.is_async(&fn_node, code.as_bytes()));
+    }
 
     #[test]
     fn test_rust_function_and_struct_extraction() {

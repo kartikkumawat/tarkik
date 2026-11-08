@@ -21,6 +21,12 @@ pub enum NodeCategory {
     Enum,
     /// Implementation block (e.g. `impl Foo` in Rust).
     ImplBlock,
+    /// Type alias declaration (e.g. `type Result<T> = ...`).
+    TypeAlias,
+    /// Constant or static item declaration.
+    ConstOrStatic,
+    /// Macro definition or macro invocation.
+    Macro,
     /// Import or use statement.
     Import,
     /// Comment or documentation comment.
@@ -114,5 +120,20 @@ pub trait LanguageAdapter: Send + Sync {
 
     /// Extracts import information if the node is an import statement.
     fn extract_import<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<ImportInfo>;
+
+    /// Returns true if the function or method is asynchronous (`async`).
+    fn is_async<'a>(&self, _node: &Node<'a>, _source: &'a [u8]) -> bool {
+        false
+    }
+
+    /// Extracts decorators, annotations, or macro attributes applied to this declaration.
+    fn extract_decorators<'a>(&self, _node: &Node<'a>, _source: &'a [u8]) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Extracts generic type parameters (e.g. `<T: Clone, E>`).
+    fn extract_generics<'a>(&self, _node: &Node<'a>, _source: &'a [u8]) -> Option<String> {
+        None
+    }
 }
 

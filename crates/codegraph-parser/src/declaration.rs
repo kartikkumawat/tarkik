@@ -22,6 +22,12 @@ pub struct ParsedDeclaration {
     pub return_type: Option<String>,
     /// Extracted documentation comment or docstring.
     pub docstring: Option<String>,
+    /// Whether the declaration is asynchronous (`async`).
+    pub is_async: bool,
+    /// Decorators, attributes, or annotations applied to this declaration (e.g. `#[inline]`, `@property`).
+    pub decorators: Vec<String>,
+    /// Generic type parameters (e.g. `<T: Display, E>`).
+    pub generics: Option<String>,
     /// Confidence tier (Principle 5: direct AST declarations are `Confirmed`).
     pub confidence: Confidence,
 }
@@ -48,12 +54,36 @@ impl ParsedDeclaration {
             parameters,
             return_type,
             docstring,
+            is_async: false,
+            decorators: Vec::new(),
+            generics: None,
             confidence: Confidence::Confirmed,
         }
     }
 
+    /// Sets the asynchronous flag.
+    pub fn with_async(mut self, is_async: bool) -> Self {
+        self.is_async = is_async;
+        self
+    }
+
+    /// Sets decorators or attributes.
+    pub fn with_decorators(mut self, decorators: Vec<String>) -> Self {
+        self.decorators = decorators;
+        self
+    }
+
+    /// Sets generic parameters.
+    pub fn with_generics(mut self, generics: Option<String>) -> Self {
+        self.generics = generics;
+        self
+    }
+
     /// Computes a human-readable signature string representation.
     pub fn signature(&self) -> String {
+        let prefix = if self.is_async { "async " } else { "" };
+        let generics_str = self.generics.as_deref().unwrap_or("");
+
         let params_str = self
             .parameters
             .iter()
@@ -61,11 +91,10 @@ impl ParsedDeclaration {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let mut sig = format!("{}({})", self.name, params_str);
+        let mut sig = format!("{prefix}{}{generics_str}({params_str})", self.name);
         if let Some(ref ret) = self.return_type {
             sig.push_str(&format!(" -> {ret}"));
         }
         sig
     }
 }
-
