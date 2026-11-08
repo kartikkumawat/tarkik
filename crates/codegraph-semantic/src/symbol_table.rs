@@ -48,6 +48,8 @@ struct TableInner {
     by_qualified_name: HashMap<StringId, SymbolId>,
     by_file: HashMap<FileId, Vec<SymbolId>>,
     by_scope: HashMap<(FileId, ScopeId), SmallVec<[SymbolId; 4]>>,
+    by_file_and_name: HashMap<(FileId, StringId), SmallVec<[SymbolId; 2]>>,
+    by_scope_and_name: HashMap<((FileId, ScopeId), StringId), SmallVec<[SymbolId; 2]>>,
 }
 
 impl TableInner {
@@ -58,6 +60,8 @@ impl TableInner {
             by_qualified_name: HashMap::new(),
             by_file: HashMap::new(),
             by_scope: HashMap::new(),
+            by_file_and_name: HashMap::new(),
+            by_scope_and_name: HashMap::new(),
         }
     }
 }
@@ -95,6 +99,8 @@ impl SymbolTable {
         inner.by_qualified_name.insert(qualified_name, id);
         inner.by_file.entry(file_id).or_default().push(id);
         inner.by_scope.entry((file_id, scope_id)).or_default().push(id);
+        inner.by_file_and_name.entry((file_id, name)).or_default().push(id);
+        inner.by_scope_and_name.entry(((file_id, scope_id), name)).or_default().push(id);
         inner.records.insert(id, record);
 
         id
@@ -106,10 +112,50 @@ impl SymbolTable {
         inner.records.get(&id).cloned()
     }
 
+    /// Retrieves the enclosing `FileId` of a symbol without cloning the full record.
+    pub fn get_file_id(&self, id: SymbolId) -> Option<FileId> {
+        let inner = self.inner.read();
+        inner.records.get(&id).map(|r| r.file_id)
+    }
+
+    /// Retrieves the qualified name `StringId` of a symbol without cloning the full record.
+    pub fn get_qualified_name(&self, id: SymbolId) -> Option<StringId> {
+        let inner = self.inner.read();
+        inner.records.get(&id).map(|r| r.qualified_name)
+    }
+
     /// Finds all symbol IDs matching the given interned identifier name.
     pub fn find_by_name(&self, name: StringId) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
         inner.by_name.get(&name).cloned().unwrap_or_default()
+    }
+
+    /// Finds all symbol IDs matching the given name declared in a specific file.
+    pub fn find_in_file_by_name(&self, file_id: FileId, name: StringId) -> SmallVec<[SymbolId; 2]> {
+        let inner = self.inner.read();
+        inner.by_file_and_name.get(&(file_id, name)).cloned().unwrap_or_default()
+    }
+
+    /// Finds all symbol IDs matching the given name declared in a specific lexical scope of a file.
+    pub fn find_in_scope_by_name(
+        &self,
+        file_id: FileId,
+        scope_id: ScopeId,
+        name: StringId,
+    ) -> SmallVec<[SymbolId; 2]> {
+        let inner = self.inner.read();
+        inner.by_scope_and_name.get(&((file_id, scope_id), name)).cloned().unwrap_or_default()
+    }
+
+    /// Iterates over all registered symbol records under a single read lock without allocating.
+    pub fn for_each_record<F>(&self, mut f: F)
+    where
+        F: FnMut(&SymbolRecord),
+    {
+        let inner = self.inner.read();
+        for record in inner.records.values() {
+            f(record);
+        }
     }
 
     /// Finds a symbol record by its fully qualified name.

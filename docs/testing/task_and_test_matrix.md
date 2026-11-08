@@ -96,7 +96,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 53 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 54 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -144,6 +144,7 @@
 | **`TC-SEM-08`** | `codegraph-semantic` | `test_cross_file_reference_resolution` | Cross-file integration: resolves imported struct method call across separate files with `Confidence::Confirmed`. | **PASS** |
 | **`TC-SEM-09`** | `codegraph-semantic` | `test_scope_shadowing_resolution` | Lexical shadowing: method-level function shadows global function of same name without collision. | **PASS** |
 | **`TC-SEM-10`** | `codegraph-semantic` | `test_principle_5_ambiguity_stays_unknown` | Principle 5 compliance: duplicate symbols across repository without explicit import leave target `None` with `Confidence::Unresolved`. | **PASS** |
+| **`TC-SEM-11`** | `codegraph-semantic` | `test_production_pipeline_multi_index_accuracy_and_speed` | Production audit: validates multi-file inter-dependency resolution, O(1) multi-index lookups (`find_in_file_by_name`), and zero-clone `SymbolSpan` fidelity. | **PASS** |
 | **`TC-GRAPH-01`** | `codegraph-graph` | `test_compact_adjacency_bidirectional_and_upgrade` | Validates bidirectional sync in `CompactAdjacencyIndex`, confidence upgrading (`Inferred` $\to$ `Confirmed`), and edge removal. | **PASS** |
 | **`TC-GRAPH-02`** | `codegraph-graph` | `test_remove_all_edges_for_node` | Validates complete edge disconnection on node deletion without leaving orphan pointers in neighbor adjacency lists. | **PASS** |
 | **`TC-GRAPH-03`** | `codegraph-graph` | `test_codegraph_crud_and_traversal` | Validates CRUD operations, node indexing, immediate callers/callees, and multi-hop recursive BFS traversals. | **PASS** |
@@ -160,6 +161,6 @@
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 4-phase pipeline: **76 files** scanned in 110.51ms, **53 source files** parsed in 110.40ms, **387 symbols** indexed, **430 scopes** created, **2,260 references** extracted, **422 graph edges** built (306 Confirmed, 116 Inferred), **22 recursive SCC cycles** detected in **144.16ms** total. | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 4-phase pipeline (post-optimization): **78 files** scanned in 422.97ms, **54 source files** parsed in 422.78ms, **395 symbols** indexed, **439 scopes** created, **2,815 references** extracted, **882 graph edges** built (**746 Confirmed**, **136 Inferred**), **35 recursive SCC cycles** detected (**31.33% resolution rate**). | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |

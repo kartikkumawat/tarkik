@@ -29,7 +29,7 @@ pub mod analyzer;
 /// Unified, three-phase semantic ingestion pipeline.
 pub mod pipeline;
 
-pub use analyzer::{SemanticAnalyzer, SemanticFileSummary};
+pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
 pub use error::{SemanticError, SemanticResult};
 pub use pipeline::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
 pub use reference::{Reference, ReferenceKind};

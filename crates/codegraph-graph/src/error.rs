@@ -37,3 +37,4 @@ pub enum GraphError {
     #[error("Invalid graph operation: {0}")]
     InvalidOperation(String),
 }
+
