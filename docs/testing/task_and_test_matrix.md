@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 4.1  
+**Document Version:** 4.2  
 **Generated:** 2026-11-08  
-**Overall Project Completion:** Phase 1, Phase 2, Phase 3, & Phase 4 Complete + Production & Advanced Invariant Audits Sealed (62 passing tests, 0 failed, 0 warnings)
+**Overall Project Completion:** Phase 1, Phase 2, Phase 3, & Phase 4 Complete + Production, Advanced Invariant & Refactor Audits Sealed (68 passing tests, 0 failed, 0 warnings)
 
 ---
 
@@ -162,6 +162,12 @@
 | **`TC-GRAPH-15`** | `codegraph-graph` | `test_deep_lexical_nesting_and_shadowing_python` | Deeply nested Python closures (`class Engine -> calculate -> helper -> run`): confirms inner call resolves to local inner function with `Confidence::Confirmed`. | **PASS** |
 | **`TC-GRAPH-16`** | `codegraph-graph` | `test_simulated_live_code_editing_and_incremental_relinking` | Live code editing: in-place invalidation of `repo.rs` via `remove_file`, re-parsing of edited file calling new `cache.rs`, and verified graph reachability shift without stale edges. | **PASS** |
 | **`TC-GRAPH-17`** | `codegraph-graph` | `test_mass_incremental_churn_stress` | High-frequency churn stress: 50 files, 250 nodes, 249 edges. Purges 25 even files (100 nodes), verifies broken reachability, re-inserts nodes and bridges, and restores full graph connectivity with 0 memory corruption. | **PASS** |
+| **`TC-REF-01`** | `codegraph-graph` | `test_function_rename_same_file_propagation` | Same-file refactoring: renaming `calculate_total` $\to$ `compute_order_sum` purges old symbol, updates caller's edge, and leaves 0 dangling references. | **PASS** |
+| **`TC-REF-02`** | `codegraph-graph` | `test_function_rename_cross_file_broken_and_fixed` | Producer-consumer refactor: `math_api.rs` renames `multiply` $\to$ `product`. Client reference safely drops to `Unresolved` without false edges (Step A) and re-links to `product` once updated (Step B). | **PASS** |
+| **`TC-REF-03`** | `codegraph-graph` | `test_method_rename_struct_disambiguation` | Principle 5 disambiguation: two structs sharing method `execute` caused ambiguous global call. Renaming one method to `charge_card` dissolves ambiguity, resolving with `Confirmed` certainty. | **PASS** |
+| **`TC-REF-04`** | `codegraph-graph` | `test_python_class_and_method_rename` | Python refactoring: renames `UserAuthenticator.authenticate` $\to$ `SessionManager.validate_session`. Invalidate & re-analyze confirms import and call site resolution to new qualified name. | **PASS** |
+| **`TC-REF-05`** | `codegraph-graph` | `test_recursive_cycle_preserved_under_rename` | Mutual recursion: `alpha <-> beta`. Node `beta` updated in place with new name `beta_v2`. Cycle detection and recursion flags remain 100% intact. | **PASS** |
+| **`TC-REF-06`** | `codegraph-graph` | `test_mass_rename_stress_benchmark` | Stress test: 100 chained functions. Purges and re-inserts 100 renamed nodes and 99 edges in **0.42 ms** (< 50ms) with 100% reachability preserved. | **PASS** |
 
 ---
 
@@ -169,6 +175,6 @@
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 4-phase pipeline (post-optimization): **78 files** scanned in 422.97ms, **54 source files** parsed in 422.78ms, **395 symbols** indexed, **439 scopes** created, **2,815 references** extracted, **882 graph edges** built (**746 Confirmed**, **136 Inferred**), **35 recursive SCC cycles** detected (**31.33% resolution rate**). | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 4-phase pipeline (post-optimization): **83 files** scanned in 221.20ms, **57 source files** parsed in 221.09ms, **420 symbols** indexed, **539 scopes** created, **3,583 references** extracted, **1,126 graph edges** built (**931 Confirmed**, **195 Inferred**), **38 recursive SCC cycles** detected (**31.43% resolution rate** in **269.04ms** total elapsed time). | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |
