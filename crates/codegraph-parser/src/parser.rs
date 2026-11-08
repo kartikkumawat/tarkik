@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use codegraph_core::SymbolKind;
 use codegraph_language::{ImportInfo, LanguageAdapter, NodeCategory, SupportedLanguage};
+use smallvec::SmallVec;
 use tree_sitter::{Parser, Tree};
 
 use crate::declaration::ParsedDeclaration;
@@ -224,9 +225,9 @@ impl CodeGraphParser {
                             SupportedLanguage::Rust => SymbolKind::Struct,
                         };
 
-                        let qualified_name = match frame.scope.as_deref() {
-                            Some(scope) => format!("{scope}{delimiter}{name}"),
-                            None => name.to_string(),
+                        let qualified_name: Arc<str> = match frame.scope.as_deref() {
+                            Some(scope) => format!("{scope}{delimiter}{name}").into(),
+                            None => Arc::from(name),
                         };
 
                         let span = node_to_span(&node);
@@ -239,10 +240,10 @@ impl CodeGraphParser {
                             ParsedDeclaration::new(
                                 symbol_kind,
                                 name,
-                                qualified_name.clone(),
+                                &*qualified_name,
                                 span,
                                 visibility,
-                                Vec::new(),
+                                SmallVec::new(),
                                 None,
                                 docstring,
                             )
@@ -255,9 +256,9 @@ impl CodeGraphParser {
                 }
                 NodeCategory::Enum => {
                     if let Some(name) = self.adapter.extract_name(&node, source) {
-                        let qualified_name = match frame.scope.as_deref() {
-                            Some(scope) => format!("{scope}{delimiter}{name}"),
-                            None => name.to_string(),
+                        let qualified_name: Arc<str> = match frame.scope.as_deref() {
+                            Some(scope) => format!("{scope}{delimiter}{name}").into(),
+                            None => Arc::from(name),
                         };
                         let span = node_to_span(&node);
                         let visibility = self.adapter.extract_visibility(&node, source);
@@ -268,10 +269,10 @@ impl CodeGraphParser {
                             ParsedDeclaration::new(
                                 SymbolKind::Enum,
                                 name,
-                                qualified_name.clone(),
+                                &*qualified_name,
                                 span,
                                 visibility,
-                                Vec::new(),
+                                SmallVec::new(),
                                 None,
                                 docstring,
                             )
@@ -288,9 +289,9 @@ impl CodeGraphParser {
                             SupportedLanguage::Rust => SymbolKind::Trait,
                         };
 
-                        let qualified_name = match frame.scope.as_deref() {
-                            Some(scope) => format!("{scope}{delimiter}{name}"),
-                            None => name.to_string(),
+                        let qualified_name: Arc<str> = match frame.scope.as_deref() {
+                            Some(scope) => format!("{scope}{delimiter}{name}").into(),
+                            None => Arc::from(name),
                         };
                         let span = node_to_span(&node);
                         let visibility = self.adapter.extract_visibility(&node, source);
@@ -301,10 +302,10 @@ impl CodeGraphParser {
                             ParsedDeclaration::new(
                                 symbol_kind,
                                 name,
-                                qualified_name.clone(),
+                                &*qualified_name,
                                 span,
                                 visibility,
-                                Vec::new(),
+                                SmallVec::new(),
                                 None,
                                 docstring,
                             )
@@ -332,7 +333,7 @@ impl CodeGraphParser {
                                 qualified_name,
                                 span,
                                 visibility,
-                                Vec::new(),
+                                SmallVec::new(),
                                 None,
                                 docstring,
                             )
@@ -356,7 +357,7 @@ impl CodeGraphParser {
                             qualified_name,
                             span,
                             visibility,
-                            Vec::new(),
+                            SmallVec::new(),
                             None,
                             docstring,
                         ));
@@ -372,7 +373,7 @@ impl CodeGraphParser {
                             name,
                             span,
                             visibility,
-                            Vec::new(),
+                            SmallVec::new(),
                             None,
                             None,
                         ));
@@ -380,7 +381,7 @@ impl CodeGraphParser {
                 }
                 NodeCategory::ImplBlock => {
                     if let Some(impl_target) = self.adapter.extract_name(&node, source) {
-                        next_scope = Some(impl_target.to_string());
+                        next_scope = Some(Arc::from(impl_target));
                     }
                 }
                 _ => {}

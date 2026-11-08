@@ -2,6 +2,7 @@
 
 use codegraph_core::{Confidence, Span, SymbolKind, Visibility};
 use codegraph_language::ParameterInfo;
+use smallvec::SmallVec;
 
 /// Represents an authoritative declaration discovered during syntax parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,16 +17,16 @@ pub struct ParsedDeclaration {
     pub span: Span,
     /// Visibility or access modifier.
     pub visibility: Visibility,
-    /// Formal parameters accepted by this declaration.
-    pub parameters: Vec<ParameterInfo>,
+    /// Formal parameters accepted by this declaration (inlined up to 4 parameters without heap allocation).
+    pub parameters: SmallVec<[ParameterInfo; 4]>,
     /// Return type specification if declared.
     pub return_type: Option<String>,
     /// Extracted documentation comment or docstring.
     pub docstring: Option<String>,
     /// Whether the declaration is asynchronous (`async`).
     pub is_async: bool,
-    /// Decorators, attributes, or annotations applied to this declaration (e.g. `#[inline]`, `@property`).
-    pub decorators: Vec<String>,
+    /// Decorators, attributes, or annotations applied to this declaration (inlined up to 2 items).
+    pub decorators: SmallVec<[String; 2]>,
     /// Generic type parameters (e.g. `<T: Display, E>`).
     pub generics: Option<String>,
     /// Confidence tier (Principle 5: direct AST declarations are `Confirmed`).
@@ -41,7 +42,7 @@ impl ParsedDeclaration {
         qualified_name: impl Into<String>,
         span: Span,
         visibility: Visibility,
-        parameters: Vec<ParameterInfo>,
+        parameters: impl Into<SmallVec<[ParameterInfo; 4]>>,
         return_type: Option<String>,
         docstring: Option<String>,
     ) -> Self {
@@ -51,11 +52,11 @@ impl ParsedDeclaration {
             qualified_name: qualified_name.into(),
             span,
             visibility,
-            parameters,
+            parameters: parameters.into(),
             return_type,
             docstring,
             is_async: false,
-            decorators: Vec::new(),
+            decorators: SmallVec::new(),
             generics: None,
             confidence: Confidence::Confirmed,
         }
@@ -68,8 +69,8 @@ impl ParsedDeclaration {
     }
 
     /// Sets decorators or attributes.
-    pub fn with_decorators(mut self, decorators: Vec<String>) -> Self {
-        self.decorators = decorators;
+    pub fn with_decorators(mut self, decorators: impl Into<SmallVec<[String; 2]>>) -> Self {
+        self.decorators = decorators.into();
         self
     }
 

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use codegraph_core::Visibility;
+use smallvec::SmallVec;
 use tree_sitter::{Language, Node};
 
 use crate::supported::SupportedLanguage;
@@ -54,7 +55,7 @@ pub struct ImportInfo {
     /// Local alias if renamed (e.g. `import foo as bar` -> `Some("bar")`).
     pub alias: Option<String>,
     /// Specific symbols imported (e.g. `from foo import a, b` -> `["a", "b"]`).
-    pub imported_symbols: Vec<String>,
+    pub imported_symbols: SmallVec<[String; 4]>,
     /// Whether this is a wildcard/glob import (e.g. `from foo import *` or `use foo::*`).
     pub is_glob: bool,
 }
@@ -110,7 +111,7 @@ pub trait LanguageAdapter: Send + Sync {
     fn extract_doc_comment<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<String>;
 
     /// Extracts parameter declarations for a function or method node.
-    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<ParameterInfo>;
+    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[ParameterInfo; 4]>;
 
     /// Extracts return type annotation if available.
     fn extract_return_type<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<String>;
@@ -127,8 +128,8 @@ pub trait LanguageAdapter: Send + Sync {
     }
 
     /// Extracts decorators, annotations, or macro attributes applied to this declaration.
-    fn extract_decorators<'a>(&self, _node: &Node<'a>, _source: &'a [u8]) -> Vec<String> {
-        Vec::new()
+    fn extract_decorators<'a>(&self, _node: &Node<'a>, _source: &'a [u8]) -> SmallVec<[String; 2]> {
+        SmallVec::new()
     }
 
     /// Extracts generic type parameters (e.g. `<T: Clone, E>`).

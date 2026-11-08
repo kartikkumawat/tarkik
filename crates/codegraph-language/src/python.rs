@@ -1,6 +1,7 @@
 //! Python language adapter implementation.
 
 use codegraph_core::Visibility;
+use smallvec::SmallVec;
 use tree_sitter::{Language, Node};
 
 use crate::adapter::{ImportInfo, LanguageAdapter, NodeCategory, ParameterInfo};
@@ -88,7 +89,7 @@ impl LanguageAdapter for PythonAdapter {
         None
     }
 
-    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<ParameterInfo> {
+    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[ParameterInfo; 4]> {
         let target = if node.kind() == "decorated_definition" {
             node.child_by_field_name("definition").unwrap_or(*node)
         } else {
@@ -96,10 +97,10 @@ impl LanguageAdapter for PythonAdapter {
         };
 
         let Some(params_node) = target.child_by_field_name("parameters") else {
-            return Vec::new();
+            return SmallVec::new();
         };
 
-        let mut params = Vec::new();
+        let mut params = SmallVec::new();
         let mut cursor = params_node.walk();
 
         for child in params_node.children(&mut cursor) {
@@ -215,7 +216,7 @@ impl LanguageAdapter for PythonAdapter {
                             return Some(ImportInfo {
                                 module_path: mod_name.to_string(),
                                 alias: None,
-                                imported_symbols: Vec::new(),
+                                imported_symbols: SmallVec::new(),
                                 is_glob: false,
                             });
                         }
@@ -230,7 +231,7 @@ impl LanguageAdapter for PythonAdapter {
                             return Some(ImportInfo {
                                 module_path: m.to_string(),
                                 alias: alias.map(|s| s.to_string()),
-                                imported_symbols: Vec::new(),
+                                imported_symbols: SmallVec::new(),
                                 is_glob: false,
                             });
                         }
@@ -255,7 +256,7 @@ impl LanguageAdapter for PythonAdapter {
                     .and_then(|n| Self::text(&n, source))
                     .unwrap_or("");
 
-                let mut symbols = Vec::new();
+                let mut symbols = SmallVec::new();
                 let mut is_glob = false;
                 let mut cursor = node.walk();
 
@@ -305,7 +306,7 @@ impl LanguageAdapter for PythonAdapter {
         false
     }
 
-    fn extract_decorators<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<String> {
+    fn extract_decorators<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[String; 2]> {
         let parent = node.parent();
         let target = if node.kind() == "decorated_definition" {
             Some(*node)
@@ -320,10 +321,10 @@ impl LanguageAdapter for PythonAdapter {
         };
 
         let Some(dec_def) = target else {
-            return Vec::new();
+            return SmallVec::new();
         };
 
-        let mut decorators = Vec::new();
+        let mut decorators = SmallVec::new();
         let mut cursor = dec_def.walk();
         for child in dec_def.children(&mut cursor) {
             if child.kind() == "decorator" {

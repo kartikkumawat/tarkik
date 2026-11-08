@@ -62,7 +62,7 @@
 
 ### Phase 3: Semantic Analysis & Symbol Tables *(Next Priority)*
 - [ ] **`TASK-019`**: Create `crates/codegraph-semantic` crate for scope trees and symbol indexing. *(Status: PENDING)*
-- [ ] **`TASK-020`**: Implement string interner for zero-allocation identifier storage. *(Status: PENDING)*
+- [x] **`TASK-020`**: Implement string interner for zero-allocation identifier storage. *(Status: COMPLETED)*
 - [ ] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block). *(Status: PENDING)*
 - [ ] **`TASK-022`**: Implement direct reference resolution (matching function call expressions to declarations). *(Status: PENDING)*
 
@@ -87,7 +87,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 32 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 34 Passed, 0 Failed)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -98,6 +98,8 @@
 | **`TC-CORE-05`** | `codegraph-core` | `test_context_levels` | Validates 5-tier context tiers (Level 1..5) and descriptive titles. | **PASS** |
 | **`TC-CORE-06`** | `codegraph-core` | `test_relationship_display` | Validates edge serialization (`CALLS`, `ROUTES_TO`, `READS_FROM`). | **PASS** |
 | **`TC-CORE-07`** | `codegraph-core` | `test_span_byte_len_and_contains` | Validates 1-indexed line/column coordinates, byte length, and offset bounds. | **PASS** |
+| **`TC-CORE-08`** | `codegraph-core` | `test_intern_and_resolve` | Validates `StringInterner` allocation idempotence, 32-bit `StringId` generation, and $O(1)$ string resolution. | **PASS** |
+| **`TC-CORE-09`** | `codegraph-core` | `test_concurrent_interning` | Validates thread-safe multi-core concurrent interning across 8 parallel threads without lock contention. | **PASS** |
 | **`TC-FS-01`** | `codegraph-fs` | `test_validate_repo_path_success` | Validates legitimate file path canonicalization within repository boundary. | **PASS** |
 | **`TC-FS-02`** | `codegraph-fs` | `test_rejects_parent_dir_escape` | Security test: ensures path traversal attempts (`../outside.rs`) are blocked and return `FilesystemError::PathTraversal`. | **PASS** |
 | **`TC-FS-03`** | `codegraph-fs` | `test_hash_bytes_deterministic` | Validates deterministic BLAKE3 hashing across identical memory buffers. | **PASS** |

@@ -1,6 +1,7 @@
 //! Rust language adapter implementation.
 
 use codegraph_core::Visibility;
+use smallvec::SmallVec;
 use tree_sitter::{Language, Node};
 
 use crate::adapter::{ImportInfo, LanguageAdapter, NodeCategory, ParameterInfo};
@@ -110,12 +111,12 @@ impl LanguageAdapter for RustAdapter {
         }
     }
 
-    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<ParameterInfo> {
+    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[ParameterInfo; 4]> {
         let Some(params_node) = node.child_by_field_name("parameters") else {
-            return Vec::new();
+            return SmallVec::new();
         };
 
-        let mut params = Vec::new();
+        let mut params = SmallVec::new();
         let mut cursor = params_node.walk();
 
         for child in params_node.children(&mut cursor) {
@@ -188,7 +189,7 @@ impl LanguageAdapter for RustAdapter {
         Some(ImportInfo {
             module_path: text.to_string(),
             alias: None,
-            imported_symbols: Vec::new(),
+            imported_symbols: SmallVec::new(),
             is_glob,
         })
     }
@@ -218,8 +219,8 @@ impl LanguageAdapter for RustAdapter {
             .map(|s| s.to_string())
     }
 
-    fn extract_decorators<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Vec<String> {
-        let mut attributes = Vec::new();
+    fn extract_decorators<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[String; 2]> {
+        let mut attributes = SmallVec::new();
         let mut prev = node.prev_sibling();
         while let Some(sibling) = prev {
             if sibling.kind() == "attribute_item" {
