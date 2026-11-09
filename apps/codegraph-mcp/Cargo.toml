@@ -17,6 +17,7 @@ codegraph-semantic.workspace = true
 codegraph-graph.workspace = true
 codegraph-storage.workspace = true
 blake3.workspace = true
+regex.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true

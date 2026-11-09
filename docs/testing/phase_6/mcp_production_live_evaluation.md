@@ -51,16 +51,17 @@ Unlike synthetic unit tests, this audit executed the **exact production transpor
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 ```
 **Response (stdout):**
-Returns declarations for all 9 tools:
+Returns declarations for all 10 tools:
 1. `get_project_overview`
-2. `search_symbols`
+2. `search_symbols` (supports Substring, Regex, Boolean OR/AND, Docstring NL, and Typo fuzzy matching)
 3. `get_file_context`
 4. `get_function_context`
 5. `get_call_graph`
 6. `get_dependencies`
 7. `get_source_code`
 8. `get_analysis_status`
-9. `build_context`
+9. `build_context` (supports smart query keyword decomposition)
+10. `grep_source` (regex and pattern multi-file line search with coordinates)
 * **AI Usability:** Every tool includes clear markdown descriptions and strict JSON Schema properties. An AI assistant can reliably auto-generate valid tool calls.
 
 ---
@@ -271,6 +272,116 @@ Returns:
 
 ---
 
+### 2.10 Request 11: Regular Expression Symbol Search
+**Scenario:** AI assistant does not remember whether the method is called `save_snapshot`, `create_checkpoint`, or `save_checkpoint`.
+**Request (stdin):**
+```json
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"search_symbols","arguments":{"query":"save_.*snapshot|create_.*checkpoint","is_regex":true}}}
+```
+**Response (stdout) [Executed in 4.99ms]:**
+```json
+{
+  "query": "save_.*snapshot|create_.*checkpoint",
+  "predicate_type": "Regex(save_.*snapshot|create_.*checkpoint)",
+  "total_matches": 1,
+  "returned_matches": 1,
+  "symbols": [
+    {
+      "name": "save_snapshot",
+      "qualified_name": "StorageEngine::save_snapshot",
+      "kind": "method",
+      "line": 98,
+      "relevance_score": 100,
+      "signature": "save_snapshot(&self, revision_id: &str, graph: &CodeGraph) -> StorageResult<SnapshotMetadata>"
+    }
+  ]
+}
+```
+* **AI Usability:** Instant regex execution over 537 symbols in 4.99ms. The AI does not need to perform trial-and-error queries.
+
+---
+
+### 2.11 Request 12: Boolean OR / Disjunctive Symbol Search
+**Scenario:** AI is looking for any functions or types related to compression or snapshots.
+**Request (stdin):**
+```json
+{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"search_symbols","arguments":{"query":"compress OR snapshot OR checkpoint"}}}
+```
+**Response (stdout) [Executed in 38.43ms]:**
+* `total_matches`: 23
+* Top matches: `compress` (score: 100), `CHECKPOINT_COMPRESSION_LEVEL` (score: 100), `compression_ratio` (score: 100), `SnapshotMetadata` (score: 80), `restore_snapshot` (score: 80).
+* **AI Usability:** Allows broad exploratory queries in a single round-trip without missing synonyms or related concepts.
+
+---
+
+### 2.12 Request 13: Docstring Natural Language Semantic Matching
+**Scenario:** AI only knows what the function does ("zstandard checkpoint"), not its identifier.
+**Request (stdin):**
+```json
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"search_symbols","arguments":{"query":"zstandard checkpoint","search_docstrings":true}}}
+```
+**Response (stdout) [Executed in 23.56ms]:**
+* Matches `CHECKPOINT_COMPRESSION_LEVEL` (score: 80, Doc: *"Dense Zstandard compression level for durable checkpoint snapshots"*).
+* Matches `record_revision` (score: 45) and `decompress` (score: 30, Doc: *"Decompresses a Zstandard-compressed byte buffer"*).
+* **AI Usability:** Bridges the gap between conversational user prompts ("find where zstandard checkpoint is configured") and static code definitions.
+
+---
+
+### 2.13 Request 14: Typo-Tolerant Fuzzy Search (Levenshtein Distance)
+**Scenario:** AI model or human developer mistypes a symbol identifier: `StorageEngin` instead of `StorageEngine`.
+**Request (stdin):**
+```json
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"search_symbols","arguments":{"query":"StorageEngin"}}}
+```
+**Response (stdout) [Executed in 16.01ms]:**
+* Evaluates Levenshtein edit distance <= 1 for terms >= 4 chars.
+* Successfully discovers `StorageEngine` methods and structs without failing with an empty result!
+
+---
+
+### 2.14 Request 15: Cross-Repository Source Grep (`grep_source`)
+**Scenario:** AI wants to find non-symbol text across the codebase (e.g. SQLite pragmas, configuration strings, raw SQL queries).
+**Request (stdin):**
+```json
+{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"grep_source","arguments":{"pattern":"PRAGMA\\s+journal_mode","path_filter":"crates/codegraph-storage"}}}
+```
+**Response (stdout) [Executed in 6.01ms]:**
+```json
+{
+  "pattern": "PRAGMA\\s+journal_mode",
+  "path_filter": "crates/codegraph-storage",
+  "case_sensitive": false,
+  "total_matches": 1,
+  "matches": [
+    {
+      "file_path": "crates/codegraph-storage/src/schema.rs",
+      "line_number": 117,
+      "line_content": "PRAGMA journal_mode = WAL;",
+      "matched_text": "PRAGMA journal_mode"
+    }
+  ]
+}
+```
+* **AI Usability:** Direct line coordinates and exact line content returned in 6.01ms, bounded by repository security validation.
+
+---
+
+### 2.15 Request 16: Smart Multi-Word Natural Language Decomposed `build_context`
+**Scenario:** AI agent is asked a high-level architectural question: *"How does storage snapshot compression work?"*
+**Request (stdin):**
+```json
+{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"build_context","arguments":{"query":"How does storage snapshot compression work?","max_tokens":3000,"max_depth":2}}}
+```
+**Response (stdout) [Executed in 31.91ms]:**
+* `predicate_type`: `OrTerms(["storage", "snapshot", "compression"])` (automatic stop-word filtration).
+* `budget`: `{ "max_tokens": 3000, "estimated_tokens_used": 1240 }`.
+* `level_2_modules`: 3 files (`db.rs`, `snapshot.rs`, `integration_storage.rs`).
+* `level_3_symbols`: 10 symbols with line spans, signatures, and docstrings (`save_snapshot`, `load_snapshot`, `compression_ratio`, `default`).
+* `level_4_relationships`: 18 directed call graph edges.
+* **AI Usability:** Fully answers complex user questions in a single MCP tool invocation using only 1,240 tokens.
+
+---
+
 ## 3. Quantitative Comparison: Conventional Workflow vs CodeGraph MCP
 
 | Metric | Conventional AI Workflow (File Search & Read) | CodeGraph MCP Workflow | Improvement |
@@ -290,3 +401,4 @@ The live production test confirms that `codegraph-mcp`:
 2. Isolates stderr diagnostics so stdout remains 100% parseable by MCP clients.
 3. Serves all 5 levels of progressive context accurately without hallucinations.
 4. Delivers an **>90% reduction in AI token consumption**, directly solving the core mission of CodeGraph Engine.
+
