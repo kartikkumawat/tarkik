@@ -16,6 +16,7 @@ codegraph-parser.workspace = true
 codegraph-semantic.workspace = true
 codegraph-graph.workspace = true
 codegraph-storage.workspace = true
+codegraph-impact.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

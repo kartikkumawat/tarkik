@@ -74,6 +74,20 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 elapsed_conc = (time.perf_counter() - t_conc) * 1000
 print(f"  Concurrent execution completed across 4 threads (80 requests) in {elapsed_conc:.2f} ms ({elapsed_conc / 80:.2f} ms/req)")
 
+# 7. Change Impact Analysis & Test Linkage
+print(f"\n[Level 4: Change Impact Analysis & Blast Radius: 'save_snapshot']")
+t_imp = time.perf_counter()
+impact = engine.analyze_impact("save_snapshot", max_depth=5)
+elapsed_imp = (time.perf_counter() - t_imp) * 1000
+print(f"  Impact analysis latency: {elapsed_imp:.2f} ms")
+print(f"  Target:                  {impact.target_name} ({impact.target_file})")
+print(f"  Blast Severity:          {impact.severity.upper()}")
+print(f"  Risk Score:              {impact.risk_score:.1f} / 100.0")
+print(f"  Direct Callers (d=1):    {len(impact.direct_callers)}")
+print(f"  Transitive Callers:      {len(impact.transitive_callers)}")
+print(f"  Affected Tests:          {len(impact.affected_tests)}")
+print(f"  Recommended Test Runner: {impact.recommended_test_command[:80]}...")
+
 print("\n" + "=" * 60)
 print("ALL LIVE PYTHON SDK CAPABILITIES SUCCESSFULLY VERIFIED!")
 print("=" * 60)

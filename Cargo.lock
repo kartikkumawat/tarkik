@@ -157,6 +157,7 @@ dependencies = [
  "codegraph-core",
  "codegraph-filesystem",
  "codegraph-graph",
+ "codegraph-impact",
  "codegraph-language",
  "codegraph-parser",
  "codegraph-semantic",
@@ -233,6 +234,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "codegraph-impact"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codegraph-core",
+ "codegraph-filesystem",
+ "codegraph-graph",
+ "codegraph-language",
+ "codegraph-semantic",
+ "parking_lot",
+ "petgraph",
+ "regex",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "codegraph-incremental"
 version = "0.1.0"
 dependencies = [
@@ -282,6 +304,7 @@ dependencies = [
  "codegraph-core",
  "codegraph-filesystem",
  "codegraph-graph",
+ "codegraph-impact",
  "codegraph-language",
  "codegraph-parser",
  "codegraph-semantic",
@@ -322,6 +345,7 @@ dependencies = [
  "codegraph-core",
  "codegraph-filesystem",
  "codegraph-graph",
+ "codegraph-impact",
  "codegraph-incremental",
  "codegraph-language",
  "codegraph-parser",

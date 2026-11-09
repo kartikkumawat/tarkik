@@ -430,3 +430,226 @@ impl PyIncrementalReport {
         )
     }
 }
+
+/// A specific caller function directly or transitively affected by a code modification.
+#[pyclass(name = "ImpactedCaller", module = "codegraph")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyImpactedCaller {
+    /// Symbol ID of the caller.
+    #[pyo3(get)]
+    pub symbol_id: u64,
+    /// Unqualified identifier name.
+    #[pyo3(get)]
+    pub name: String,
+    /// Fully qualified hierarchical identifier name.
+    #[pyo3(get)]
+    pub qualified_name: String,
+    /// Relative repository path containing this caller.
+    #[pyo3(get)]
+    pub file_path: String,
+    /// Call graph hop distance from the modified symbol (1 = direct caller).
+    #[pyo3(get)]
+    pub depth: usize,
+    /// Confidence along the caller chain ("confirmed", "inferred", "unresolved").
+    #[pyo3(get)]
+    pub confidence: String,
+    /// Relationship kind (e.g. "CALLS", "IMPORTS").
+    #[pyo3(get)]
+    pub relationship: String,
+    /// Whether this caller is classified as a test function.
+    #[pyo3(get)]
+    pub is_test: bool,
+    /// Declared access visibility of this caller.
+    #[pyo3(get)]
+    pub visibility: String,
+}
+
+#[pymethods]
+impl PyImpactedCaller {
+    fn __repr__(&self) -> String {
+        format!(
+            "<ImpactedCaller '{}' depth={} file='{}' test={}>",
+            self.name, self.depth, self.file_path, self.is_test
+        )
+    }
+}
+
+/// A test function that exercises the target symbol directly or transitively.
+#[pyclass(name = "AffectedTest", module = "codegraph")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyAffectedTest {
+    /// Symbol ID of the test function.
+    #[pyo3(get)]
+    pub symbol_id: u64,
+    /// Test function name.
+    #[pyo3(get)]
+    pub test_name: String,
+    /// Relative file path containing this test.
+    #[pyo3(get)]
+    pub file_path: String,
+    /// Testing framework name ("cargo_test", "pytest").
+    #[pyo3(get)]
+    pub framework: String,
+    /// Runnable CLI execution command.
+    #[pyo3(get)]
+    pub run_command: String,
+    /// Graph hop distance to target (1 = direct test).
+    #[pyo3(get)]
+    pub hop_distance: usize,
+    /// Confidence of the link from test to target.
+    #[pyo3(get)]
+    pub confidence: String,
+}
+
+#[pymethods]
+impl PyAffectedTest {
+    fn __repr__(&self) -> String {
+        format!(
+            "<AffectedTest '{}' hops={} cmd='{}'>",
+            self.test_name, self.hop_distance, self.run_command
+        )
+    }
+}
+
+/// A downstream file dependent on the analyzed symbol or file.
+#[pyclass(name = "DownstreamFile", module = "codegraph")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyDownstreamFile {
+    /// Relative file path.
+    #[pyo3(get)]
+    pub file_path: String,
+    /// Total count of impacted symbols in this file.
+    #[pyo3(get)]
+    pub impacted_symbols_count: usize,
+    /// Whether this file is classified as a test file.
+    #[pyo3(get)]
+    pub is_test_file: bool,
+}
+
+#[pymethods]
+impl PyDownstreamFile {
+    fn __repr__(&self) -> String {
+        format!(
+            "<DownstreamFile '{}' symbols={} test={}>",
+            self.file_path, self.impacted_symbols_count, self.is_test_file
+        )
+    }
+}
+
+/// Comprehensive Change Impact Analysis and Blast Radius report for a single symbol.
+#[pyclass(name = "ImpactReport", module = "codegraph")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyImpactReport {
+    /// Symbol ID of the target.
+    #[pyo3(get)]
+    pub target_symbol_id: Option<u64>,
+    /// Unqualified target name.
+    #[pyo3(get)]
+    pub target_name: String,
+    /// Fully qualified target name.
+    #[pyo3(get)]
+    pub target_qualified_name: String,
+    /// Relative path containing the target declaration.
+    #[pyo3(get)]
+    pub target_file: String,
+    /// Semantic classification of target.
+    #[pyo3(get)]
+    pub target_kind: String,
+    /// Declared visibility.
+    #[pyo3(get)]
+    pub target_visibility: String,
+    /// Impact severity tier ("local", "subsystem", "breaking").
+    #[pyo3(get)]
+    pub severity: String,
+    /// Quantitative risk score from 0.0 to 100.0.
+    #[pyo3(get)]
+    pub risk_score: f64,
+    /// Direct callers (depth = 1).
+    #[pyo3(get)]
+    pub direct_callers: Vec<PyImpactedCaller>,
+    /// Transitive callers (depth >= 2).
+    #[pyo3(get)]
+    pub transitive_callers: Vec<PyImpactedCaller>,
+    /// Tests that exercise the target directly or transitively.
+    #[pyo3(get)]
+    pub affected_tests: Vec<PyAffectedTest>,
+    /// Downstream files containing impacted callers.
+    #[pyo3(get)]
+    pub downstream_files: Vec<PyDownstreamFile>,
+    /// Recommended unified CLI command to execute all affected tests.
+    #[pyo3(get)]
+    pub recommended_test_command: Option<String>,
+    /// Whether the target is involved in a recursive or cyclic dependency.
+    #[pyo3(get)]
+    pub has_cycles: bool,
+    /// Overall confidence score.
+    #[pyo3(get)]
+    pub confidence: String,
+    /// Concise human- and AI-readable summary.
+    #[pyo3(get)]
+    pub summary: String,
+}
+
+#[pymethods]
+impl PyImpactReport {
+    fn __repr__(&self) -> String {
+        format!(
+            "<ImpactReport target='{}' severity='{}' risk={:.1} callers={} tests={}>",
+            self.target_name,
+            self.severity,
+            self.risk_score,
+            self.direct_callers.len() + self.transitive_callers.len(),
+            self.affected_tests.len()
+        )
+    }
+}
+
+/// Change Impact Analysis report aggregating all symbols across an entire file.
+#[pyclass(name = "FileImpactReport", module = "codegraph")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyFileImpactReport {
+    /// Relative repository path of the analyzed file.
+    #[pyo3(get)]
+    pub file_path: String,
+    /// Total count of declared symbols analyzed.
+    #[pyo3(get)]
+    pub symbols_analyzed: usize,
+    /// Highest severity tier encountered.
+    #[pyo3(get)]
+    pub severity: String,
+    /// Maximum risk score across all symbols.
+    #[pyo3(get)]
+    pub risk_score: f64,
+    /// Deduplicated set of all direct and transitive callers.
+    #[pyo3(get)]
+    pub all_callers: Vec<PyImpactedCaller>,
+    /// Deduplicated set of all affected tests.
+    #[pyo3(get)]
+    pub affected_tests: Vec<PyAffectedTest>,
+    /// Deduplicated downstream files dependent on this file.
+    #[pyo3(get)]
+    pub downstream_files: Vec<PyDownstreamFile>,
+    /// Recommended unified CLI command to execute all affected tests for this file.
+    #[pyo3(get)]
+    pub recommended_test_command: Option<String>,
+    /// Per-symbol detailed impact reports.
+    #[pyo3(get)]
+    pub symbol_reports: Vec<PyImpactReport>,
+    /// Concise human- and AI-readable summary.
+    #[pyo3(get)]
+    pub summary: String,
+}
+
+#[pymethods]
+impl PyFileImpactReport {
+    fn __repr__(&self) -> String {
+        format!(
+            "<FileImpactReport file='{}' symbols={} severity='{}' risk={:.1} tests={}>",
+            self.file_path,
+            self.symbols_analyzed,
+            self.severity,
+            self.risk_score,
+            self.affected_tests.len()
+        )
+    }
+}

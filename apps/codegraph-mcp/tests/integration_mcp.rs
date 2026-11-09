@@ -114,7 +114,7 @@ fn test_mcp_tools_list() {
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     let tools = resp["result"]["tools"].as_array().expect("Tools must be an array");
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
 
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(tool_names.contains(&"get_project_overview"));
@@ -127,6 +127,7 @@ fn test_mcp_tools_list() {
     assert!(tool_names.contains(&"get_analysis_status"));
     assert!(tool_names.contains(&"build_context"));
     assert!(tool_names.contains(&"grep_source"));
+    assert!(tool_names.contains(&"analyze_change_impact"));
 }
 
 #[test]
@@ -430,4 +431,30 @@ fn test_mcp_tool_grep_source() {
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0]["line_number"], 7);
     assert!(matches[0]["line_content"].as_str().unwrap().contains("pub fn compute_total"));
+}
+
+#[test]
+fn test_mcp_tool_analyze_change_impact() {
+    let (_tmp, server) = setup_test_sandbox();
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 100,
+        "method": "tools/call",
+        "params": {
+            "name": "analyze_change_impact",
+            "arguments": {
+                "symbol_name": "compute_total",
+                "max_depth": 3
+            }
+        }
+    });
+
+    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp: Value = serde_json::from_str(&resp_str).unwrap();
+    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+
+    assert_eq!(data["target_name"], "compute_total");
+    assert!(data["risk_score"].as_f64().unwrap() > 0.0);
+    assert!(data["summary"].as_str().unwrap().contains("compute_total"));
 }

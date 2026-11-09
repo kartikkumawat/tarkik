@@ -17,6 +17,7 @@ codegraph-semantic.workspace = true
 codegraph-graph.workspace = true
 codegraph-storage.workspace = true
 codegraph-context.workspace = true
+codegraph-impact.workspace = true
 blake3.workspace = true
 regex.workspace = true
 

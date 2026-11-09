@@ -27,6 +27,11 @@ fn codegraph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySourceExcerpt>()?;
     m.add_class::<PyFileContext>()?;
     m.add_class::<PyIncrementalReport>()?;
+    m.add_class::<PyImpactedCaller>()?;
+    m.add_class::<PyAffectedTest>()?;
+    m.add_class::<PyDownstreamFile>()?;
+    m.add_class::<PyImpactReport>()?;
+    m.add_class::<PyFileImpactReport>()?;
     Ok(())
 }
 
