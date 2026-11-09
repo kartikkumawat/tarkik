@@ -93,6 +93,18 @@ impl SemanticAnalyzer {
         parsed: &ParsedFile,
         source: &[u8],
     ) -> SemanticResult<SemanticFileSummary> {
+        self.analyze_file_incremental(file_id, parsed, source, &[])
+    }
+
+    /// Analyzes a parsed source file incrementally, matching and preserving `SymbolId`s
+    /// for existing symbols in the file to prevent symbol identity churn and orphaned graph nodes.
+    pub fn analyze_file_incremental(
+        &self,
+        file_id: FileId,
+        parsed: &ParsedFile,
+        source: &[u8],
+        existing_symbols: &[SymbolRecord],
+    ) -> SemanticResult<SemanticFileSummary> {
         let root_node = parsed.tree.root_node();
         let file_span = node_span(&root_node);
         let mut scope_tree = ScopeTree::new(file_span);
@@ -100,13 +112,32 @@ impl SemanticAnalyzer {
         // Phase 3.0: Discover AST Container Scopes (e.g. Rust impl_item blocks)
         self.discover_ast_container_scopes(&root_node, source, &mut scope_tree);
 
+        // Track which existing symbols have been matched
+        let mut matched_existing_ids = std::collections::HashSet::new();
+
         // Phase 3.1: Build Scope Tree from Declarations
         let mut symbols = Vec::with_capacity(parsed.declarations.len());
 
         for decl in &parsed.declarations {
             let name_id = self.interner.intern(&decl.name);
             let qname_id = self.interner.intern(&decl.qualified_name);
-            let sym_id = self.symbol_table.next_symbol_id();
+
+            // Match against existing symbols to preserve SymbolId identity
+            let sym_id = if let Some(existing) = existing_symbols
+                .iter()
+                .find(|s| s.qualified_name == qname_id && s.kind == decl.kind && !matched_existing_ids.contains(&s.id))
+            {
+                matched_existing_ids.insert(existing.id);
+                existing.id
+            } else if let Some(existing) = existing_symbols
+                .iter()
+                .find(|s| s.name == name_id && s.kind == decl.kind && !matched_existing_ids.contains(&s.id))
+            {
+                matched_existing_ids.insert(existing.id);
+                existing.id
+            } else {
+                self.symbol_table.next_symbol_id()
+            };
 
             // Determine scope kind and register in scope tree
             let scope_kind = match decl.kind {
@@ -151,6 +182,13 @@ impl SemanticAnalyzer {
             scope_tree.register_symbol(enclosing_scope, sym_id)?;
             self.symbol_table.insert(record);
             symbols.push(SymbolSpan { id: sym_id, span: decl.span });
+        }
+
+        // Clean up unmatched old symbols that were deleted in this edit
+        for old_sym in existing_symbols {
+            if !matched_existing_ids.contains(&old_sym.id) {
+                self.symbol_table.remove_symbol(old_sym.id);
+            }
         }
 
         // Phase 3.2: Extract Syntactic Identifier References from AST

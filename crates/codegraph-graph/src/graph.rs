@@ -191,6 +191,17 @@ impl CodeGraph {
         removed_from_adj
     }
 
+    /// Removes all outgoing directed edges originating from `symbol_id`.
+    pub fn remove_outgoing_edges(&mut self, symbol_id: SymbolId) {
+        self.adjacency.remove_outgoing_edges(symbol_id);
+        if let Some(&src_idx) = self.symbol_to_node.get(&symbol_id) {
+            let outgoing_edges: Vec<_> = self.graph.edges(src_idx).map(|e| e.id()).collect();
+            for edge_id in outgoing_edges {
+                self.graph.remove_edge(edge_id);
+            }
+        }
+    }
+
     /// Checks if a symbol exists as a node in the graph.
     pub fn contains_node(&self, symbol_id: SymbolId) -> bool {
         self.symbol_to_node.contains_key(&symbol_id)

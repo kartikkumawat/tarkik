@@ -129,6 +129,17 @@ impl CompactAdjacencyIndex {
         }
     }
 
+    /// Removes all outgoing edges originating from the given symbol.
+    pub fn remove_outgoing_edges(&mut self, source: SymbolId) {
+        if let Some(out_edges) = self.outgoing.remove(&source) {
+            for out_edge in out_edges {
+                if let Some(in_list) = self.incoming.get_mut(&out_edge.target) {
+                    in_list.retain(|e| e.target != source);
+                }
+            }
+        }
+    }
+
     /// Returns all outgoing adjacent edges (e.g. callees or dependencies).
     pub fn get_outgoing(&self, source: SymbolId) -> &[CompactEdge] {
         self.outgoing

@@ -16,8 +16,8 @@ use codegraph_semantic::{
     ProcessedFileReport, Reference, SemanticAnalyzer, SymbolRecord, SymbolTable,
 };
 
-use crate::delta::{diff_symbols, FileDelta, SymbolChangeKind};
-use crate::edit::{parse_incremental, DocumentEdit};
+use crate::delta::{diff_symbols_with_ranges, FileDelta, SymbolChangeKind};
+use crate::edit::DocumentEdit;
 use crate::status::AnalysisFreshness;
 
 /// Cached in-memory state for an indexed file, enabling fast incremental re-parsing.
@@ -230,29 +230,25 @@ impl IncrementalRuntime {
         let new_content = edit.apply_to_string(&old_content)?;
         let new_hash = *blake3::hash(new_content.as_bytes()).as_bytes();
 
-        // 2. Incremental Syntax Parse
+        // 2. Single-Pass Incremental Syntax Parse & Declaration Extraction
         let adapter = self
             .registry
             .get_for_path(Path::new(&path))
             .ok_or_else(|| anyhow!("Unsupported file type for '{}'", path))?;
 
-        let mut parser = tree_sitter::Parser::new();
-        let ts_lang = adapter.tree_sitter_language();
-        parser
-            .set_language(&ts_lang)
-            .map_err(|e| anyhow!("Failed to set language: {e}"))?;
+        let mut code_parser = CodeGraphParser::new(adapter.clone())?;
+        let input_edit = edit.to_input_edit();
+        old_tree.edit(&input_edit);
 
-        let (new_tree, changed_ranges) = parse_incremental(&mut parser, &mut old_tree, &edit, &new_content)?;
+        let parsed_file = code_parser.parse_incremental(&new_content, Some(&old_tree))?;
+        let changed_ranges: Vec<tree_sitter::Range> = old_tree.changed_ranges(&parsed_file.tree).collect();
+        let new_tree = parsed_file.tree.clone();
 
         *self.freshness.write() = AnalysisFreshness::SyntaxUpdated;
 
-        // 3. Extract new declarations from the updated AST
-        let mut code_parser = CodeGraphParser::new(adapter.clone())?;
-        let parsed_file = code_parser.parse_incremental(&new_content, Some(&new_tree))?;
-
-        // 4. Analyze semantic symbols
+        // 3. Analyze semantic symbols incrementally, preserving SymbolId identity
         let analyzer = SemanticAnalyzer::new(self.symbol_table.clone(), self.interner.clone());
-        let semantic_summary = analyzer.analyze_file(file_id, &parsed_file, new_content.as_bytes())?;
+        let semantic_summary = analyzer.analyze_file_incremental(file_id, &parsed_file, new_content.as_bytes(), &old_symbols)?;
 
         *self.freshness.write() = AnalysisFreshness::SemanticAnalysisPending;
 
@@ -263,25 +259,35 @@ impl IncrementalRuntime {
             }
         }
 
-        // 5. Diff symbols to determine early cutoff
-        let symbol_changes = diff_symbols(&old_symbols, &new_symbols, &self.interner);
+        // 4. Diff symbols with changed ranges to determine early cutoff
+        let symbol_changes = diff_symbols_with_ranges(&old_symbols, &new_symbols, &self.interner, &changed_ranges);
         let file_delta = FileDelta {
             file_id,
             changed_ranges,
             symbol_changes,
         };
 
-        // 6. Update Graph based on early-cutoff evaluation
-        let mut graph = self.graph.write();
-
+        // 5. Update Graph based on early-cutoff evaluation
         if file_delta.requires_cross_file_invalidation() {
-            // Full re-link required for this file
-            let _ = graph.remove_file(file_id);
-            self.symbol_table.remove_file(file_id);
+            let mut graph = self.graph.write();
 
+            // Handle removed symbols: drop nodes and incident edges
+            for change in &file_delta.symbol_changes {
+                if let (SymbolChangeKind::Removed, Some(ref old_sym)) =
+                    (change.change_kind, &change.old_symbol)
+                {
+                    graph.remove_node(old_sym.id);
+                }
+            }
+
+            // Ingest new or modified symbols in-place
             for sym in &new_symbols {
-                self.symbol_table.insert(sym.clone());
                 GraphBuilder::ingest_symbol_record(&mut graph, sym);
+            }
+
+            // Refresh outgoing edges originating from this file
+            for sym in &new_symbols {
+                graph.remove_outgoing_edges(sym.id);
             }
 
             let file_report = ProcessedFileReport {
@@ -296,18 +302,16 @@ impl IncrementalRuntime {
             };
             GraphBuilder::ingest_file_references(&mut graph, &file_report);
         } else {
+            let mut graph = self.graph.write();
             // Early cutoff! Only internal body changed; update node spans in-place without breaking edges
             for change in &file_delta.symbol_changes {
                 if let (SymbolChangeKind::BodyModified, Some(ref new_sym)) =
                     (change.change_kind, &change.new_symbol)
                 {
-                    self.symbol_table.insert((*new_sym).clone());
                     GraphBuilder::ingest_symbol_record(&mut graph, new_sym);
                 }
             }
         }
-
-        drop(graph);
 
         // 7. Update file cache
         let new_cached = CachedFile {
