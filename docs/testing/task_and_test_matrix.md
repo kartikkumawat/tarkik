@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 7.0  
+**Document Version:** 8.0  
 **Generated:** 2026-11-09  
-**Overall Project Completion:** Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, Phase 6, Phase 7, & Phase 8 Complete (120 passing tests, 0 failed, 0 warnings across workspace)
+**Overall Project Completion:** Phase 1 through Phase 9 Complete (128 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
 
@@ -52,8 +52,11 @@
 │ [x] Phase 8: Multi-Signal Composite Ranking & Confidence Gating  [100% DONE] │
 │ [x] Phase 8: BPE Code Token Estimator & Progressive 5-Tier Bundle[100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [NEXT]     │
-│ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[PENDING] │
+│ [x] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [100% DONE] │
+│ [x] Phase 9: Native CodeGraphEngine Interface & GIL Release      [100% DONE] │
+│ [x] Phase 9: PEP 561 Type Stubs (`codegraph.pyi`) & Maturin      [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[NEXT]    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -114,13 +117,18 @@
 - [x] **`TASK-036`**: Implement code-aware BPE token budget engine and progressive 5-tier context bundle builder (`ContextBundle`). *(Status: COMPLETED)*
 
 ### Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)
-- [ ] **`TASK-037`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: PENDING)*
+- [x] **`TASK-037`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: COMPLETED)*
+- [x] **`TASK-038`**: Implement native `CodeGraphEngine` Python class with cooperative GIL release (`py.allow_threads`). *(Status: COMPLETED)*
+- [x] **`TASK-039`**: Generate PEP 561-compliant type stubs (`codegraph.pyi`) and Maturin wheel configuration. *(Status: COMPLETED)*
+
+### Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)
+- [ ] **`TASK-040`**: Implement transitive reachability graph impact analysis and test case linkage. *(Status: PENDING)*
 
 ---
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 77 Passed, 0 Failed, 0 Warnings)
+### 3.1 Passing Test Cases (Current Workspace: 128 Passed, 0 Failed, 0 Warnings)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -231,6 +239,14 @@
 | **`TC-CTX-08`** | `codegraph-context` | `test_ctx_07_08_budget_truncation` | Hard budget enforcement: truncates Level 5 source then Level 4 edges under micro-budgets. | **PASS** |
 | **`TC-CTX-09`** | `codegraph-context` | `test_ctx_09_concurrent_search_pep703` | Concurrent multi-threaded read searches scale across worker threads under PEP 703 conditions. | **PASS** |
 | **`TC-CTX-10`** | `codegraph-context` | `test_ctx_10_end_to_end_polyglot_repository_sandbox` | End-to-end sandbox: parse $\to$ graph $\to$ Tantivy indexing $\to$ context assembly in **1.476 ms**. | **PASS** |
+| **`TC-PY-01`** | `codegraph-python` | `test_py_01_engine_initialization_and_overview` | `PyCodeGraphEngine.open` initializes polyglot repo, populating files, symbols, and Level 1 stats. | **PASS** |
+| **`TC-PY-02`** | `codegraph-python` | `test_py_02_bm25_symbol_search` | BM25 exact identifier matching and natural language concept search in docstrings via Tantivy. | **PASS** |
+| **`TC-PY-03`** | `codegraph-python` | `test_py_03_call_graph_traversal` | Bidirectional call graph traversal returns callers, callees, relationship kinds, and confidence scores. | **PASS** |
+| **`TC-PY-04`** | `codegraph-python` | `test_py_04_context_bundle_progressive_budget` | Progressive 5-tier context assembly strictly enforces token budgets (100 and 4,000 tokens) with JSON export. | **PASS** |
+| **`TC-PY-05`** | `codegraph-python` | `test_py_05_source_code_and_path_security` | Authoritative source lines retrieved with BLAKE3 hash; path traversal attempts (`../outside.rs`) return error. | **PASS** |
+| **`TC-PY-06`** | `codegraph-python` | `test_py_06_file_context` | Level 2 module extraction verifies declared symbols, line count, and syntax health. | **PASS** |
+| **`TC-PY-07`** | `codegraph-python` | `test_py_07_incremental_update_salsa_cutoff` | Single-file edit triggers sub-millisecond update; body edit triggers Salsa early cutoff without invalidation cascade. | **PASS** |
+| **`TC-PY-08`** | `codegraph-python` | `test_py_08_concurrent_pep703_multithreading` | 8 OS worker threads simultaneously query the engine under Python 3.13 Free-Threaded conditions with zero data races. | **PASS** |
 
 ---
 
