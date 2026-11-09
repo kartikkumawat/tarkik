@@ -9,6 +9,7 @@ members = [
     "crates/codegraph-graph",
     "crates/codegraph-storage",
     "crates/codegraph-incremental",
+    "crates/codegraph-context",
     "apps/codegraph-cli",
     "apps/codegraph-mcp",
 ]
@@ -31,6 +32,7 @@ codegraph-semantic = { path = "crates/codegraph-semantic" }
 codegraph-graph = { path = "crates/codegraph-graph" }
 codegraph-storage = { path = "crates/codegraph-storage" }
 codegraph-incremental = { path = "crates/codegraph-incremental" }
+codegraph-context = { path = "crates/codegraph-context" }
 
 # Syntax Parsing & AST
 tree-sitter = "0.24"
@@ -46,6 +48,9 @@ zstd = "0.13"
 
 # Filesystem Watching (Phase 7)
 notify = "8.2"
+
+# Search Indexing & BM25 (Phase 8)
+tantivy = "0.22"
 
 # Error handling
 thiserror = "2.0"
