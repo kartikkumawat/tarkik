@@ -16,6 +16,7 @@ tantivy_data/
 *.pack
 
 # --- SQLite & Local Databases ---
+.codegraph/
 *.db
 *.db-journal
 *.db-wal

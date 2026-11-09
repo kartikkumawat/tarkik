@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use codegraph_core::{Confidence, FileId, RelationshipKind, SymbolId};
 use petgraph::graph::{EdgeIndex, NodeIndex};
 use petgraph::stable_graph::StableGraph;
-use petgraph::visit::EdgeRef;
+use petgraph::visit::{EdgeRef, IntoEdgeReferences};
 use petgraph::Directed;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -225,6 +225,30 @@ impl CodeGraph {
     /// Returns the total number of directed edges in the graph.
     pub fn edge_count(&self) -> usize {
         self.graph.edge_count()
+    }
+
+    /// Iterates over all directed edges in the graph without allocating.
+    pub fn for_each_edge<F>(&self, mut f: F)
+    where
+        F: FnMut(SymbolId, SymbolId, &GraphEdge),
+    {
+        for edge_ref in self.graph.edge_references() {
+            if let (Some(&src), Some(&tgt)) = (
+                self.node_to_symbol.get(&edge_ref.source()),
+                self.node_to_symbol.get(&edge_ref.target()),
+            ) {
+                f(src, tgt, edge_ref.weight());
+            }
+        }
+    }
+
+    /// Returns a snapshot list of all directed edges in the graph.
+    pub fn all_edges(&self) -> Vec<(SymbolId, SymbolId, GraphEdge)> {
+        let mut edges = Vec::with_capacity(self.graph.edge_count());
+        self.for_each_edge(|src, tgt, edge| {
+            edges.push((src, tgt, edge.clone()));
+        });
+        edges
     }
 
     /// Returns direct callees / outgoing edges from `symbol_id`.

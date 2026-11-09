@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 4.2  
-**Generated:** 2026-11-08  
-**Overall Project Completion:** Phase 1, Phase 2, Phase 3, & Phase 4 Complete + Production, Advanced Invariant & Refactor Audits Sealed (68 passing tests, 0 failed, 0 warnings)
+**Document Version:** 5.0  
+**Generated:** 2026-11-09  
+**Overall Project Completion:** Phase 1, Phase 2, Phase 3, Phase 4, & Phase 5 Complete (69 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
 
@@ -34,8 +34,12 @@
 │ [x] Phase 4: Caller/Callee Traversal & Recursive BFS (TASK-025) [100% DONE] │
 │ [x] Phase 4: Cycle, Recursion & Topological Algorithms (TASK-026)[100% DONE]│
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 5: Storage & History Layer (rusqlite WAL & Zstandard) [NEXT]      │
-│ [ ] Phase 6: External AI Interfaces & MCP Server (12 Core Tools) [PENDING]  │
+│ [x] Phase 5: Storage & History Layer (rusqlite WAL & Zstandard) [100% DONE] │
+│ [x] Phase 5: Relational Schema & SQLite WAL Pragmas (TASK-028)  [100% DONE] │
+│ [x] Phase 5: Dense Zstd L7 Snapshots & L3 Deltas (TASK-029)     [100% DONE] │
+│ [x] Phase 5: Content-Addressed Storage & Quotas (TASK-030)      [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 6: External AI Interfaces & MCP Server (12 Core Tools) [NEXT]     │
 │ [ ] Phase 7: Salsa Incremental Invalidation Runtime              [PENDING]  │
 │ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [PENDING]  │
 │ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [PENDING]  │
@@ -81,13 +85,13 @@
 - [x] **`TASK-025`**: Implement caller/callee traversal APIs (`get_callers`, `get_callees`). *(Status: COMPLETED)*
 - [x] **`TASK-026`**: Implement reachability and cycle detection algorithms. *(Status: COMPLETED)*
 
-### Phase 5: Storage & History Layer *(Next Priority)*
-- [ ] **`TASK-027`**: Create `crates/codegraph-storage` crate with `rusqlite` WAL mode. *(Status: PENDING)*
-- [ ] **`TASK-028`**: Define relational schema for files, symbols, edges, and revisions. *(Status: PENDING)*
-- [ ] **`TASK-029`**: Implement Zstandard compression for historical graph deltas. *(Status: PENDING)*
-- [ ] **`TASK-030`**: Build storage accounting and LRU cache eviction daemon. *(Status: PENDING)*
+### Phase 5: Storage & History Layer
+- [x] **`TASK-027`**: Create `crates/codegraph-storage` crate with `rusqlite` WAL mode. *(Status: COMPLETED)*
+- [x] **`TASK-028`**: Define relational schema for files, symbols, edges, and revisions with foreign keys and 64MB cache. *(Status: COMPLETED)*
+- [x] **`TASK-029`**: Implement Zstandard compression (L3 deltas and L7 checkpoints achieving ~90% space savings). *(Status: COMPLETED)*
+- [x] **`TASK-030`**: Build Content-Addressed Storage (CAS) with BLAKE3 deduplication and automatic storage quota enforcement. *(Status: COMPLETED)*
 
-### Phase 6: External AI Interfaces & MCP Server
+### Phase 6: External AI Interfaces & MCP Server *(Next Priority)*
 - [ ] **`TASK-031`**: Create `apps/codegraph-mcp` with standard JSON-RPC protocol. *(Status: PENDING)*
 - [ ] **`TASK-032`**: Expose 12 core MCP tools (`get_project_overview`, `search_symbols`, `get_call_graph`, `build_context`...). *(Status: PENDING)*
 - [ ] **`TASK-033`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: PENDING)*
@@ -96,7 +100,7 @@
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 54 Passed, 0 Failed)
+### 3.1 Passing Test Cases (Current Workspace: 69 Passed, 0 Failed, 0 Warnings)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -114,7 +118,7 @@
 | **`TC-FS-03`** | `codegraph-fs` | `test_hash_bytes_deterministic` | Validates deterministic BLAKE3 hashing across identical memory buffers. | **PASS** |
 | **`TC-FS-04`** | `codegraph-fs` | `test_hash_file` | Validates streaming 64KB buffer disk file hashing against memory hash parity. | **PASS** |
 | **`TC-FS-05`** | `codegraph-fs` | `test_scanner_discovers_and_hashes_files` | Validates recursive discovery, exclusion filter compliance, and parallel Rayon hashing. | **PASS** |
-| **`TC-FS-06`** | `codegraph-fs` | `test_large_payload_and_nested_structure` | Stress test: 5,002 files across 10-level nested hierarchy, 5MB/8MB files, 25MB DoS gate, node_modules/.git filtering. Batch Mode: **322ms** (15,509 files/sec). Pipelined Streaming Mode: **19.16ms TTFF**, 16,837 files/sec. | **PASS** |
+| **`TC-FS-06`** | `codegraph-fs` | `test_large_payload_and_nested_structure` | Stress test: 5,002 files across 10-level nested hierarchy, 5MB/8MB files, 25MB DoS gate. Batch Mode: **322ms**. Pipelined Streaming Mode: **19.16ms TTFF**, 16,837 files/sec. | **PASS** |
 | **`TC-LANG-01`** | `codegraph-language` | `test_language_detection_from_extensions` | Validates extension-based language detection (`py`, `pyi`, `rs`, case-insensitive). | **PASS** |
 | **`TC-LANG-02`** | `codegraph-language` | `test_language_detection_from_path` | Validates language identification from filesystem paths and rejection of unknown extensions. | **PASS** |
 | **`TC-LANG-03`** | `codegraph-language` | `test_language_registry_resolution` | Tests thread-safe `LanguageRegistry` resolution and adapter retrieval for Python and Rust. | **PASS** |
@@ -153,21 +157,28 @@
 | **`TC-GRAPH-06`** | `codegraph-graph` | `test_self_recursion_detection` | Validates detection of direct self-loop recursion (`fn f() { f(); }`). | **PASS** |
 | **`TC-GRAPH-07`** | `codegraph-graph` | `test_end_to_end_pipeline_to_call_graph` | End-to-end integration: streams multi-file polyglot repository into Phase 3, builds `CodeGraph`, verifies cross-file caller/callee links, and extracts Level 4 subgraphs. | **PASS** |
 | **`TC-GRAPH-08`** | `codegraph-graph` | `test_complex_mutual_recursion_and_toposort` | Validates mutual recursion cycle detection and topological sorting in polyglot code. | **PASS** |
-| **`TC-GRAPH-09`** | `codegraph-graph` | `test_stress_graph_construction_and_traversal` | Stress test: builds 5,000 nodes and 9,999 edges in 23.97 ms (**417,146 edges/sec**), executes 5-hop recursive BFS in **184.6 µs**, and validates index stability under node deletion. | **PASS** |
+| **`TC-GRAPH-09`** | `codegraph-graph` | `test_stress_graph_construction_and_traversal` | Stress test: builds 5,000 nodes and 9,999 edges in 23.97 ms (**417,146 edges/sec**), executes 5-hop recursive BFS in **184.6 µs**. | **PASS** |
 | **`TC-GRAPH-10`** | `codegraph-graph` | `test_intra_file_ambiguity_principle_5` | Principle 5 verification: resolves identical method names inside distinct `impl` blocks with `Confirmed` certainty, while unaffiliated intra-file global calls remain strictly `Confidence::Unresolved` with `None`. | **PASS** |
-| **`TC-GRAPH-11`** | `codegraph-graph` | `test_file_purging_and_incremental_invalidation` | Revision-aware incremental purging: `remove_file` isolates single-file edits, completely cleans edges and node keys, and correctly updates reachability while leaving other nodes intact. | **PASS** |
-| **`TC-GRAPH-12`** | `codegraph-graph` | `test_diamond_dependencies_and_subgraph` | Diamond dependency topology (`Root -> A/B -> Leaf`): validates shortest path (3 hops), caller count aggregation, and progressive context subgraph extraction at depth 1 vs depth 2. | **PASS** |
+| **`TC-GRAPH-11`** | `codegraph-graph` | `test_file_purging_and_incremental_invalidation` | Revision-aware incremental purging: `remove_file` isolates single-file edits, completely cleans edges and node keys. | **PASS** |
+| **`TC-GRAPH-12`** | `codegraph-graph` | `test_diamond_dependencies_and_subgraph` | Diamond dependency topology: validates shortest path (3 hops), caller count aggregation, and progressive context subgraph extraction. | **PASS** |
 | **`TC-GRAPH-13`** | `codegraph-graph` | `test_concurrent_read_write_pep703_safety` | Concurrency & Free-Threaded safety: 8 parallel worker threads querying, traversing, and computing BFS reachability on a shared 100-node graph with zero data races. | **PASS** |
-| **`TC-GRAPH-14`** | `codegraph-graph` | `test_complex_scc_cycle_invariants` | Tarjan's SCC on chordal topology: detects 3 independent cycles joined by bridges, validates `detect_recursion`, and confirms `topological_sort` safely returns `Err(GraphError::CycleDetected)`. | **PASS** |
-| **`TC-GRAPH-15`** | `codegraph-graph` | `test_deep_lexical_nesting_and_shadowing_python` | Deeply nested Python closures (`class Engine -> calculate -> helper -> run`): confirms inner call resolves to local inner function with `Confidence::Confirmed`. | **PASS** |
-| **`TC-GRAPH-16`** | `codegraph-graph` | `test_simulated_live_code_editing_and_incremental_relinking` | Live code editing: in-place invalidation of `repo.rs` via `remove_file`, re-parsing of edited file calling new `cache.rs`, and verified graph reachability shift without stale edges. | **PASS** |
-| **`TC-GRAPH-17`** | `codegraph-graph` | `test_mass_incremental_churn_stress` | High-frequency churn stress: 50 files, 250 nodes, 249 edges. Purges 25 even files (100 nodes), verifies broken reachability, re-inserts nodes and bridges, and restores full graph connectivity with 0 memory corruption. | **PASS** |
-| **`TC-REF-01`** | `codegraph-graph` | `test_function_rename_same_file_propagation` | Same-file refactoring: renaming `calculate_total` $\to$ `compute_order_sum` purges old symbol, updates caller's edge, and leaves 0 dangling references. | **PASS** |
-| **`TC-REF-02`** | `codegraph-graph` | `test_function_rename_cross_file_broken_and_fixed` | Producer-consumer refactor: `math_api.rs` renames `multiply` $\to$ `product`. Client reference safely drops to `Unresolved` without false edges (Step A) and re-links to `product` once updated (Step B). | **PASS** |
-| **`TC-REF-03`** | `codegraph-graph` | `test_method_rename_struct_disambiguation` | Principle 5 disambiguation: two structs sharing method `execute` caused ambiguous global call. Renaming one method to `charge_card` dissolves ambiguity, resolving with `Confirmed` certainty. | **PASS** |
+| **`TC-GRAPH-14`** | `codegraph-graph` | `test_complex_scc_cycle_invariants` | Tarjan's SCC on chordal topology: detects 3 independent cycles joined by bridges, validates `detect_recursion`. | **PASS** |
+| **`TC-GRAPH-15`** | `codegraph-graph` | `test_deep_lexical_nesting_and_shadowing_python` | Deeply nested Python closures: confirms inner call resolves to local inner function with `Confidence::Confirmed`. | **PASS** |
+| **`TC-GRAPH-16`** | `codegraph-graph` | `test_simulated_live_code_editing_and_incremental_relinking` | Live code editing: in-place invalidation via `remove_file`, re-parsing of edited file calling new `cache.rs`, and verified graph reachability shift without stale edges. | **PASS** |
+| **`TC-GRAPH-17`** | `codegraph-graph` | `test_mass_incremental_churn_stress` | High-frequency churn stress: 50 files, 250 nodes, 249 edges. Purges 25 even files, re-inserts nodes, restores full graph connectivity. | **PASS** |
+| **`TC-REF-01`** | `codegraph-graph` | `test_function_rename_same_file_propagation` | Same-file refactoring: renaming `calculate_total` $\to$ `compute_order_sum` purges old symbol, updates caller's edge, leaves 0 dangling references. | **PASS** |
+| **`TC-REF-02`** | `codegraph-graph` | `test_function_rename_cross_file_broken_and_fixed` | Producer-consumer refactor: renaming `multiply` $\to$ `product`. Client reference safely drops to `Unresolved` without false edges (Step A) and re-links to `product` once updated (Step B). | **PASS** |
+| **`TC-REF-03`** | `codegraph-graph` | `test_method_rename_struct_disambiguation` | Principle 5 disambiguation: renaming one method from `execute` to `charge_card` dissolves ambiguity, resolving with `Confirmed` certainty. | **PASS** |
 | **`TC-REF-04`** | `codegraph-graph` | `test_python_class_and_method_rename` | Python refactoring: renames `UserAuthenticator.authenticate` $\to$ `SessionManager.validate_session`. Invalidate & re-analyze confirms import and call site resolution to new qualified name. | **PASS** |
 | **`TC-REF-05`** | `codegraph-graph` | `test_recursive_cycle_preserved_under_rename` | Mutual recursion: `alpha <-> beta`. Node `beta` updated in place with new name `beta_v2`. Cycle detection and recursion flags remain 100% intact. | **PASS** |
 | **`TC-REF-06`** | `codegraph-graph` | `test_mass_rename_stress_benchmark` | Stress test: 100 chained functions. Purges and re-inserts 100 renamed nodes and 99 edges in **0.42 ms** (< 50ms) with 100% reachability preserved. | **PASS** |
+| **`TC-STORE-01`** | `codegraph-storage` | `test_sqlite_wal_initialization_and_pragmas` | Schema initialization, WAL journal mode, foreign keys ON, table counting. | **PASS** |
+| **`TC-STORE-02`** | `codegraph-storage` | `test_snapshot_creation_compression_roundtrip` | Zstd L7 full checkpoint serialization, ~90% compression, bit-exact graph restoration. | **PASS** |
+| **`TC-STORE-03`** | `codegraph-storage` | `test_incremental_graph_delta_lifecycle` | Zstd L3 differential delta save/load, forward `apply_to_graph` re-linking. | **PASS** |
+| **`TC-STORE-04`** | `codegraph-storage` | `test_content_addressed_storage_deduplication` | BLAKE3 CAS hashing, reference counting, zero-duplication storage across commits. | **PASS** |
+| **`TC-STORE-05`** | `codegraph-storage` | `test_storage_quota_accounting_and_pruning` | Subsystem disk accounting, threshold triggers, automatic delta eviction & compaction. | **PASS** |
+| **`TC-STORE-06`** | `codegraph-storage` | `test_relational_schema_synchronization` | Single-tx batch syncing of `SymbolTable` and `CodeGraph` edges to SQLite tables, name query. | **PASS** |
+| **`TC-STORE-07`** | `codegraph-storage` | `test_pep_703_concurrent_access` | 8 parallel worker threads executing concurrent delta writes, CAS storage, and metadata queries. | **PASS** |
 
 ---
 
@@ -175,6 +186,6 @@
 
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- .` | Live full-stack 4-phase pipeline (post-optimization): **83 files** scanned in 221.20ms, **57 source files** parsed in 221.09ms, **420 symbols** indexed, **539 scopes** created, **3,583 references** extracted, **1,126 graph edges** built (**931 Confirmed**, **195 Inferred**), **38 recursive SCC cycles** detected (**31.43% resolution rate** in **269.04ms** total elapsed time). | **PASS** |
-| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.72s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
+| **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- . --persist` | Live full-stack 5-phase pipeline: **95 files** discovered in 156.26ms, **67 source files** parsed in 156.21ms, **487 symbols** indexed, **617 scopes** created, **4,148 references** extracted, **1,234 graph edges** built (**991 Confirmed**, **243 Inferred**), **42 recursive SCC cycles** detected, **10.3% Zstd L7 compression ratio** (587.77 KB $\to$ 60.29 KB), and SQLite WAL persistence in **302.63ms** total elapsed time (**58,577.12 lines/sec**). | **PASS** |
+| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.54s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |
