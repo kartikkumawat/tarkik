@@ -26,6 +26,7 @@ codegraph-graph.workspace = true
 codegraph-storage.workspace = true
 codegraph-incremental.workspace = true
 codegraph-context.workspace = true
+codegraph-impact.workspace = true
 blake3.workspace = true
 
 pyo3.workspace = true

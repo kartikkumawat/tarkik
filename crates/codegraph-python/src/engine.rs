@@ -16,13 +16,15 @@ use codegraph_context::{ContextBundleBuilder, SearchDoc, SearchIndex};
 use codegraph_core::SymbolId;
 use codegraph_filesystem::validate_repo_path;
 use codegraph_graph::{detect_cycles, CodeGraph, GraphBuilder};
+use codegraph_impact::ImpactAnalyzer;
 use codegraph_incremental::{IncrementalRuntime, SymbolChangeKind};
 use codegraph_language::LanguageRegistry;
 use codegraph_semantic::{SemanticIngestionSummary, SemanticPipeline};
 use codegraph_storage::{SnapshotMetadata, StorageEngine};
 
 use crate::types::{
-    PyBudgetReport, PyCallEdge, PyCallGraph, PyContextBundle, PyEvidenceExcerpt, PyFileContext,
+    PyAffectedTest, PyBudgetReport, PyCallEdge, PyCallGraph, PyContextBundle, PyDownstreamFile,
+    PyEvidenceExcerpt, PyFileContext, PyFileImpactReport, PyImpactReport, PyImpactedCaller,
     PyIncrementalReport, PyProjectOverview, PySourceExcerpt, PySymbolRecord,
 };
 
@@ -682,6 +684,128 @@ impl PyCodeGraphEngine {
             requires_cross_file_invalidation: req_cross,
             elapsed_us,
         })
+    }
+
+    /// Evaluates change impact and blast radius for a symbol by name or query.
+    #[pyo3(signature = (symbol_name, max_depth = 5))]
+    pub fn analyze_impact(
+        &self,
+        py: Python<'_>,
+        symbol_name: &str,
+        max_depth: usize,
+    ) -> PyResult<PyImpactReport> {
+        let inner = Arc::clone(&self.inner);
+        let sym = symbol_name.to_string();
+
+        let report = py.allow_threads(move || {
+            let guard = inner.read();
+            let analyzer = ImpactAnalyzer::new(
+                &guard.graph,
+                guard.pipeline.symbol_table(),
+                guard.pipeline.interner(),
+                &guard.summary.files,
+                &guard.cycles,
+            );
+            analyzer.analyze_symbol_by_name(&sym, max_depth)
+        }).map_err(|e| PyRuntimeError::new_err(format!("Impact analysis failed: {e}")))?;
+
+        Ok(map_impact_report(report))
+    }
+
+    /// Evaluates change impact across all symbols declared in a file.
+    #[pyo3(signature = (file_path, max_depth = 5))]
+    pub fn analyze_file_impact(
+        &self,
+        py: Python<'_>,
+        file_path: &str,
+        max_depth: usize,
+    ) -> PyResult<PyFileImpactReport> {
+        let inner = Arc::clone(&self.inner);
+        let path = file_path.to_string();
+
+        let report = py.allow_threads(move || {
+            let guard = inner.read();
+            let analyzer = ImpactAnalyzer::new(
+                &guard.graph,
+                guard.pipeline.symbol_table(),
+                guard.pipeline.interner(),
+                &guard.summary.files,
+                &guard.cycles,
+            );
+            analyzer.analyze_file(&path, max_depth)
+        }).map_err(|e| PyRuntimeError::new_err(format!("File impact analysis failed: {e}")))?;
+
+        Ok(map_file_impact_report(report))
+    }
+}
+
+fn map_impact_report(report: codegraph_impact::ImpactReport) -> PyImpactReport {
+    PyImpactReport {
+        target_symbol_id: report.target_symbol_id.map(|s| s.as_u64()),
+        target_name: report.target_name,
+        target_qualified_name: report.target_qualified_name,
+        target_file: report.target_file,
+        target_kind: report.target_kind.as_str().to_string(),
+        target_visibility: format!("{:?}", report.target_visibility),
+        severity: report.severity.as_str().to_string(),
+        risk_score: report.risk_score,
+        direct_callers: report.direct_callers.into_iter().map(map_caller).collect(),
+        transitive_callers: report.transitive_callers.into_iter().map(map_caller).collect(),
+        affected_tests: report.affected_tests.into_iter().map(map_test).collect(),
+        downstream_files: report.downstream_files.into_iter().map(map_downstream).collect(),
+        recommended_test_command: report.recommended_test_command,
+        has_cycles: report.has_cycles,
+        confidence: format!("{:?}", report.confidence),
+        summary: report.summary,
+    }
+}
+
+fn map_caller(c: codegraph_impact::ImpactedCaller) -> PyImpactedCaller {
+    PyImpactedCaller {
+        symbol_id: c.symbol_id.as_u64(),
+        name: c.name,
+        qualified_name: c.qualified_name,
+        file_path: c.file_path,
+        depth: c.depth,
+        confidence: format!("{:?}", c.confidence),
+        relationship: c.relationship.as_str().to_string(),
+        is_test: c.is_test,
+        visibility: format!("{:?}", c.visibility),
+    }
+}
+
+fn map_test(t: codegraph_impact::AffectedTest) -> PyAffectedTest {
+    PyAffectedTest {
+        symbol_id: t.symbol_id.as_u64(),
+        test_name: t.test_name,
+        file_path: t.file_path,
+        framework: t.framework.as_str().to_string(),
+        run_command: t.run_command,
+        hop_distance: t.hop_distance,
+        confidence: format!("{:?}", t.confidence),
+    }
+}
+
+fn map_downstream(d: codegraph_impact::DownstreamFile) -> PyDownstreamFile {
+    PyDownstreamFile {
+        file_path: d.file_path,
+        impacted_symbols_count: d.impacted_symbols_count,
+        is_test_file: d.is_test_file,
+    }
+}
+
+fn map_file_impact_report(report: codegraph_impact::FileImpactReport) -> PyFileImpactReport {
+    PyFileImpactReport {
+        file_path: report.file_path,
+        symbols_analyzed: report.symbols_analyzed,
+        severity: report.severity.as_str().to_string(),
+        risk_score: report.risk_score,
+        all_callers: report.all_callers.into_iter().map(map_caller).collect(),
+        affected_tests: report.affected_tests.into_iter().map(map_test).collect(),
+        downstream_files: report.downstream_files.into_iter().map(map_downstream).collect(),
+        recommended_test_command: report.recommended_test_command,
+        symbol_reports: report.symbol_reports.into_iter().map(map_impact_report).collect(),
+        summary: report.summary,
     }
 }
 

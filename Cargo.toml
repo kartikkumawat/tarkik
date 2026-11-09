@@ -10,6 +10,7 @@ members = [
     "crates/codegraph-storage",
     "crates/codegraph-incremental",
     "crates/codegraph-context",
+    "crates/codegraph-impact",
     "crates/codegraph-python",
     "apps/codegraph-cli",
     "apps/codegraph-mcp",
@@ -34,6 +35,7 @@ codegraph-graph = { path = "crates/codegraph-graph" }
 codegraph-storage = { path = "crates/codegraph-storage" }
 codegraph-incremental = { path = "crates/codegraph-incremental" }
 codegraph-context = { path = "crates/codegraph-context" }
+codegraph-impact = { path = "crates/codegraph-impact" }
 codegraph-python = { path = "crates/codegraph-python" }
 
 # Syntax Parsing & AST

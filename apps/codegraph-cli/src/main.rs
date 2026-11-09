@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use anyhow::{Context, Result};
 use codegraph_graph::{detect_cycles, GraphBuilder};
+use codegraph_impact::ImpactAnalyzer;
 use codegraph_language::LanguageRegistry;
 use codegraph_semantic::SemanticPipeline;
 use codegraph_storage::StorageEngine;
@@ -12,7 +13,21 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let args: Vec<String> = env::args().collect();
-    let target_dir = if args.len() > 1 && !args[1].starts_with("--") {
+
+    // Check if impact subcommand was requested: `codegraph impact <target> [repo_path]`
+    let impact_target = if args.len() > 1 && args[1] == "impact" {
+        args.get(2).cloned()
+    } else {
+        None
+    };
+
+    let target_dir = if impact_target.is_some() {
+        if args.len() > 3 && !args[3].starts_with("--") {
+            PathBuf::from(&args[3])
+        } else {
+            env::current_dir().context("failed to determine current directory")?
+        }
+    } else if args.len() > 1 && !args[1].starts_with("--") {
         PathBuf::from(&args[1])
     } else {
         env::current_dir().context("failed to determine current directory")?
@@ -116,6 +131,75 @@ fn main() -> Result<()> {
     println!("Pipeline throughput:   {:.2} lines/sec ({:.2} files/sec)", summary.lines_per_second(), summary.files_per_second());
     println!("Total elapsed time:    {:.2?}", summary.total_duration + graph_duration + storage_duration);
     println!("============================================================");
+
+    if let Some(target) = impact_target {
+        println!("\n============================================================");
+        println!(" CHANGE IMPACT ANALYSIS & BLAST RADIUS");
+        println!(" Target Query:         {}", target);
+        println!("============================================================");
+
+        let analyzer = ImpactAnalyzer::new(
+            &graph,
+            pipeline.symbol_table(),
+            pipeline.interner(),
+            &summary.files,
+            &cycles,
+        );
+
+        if target.contains('/') || target.contains('\\') || target.ends_with(".rs") || target.ends_with(".py") {
+            match analyzer.analyze_file(&target, 5) {
+                Ok(file_report) => {
+                    println!("File Analyzed:         {}", file_report.file_path);
+                    println!("Symbols Analyzed:      {}", file_report.symbols_analyzed);
+                    println!("Blast Severity:        {}", file_report.severity);
+                    println!("Risk Score:            {:.1} / 100.0", file_report.risk_score);
+                    println!("Impacted Callers:      {}", file_report.all_callers.len());
+                    println!("Downstream Files:      {}", file_report.downstream_files.len());
+                    for df in &file_report.downstream_files {
+                        println!(" - {} ({} symbol(s) affected)", df.file_path, df.impacted_symbols_count);
+                    }
+                    println!("Affected Tests:        {}", file_report.affected_tests.len());
+                    for t in &file_report.affected_tests {
+                        println!(" * [{}] {} (hop: {})", t.framework, t.test_name, t.hop_distance);
+                    }
+                    if let Some(cmd) = file_report.recommended_test_command {
+                        println!("------------------------------------------------------------");
+                        println!("RECOMMENDED TEST COMMAND:\n  > {}", cmd);
+                    }
+                }
+                Err(e) => eprintln!("Impact analysis failed: {e}"),
+            }
+        } else {
+            match analyzer.analyze_symbol_by_name(&target, 5) {
+                Ok(report) => {
+                    println!("Target Symbol:         {} ({})", report.target_name, report.target_kind);
+                    println!("Qualified Name:        {}", report.target_qualified_name);
+                    println!("Enclosing File:        {}", report.target_file);
+                    println!("Declared Visibility:   {:?}", report.target_visibility);
+                    println!("Blast Severity:        {}", report.severity);
+                    println!("Risk Score:            {:.1} / 100.0", report.risk_score);
+                    println!("Direct Callers (d=1):  {}", report.direct_callers.len());
+                    for c in &report.direct_callers {
+                        println!(" - {} ({}) in {}", c.name, c.relationship, c.file_path);
+                    }
+                    println!("Transitive Callers:    {}", report.transitive_callers.len());
+                    for c in &report.transitive_callers {
+                        println!(" - {} (depth: {}, in {})", c.name, c.depth, c.file_path);
+                    }
+                    println!("Affected Tests:        {}", report.affected_tests.len());
+                    for t in &report.affected_tests {
+                        println!(" * [{}] {} (command: {})", t.framework, t.test_name, t.run_command);
+                    }
+                    if let Some(cmd) = report.recommended_test_command {
+                        println!("------------------------------------------------------------");
+                        println!("RECOMMENDED TEST COMMAND:\n  > {}", cmd);
+                    }
+                }
+                Err(e) => eprintln!("Impact analysis failed: {e}"),
+            }
+        }
+        println!("============================================================");
+    }
 
     Ok(())
 }

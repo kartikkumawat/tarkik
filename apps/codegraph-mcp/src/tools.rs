@@ -8,6 +8,7 @@ use std::path::Path;
 use codegraph_context::ContextBundleBuilder;
 use codegraph_filesystem::validate_repo_path;
 use codegraph_graph::TraversalHop;
+use codegraph_impact::ImpactAnalyzer;
 
 use crate::query_engine::SearchPredicate;
 use crate::state::McpState;
@@ -207,6 +208,28 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
+        ToolDefinition {
+            name: "analyze_change_impact".to_string(),
+            description: "Analyze the transitive blast radius, affected callers, downstream files, risk score, and test case linkage for a symbol or file modification. Determines the minimal test suite required to verify the change.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "symbol_name": {
+                        "type": "string",
+                        "description": "Symbol identifier or function name to analyze (e.g. 'save_snapshot' or 'StorageEngine::save_snapshot')"
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": "File path to analyze entire file impact (e.g. 'crates/codegraph-storage/src/database.rs')"
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Maximum reverse call graph depth (1 to 20, default: 5)"
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -223,6 +246,7 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
         "get_analysis_status" => handle_analysis_status(state, arguments),
         "build_context" => handle_build_context(state, arguments),
         "grep_source" => handle_grep_source(state, arguments),
+        "analyze_change_impact" | "get_impact_analysis" => handle_analyze_change_impact(state, arguments),
         other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
     }
 }
@@ -730,4 +754,34 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
         "total_matches": matches.len(),
         "matches": matches,
     }))?)
+}
+
+fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallToolResult> {
+    let symbol_name = args.get("symbol_name").and_then(|v| v.as_str());
+    let file_path = args.get("file_path").and_then(|v| v.as_str());
+    let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(5).min(20) as usize;
+
+    let analyzer = ImpactAnalyzer::new(
+        &state.graph,
+        state.pipeline.symbol_table(),
+        state.pipeline.interner(),
+        &state.summary.files,
+        &state.cycles,
+    );
+
+    if let Some(sym) = symbol_name {
+        match analyzer.analyze_symbol_by_name(sym, max_depth) {
+            Ok(report) => Ok(CallToolResult::json(&report)?),
+            Err(e) => Ok(CallToolResult::error(format!("Impact analysis failed: {e}"))),
+        }
+    } else if let Some(path) = file_path {
+        match analyzer.analyze_file(path, max_depth) {
+            Ok(report) => Ok(CallToolResult::json(&report)?),
+            Err(e) => Ok(CallToolResult::error(format!("Impact analysis failed: {e}"))),
+        }
+    } else {
+        Ok(CallToolResult::error(
+            "Either 'symbol_name' or 'file_path' must be provided to analyze change impact.",
+        ))
+    }
 }

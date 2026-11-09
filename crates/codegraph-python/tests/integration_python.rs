@@ -247,3 +247,24 @@ fn test_py_08_concurrent_pep703_multithreading() {
     }
 }
 
+#[test]
+fn test_py_09_analyze_change_impact_and_test_linkage() {
+    pyo3::prepare_freethreaded_python();
+    let sandbox = setup_polyglot_test_sandbox();
+
+    Python::with_gil(|py| {
+        let engine = PyCodeGraphEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
+
+        // 1. Analyze symbol impact
+        let report = engine.analyze_impact(py, "verify_account", 3).unwrap();
+        assert_eq!(report.target_name, "verify_account");
+        assert!(report.risk_score > 0.0);
+        assert!(!report.summary.is_empty());
+
+        // 2. Analyze file impact
+        let file_report = engine.analyze_file_impact(py, "app/orders.py", 3).unwrap();
+        assert_eq!(file_report.symbols_analyzed, 4); // OrderManager, __init__, submit_order, validate_inventory
+        assert!(!file_report.summary.is_empty());
+    });
+}
+

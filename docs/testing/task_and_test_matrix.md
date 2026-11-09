@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 8.0  
+**Document Version:** 9.0  
 **Generated:** 2026-11-09  
-**Overall Project Completion:** Phase 1 through Phase 9 Complete (128 passing tests, 0 failed, 0 warnings across workspace)
+**Overall Project Completion:** Phase 1 through Phase 10 Complete (139 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
 
@@ -40,7 +40,7 @@
 │ [x] Phase 5: Content-Addressed Storage & Quotas (TASK-030)      [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ [x] Phase 6: External AI Interfaces & MCP Server (TASK-031/032) [100% DONE] │
-│ [x] Phase 6: 10 Core MCP Tools & Advanced Search Predicates     [100% DONE] │
+│ [x] Phase 6: 11 Core MCP Tools & Advanced Search Predicates     [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ [x] Phase 7: Salsa Incremental Invalidation Runtime (TASK-033)   [100% DONE] │
 │ [x] Phase 7: Tree-sitter Single-Pass Dirty-Subtree Invalidation  [100% DONE] │
@@ -56,7 +56,7 @@
 │ [x] Phase 9: Native CodeGraphEngine Interface & GIL Release      [100% DONE] │
 │ [x] Phase 9: PEP 561 Type Stubs (`codegraph.pyi`) & Maturin      [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[NEXT]    │
+│ [x] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[100% DONE]│
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -122,13 +122,13 @@
 - [x] **`TASK-039`**: Generate PEP 561-compliant type stubs (`codegraph.pyi`) and Maturin wheel configuration. *(Status: COMPLETED)*
 
 ### Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)
-- [ ] **`TASK-040`**: Implement transitive reachability graph impact analysis and test case linkage. *(Status: PENDING)*
+- [x] **`TASK-040`**: Implement transitive reachability graph impact analysis, blast severity scoring, polyglot test linkage, and minimal test suite command synthesis. *(Status: COMPLETED)*
 
 ---
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 128 Passed, 0 Failed, 0 Warnings)
+### 3.1 Passing Test Cases (Current Workspace: 139 Passed, 0 Failed, 0 Warnings)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -247,6 +247,17 @@
 | **`TC-PY-06`** | `codegraph-python` | `test_py_06_file_context` | Level 2 module extraction verifies declared symbols, line count, and syntax health. | **PASS** |
 | **`TC-PY-07`** | `codegraph-python` | `test_py_07_incremental_update_salsa_cutoff` | Single-file edit triggers sub-millisecond update; body edit triggers Salsa early cutoff without invalidation cascade. | **PASS** |
 | **`TC-PY-08`** | `codegraph-python` | `test_py_08_concurrent_pep703_multithreading` | 8 OS worker threads simultaneously query the engine under Python 3.13 Free-Threaded conditions with zero data races. | **PASS** |
+| **`TC-PY-09`** | `codegraph-python` | `test_py_09_analyze_change_impact_and_test_linkage` | Native Python SDK calls `analyze_impact` and `analyze_file_impact` with GIL release and PEP 703 thread-safety. | **PASS** |
+| **`TC-IMP-01`** | `codegraph-impact` | `test_imp_01_direct_caller_discovery_and_blast_radius` | Validates direct callers (depth 1), downstream files, and blast radius calculation. | **PASS** |
+| **`TC-IMP-02`** | `codegraph-impact` | `test_imp_02_transitive_multi_hop_caller_reachability` | Validates multi-hop reverse reachability (depths 1..3: repo $\to$ service $\to$ api). | **PASS** |
+| **`TC-IMP-03`** | `codegraph-impact` | `test_imp_03_local_severity_isolation` | Enforces intra-file private helpers with 0 external callers are classified as `Local` with low risk (<40). | **PASS** |
+| **`TC-IMP-04`** | `codegraph-impact` | `test_imp_04_subsystem_severity` | Validates that crate-internal functions called across modules receive `Subsystem` severity. | **PASS** |
+| **`TC-IMP-05`** | `codegraph-impact` | `test_imp_05_breaking_severity_on_public_api` | Validates that public API functions called across modules receive `Breaking` severity and high risk. | **PASS** |
+| **`TC-IMP-06`** | `codegraph-impact` | `test_imp_06_rust_test_linkage` | Validates detection of Rust `#[test]` callers and formats valid `cargo test --test <stem> <name>` command. | **PASS** |
+| **`TC-IMP-07`** | `codegraph-impact` | `test_imp_07_python_test_linkage` | Validates detection of Python test callers and formats valid `pytest <file>::<name>` command. | **PASS** |
+| **`TC-IMP-08`** | `codegraph-impact` | `test_imp_08_recursive_cycle_tolerance` | Tests self-recursion and mutual recursive cycles; ensures traversal terminates safely with `has_cycles = true`. | **PASS** |
+| **`TC-IMP-09`** | `codegraph-impact` | `test_imp_09_confidence_propagation` | Principle 5 enforcement: ensures an inferred edge along a caller chain properly downgrades overall confidence to `Inferred`. | **PASS** |
+| **`TC-IMP-10`** | `codegraph-impact` | `test_imp_10_file_level_aggregated_impact_and_batch_tests` | Tests `analyze_file` aggregating multiple functions in a file and synthesizing unified batch test command. | **PASS** |
 
 ---
 
