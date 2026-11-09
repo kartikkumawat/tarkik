@@ -8,6 +8,7 @@ members = [
     "crates/codegraph-semantic",
     "crates/codegraph-graph",
     "crates/codegraph-storage",
+    "crates/codegraph-incremental",
     "apps/codegraph-cli",
     "apps/codegraph-mcp",
 ]
@@ -29,6 +30,7 @@ codegraph-parser = { path = "crates/codegraph-parser" }
 codegraph-semantic = { path = "crates/codegraph-semantic" }
 codegraph-graph = { path = "crates/codegraph-graph" }
 codegraph-storage = { path = "crates/codegraph-storage" }
+codegraph-incremental = { path = "crates/codegraph-incremental" }
 
 # Syntax Parsing & AST
 tree-sitter = "0.24"
@@ -41,6 +43,9 @@ petgraph = { version = "0.7", features = ["serde-1"] }
 # Storage & Persistence (Phase 5)
 rusqlite = { version = "0.32", features = ["bundled", "backup", "blob"] }
 zstd = "0.13"
+
+# Filesystem Watching (Phase 7)
+notify = "8.2"
 
 # Error handling
 thiserror = "2.0"
