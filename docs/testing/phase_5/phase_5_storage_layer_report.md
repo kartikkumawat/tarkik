@@ -194,3 +194,4 @@ With Phase 5 (Storage & History Layer) completed and verified, the foundation is
   - Exact qualified name lookup ($O(1)$ fast path).
   - Docstring & natural language symbol search.
   - Hybrid lexical-semantic ranking with graph centrality scoring.
+
