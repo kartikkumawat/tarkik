@@ -142,3 +142,4 @@ Across all workspace crates and applications:
 - **`codegraph-storage`**: 8 tests passed
 - **`codegraph-mcp`**: 8 tests passed
 - **Total:** **77 passed, 0 failed, 0 ignored, 0 compiler warnings.**
+
