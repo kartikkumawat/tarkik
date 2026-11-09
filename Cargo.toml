@@ -9,6 +9,7 @@ members = [
     "crates/codegraph-graph",
     "crates/codegraph-storage",
     "apps/codegraph-cli",
+    "apps/codegraph-mcp",
 ]
 
 [workspace.package]

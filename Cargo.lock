@@ -161,6 +161,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "codegraph-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "codegraph-core",
+ "codegraph-filesystem",
+ "codegraph-graph",
+ "codegraph-language",
+ "codegraph-parser",
+ "codegraph-semantic",
+ "codegraph-storage",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "codegraph-parser"
 version = "0.1.0"
 dependencies = [
