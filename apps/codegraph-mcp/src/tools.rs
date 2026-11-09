@@ -3,9 +3,9 @@
 use anyhow::Result;
 use regex::RegexBuilder;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::path::Path;
 
+use codegraph_context::ContextBundleBuilder;
 use codegraph_filesystem::validate_repo_path;
 use codegraph_graph::TraversalHop;
 
@@ -622,150 +622,49 @@ fn handle_analysis_status(state: &McpState, _args: &Value) -> Result<CallToolRes
 
 fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let query_str = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
-    let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4000).clamp(500, 16000) as usize;
+    let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4000).clamp(50, 16000) as usize;
     let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 4) as usize;
 
-    let interner = state.pipeline.interner();
-    let symbol_table = state.pipeline.symbol_table();
-
-    // Query analysis & smart decomposition
-    let predicate = if query_str.contains(' ') && !query_str.contains(" OR ") && !query_str.contains(" AND ") {
-        let stop_words: HashSet<&str> = [
-            "how", "does", "work", "what", "is", "the", "a", "an", "in", "to", "for",
-            "of", "on", "and", "or", "can", "you", "we", "do", "explain", "find",
-            "show", "me", "tell", "about", "with", "from", "by",
-        ]
-        .into_iter()
-        .collect();
-
-        let terms: Vec<String> = query_str
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| s.len() >= 2 && !stop_words.contains(s.as_str()))
-            .collect();
-
-        if !terms.is_empty() {
-            SearchPredicate::OrTerms(terms)
-        } else {
-            SearchPredicate::parse(query_str, false)
-        }
-    } else {
-        SearchPredicate::parse(query_str, false)
-    };
-
-    // Estimated token accumulator (rough heuristic: 1 token ~= 4 chars)
-    let mut estimated_tokens = 0;
-    let token_limit = max_tokens;
-
-    // 1. Level 1: Project Overview Header (~100 tokens)
-    let level1 = json!({
-        "project_root": state.root_path.display().to_string(),
-        "total_source_lines": state.summary.total_source_lines,
-        "symbols_indexed": state.summary.total_symbols_indexed,
-        "graph_connections": state.graph.edge_count(),
-    });
-    estimated_tokens += 100;
-
-    // 2. Discover relevant symbols matching query with scoring
-    let mut scored_symbols = Vec::new();
-    let mut matched_file_ids = HashSet::new();
-
-    for rec in symbol_table.all_records() {
-        let name_str = interner.resolve(rec.name).unwrap_or_default();
-        let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
-
-        let name_score = predicate.score_text(&name_str);
-        let qname_score = predicate.score_text(&qname_str);
-        let doc_score = rec.docstring.as_ref().map(|d| predicate.score_text(d)).unwrap_or(0);
-        let sig_score = rec.signature.as_ref().map(|s| predicate.score_text(s)).unwrap_or(0);
-
-        let total_score = name_score.max(qname_score).max(sig_score).max(doc_score / 2);
-        if total_score > 0 {
-            scored_symbols.push((total_score, rec));
-        }
-    }
-
-    scored_symbols.sort_by(|a, b| b.0.cmp(&a.0));
-
-    let relevant_symbols: Vec<_> = scored_symbols.into_iter().take(10).map(|(_, s)| s).collect();
-    for rec in &relevant_symbols {
-        matched_file_ids.insert(rec.file_id);
-    }
-
-    // 3. Level 2: Relevant Files Context
-    let mut level2_files = Vec::new();
+    let mut source_files = std::collections::HashMap::new();
     for f in &state.summary.files {
-        if matched_file_ids.contains(&f.semantic.file_id) && estimated_tokens < token_limit {
-            level2_files.push(json!({
-                "path": f.relative_path,
-                "language": f.language.as_str(),
-                "line_count": f.line_count,
-            }));
-            estimated_tokens += 30;
+        if let Ok(content) = std::fs::read_to_string(state.root_path.join(&f.relative_path)) {
+            source_files.insert(f.relative_path.clone(), content);
         }
     }
 
-    // 4. Level 3: Symbols & Level 4: Call Graph
-    let mut level3_symbols = Vec::new();
-    let mut level4_relationships = Vec::new();
+    let builder = ContextBundleBuilder::new(query_str, max_tokens).with_max_depth(max_depth);
+    let bundle = builder.build(
+        &state.search_index,
+        &state.graph,
+        state.pipeline.symbol_table(),
+        state.pipeline.interner(),
+        &source_files,
+    );
 
-    for sym in &relevant_symbols {
-        if estimated_tokens >= token_limit {
-            break;
-        }
-
-        let name_str = interner.resolve(sym.name).unwrap_or_default();
-        let qname_str = interner.resolve(sym.qualified_name).unwrap_or_default();
-
-        level3_symbols.push(json!({
-            "id": sym.id.as_u64(),
-            "name": &*name_str,
-            "qualified_name": &*qname_str,
-            "kind": sym.kind.as_str(),
-            "signature": sym.signature,
-            "docstring": sym.docstring,
-            "span": {
-                "start_line": sym.span.start.line,
-                "end_line": sym.span.end.line,
-            }
-        }));
-        estimated_tokens += 60;
-
-        // Traverse callees for Level 4
-        let callees = state.graph.get_callees_recursive(sym.id, max_depth);
-        for hop in callees {
-            if estimated_tokens >= token_limit {
-                break;
-            }
-            let target_name = state.graph.get_node(hop.symbol_id)
-                .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
-                .unwrap_or_else(|| format!("sym#{}", hop.symbol_id.as_u64()));
-
-            level4_relationships.push(json!({
-                "source": &*name_str,
-                "target": target_name,
-                "relationship": format!("{:?}", hop.relationship),
-                "depth": hop.depth,
-                "confidence": format!("{:?}", hop.confidence),
-            }));
-            estimated_tokens += 25;
-        }
-    }
-
-    let bundle = json!({
-        "query": query_str,
-        "predicate_type": format!("{:?}", predicate),
+    let output = json!({
+        "query": bundle.query,
         "budget": {
-            "max_tokens": max_tokens,
-            "estimated_tokens_used": estimated_tokens,
+            "max_tokens": bundle.budget_report.max_tokens,
+            "estimated_tokens_used": bundle.budget_report.tokens_used,
+            "tokens_remaining": bundle.budget_report.tokens_remaining,
+            "is_truncated": bundle.budget_report.is_truncated,
+            "tier_breakdown": {
+                "level1": bundle.budget_report.level1_tokens,
+                "level2": bundle.budget_report.level2_tokens,
+                "level3": bundle.budget_report.level3_tokens,
+                "level4": bundle.budget_report.level4_tokens,
+                "level5": bundle.budget_report.level5_tokens,
+            }
         },
-        "level_1_project": level1,
-        "level_2_modules": level2_files,
-        "level_3_symbols": level3_symbols,
-        "level_4_relationships": level4_relationships,
+        "level_1_project": bundle.level1_overview,
+        "level_2_modules": bundle.level2_files,
+        "level_3_symbols": bundle.level3_symbols,
+        "level_4_relationships": bundle.level4_relationships,
+        "level_5_evidence": bundle.level5_evidence,
+        "expansion_suggestions": bundle.expansion_suggestions,
     });
 
-    Ok(CallToolResult::json(&bundle)?)
+    Ok(CallToolResult::json(&output)?)
 }
 
 fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> {
