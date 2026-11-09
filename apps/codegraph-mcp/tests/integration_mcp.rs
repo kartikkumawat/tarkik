@@ -114,7 +114,7 @@ fn test_mcp_tools_list() {
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     let tools = resp["result"]["tools"].as_array().expect("Tools must be an array");
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
 
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(tool_names.contains(&"get_project_overview"));
@@ -126,6 +126,7 @@ fn test_mcp_tools_list() {
     assert!(tool_names.contains(&"get_source_code"));
     assert!(tool_names.contains(&"get_analysis_status"));
     assert!(tool_names.contains(&"build_context"));
+    assert!(tool_names.contains(&"grep_source"));
 }
 
 #[test]
@@ -329,7 +330,7 @@ fn test_mcp_tool_build_context_token_budget() {
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
     let bundle: Value = serde_json::from_str(text).unwrap();
 
-    assert_eq!(bundle["query"], "ordercalculator");
+    assert_eq!(bundle["query"], "OrderCalculator");
     let used = bundle["budget"]["estimated_tokens_used"].as_u64().unwrap();
     assert!(used <= 1500);
 
@@ -338,4 +339,95 @@ fn test_mcp_tool_build_context_token_budget() {
     assert!(bundle["level_2_modules"].is_array());
     assert!(bundle["level_3_symbols"].is_array());
     assert!(bundle["level_4_relationships"].is_array());
+}
+
+#[test]
+fn test_mcp_tool_search_symbols_regex_and_or_conditions() {
+    let (_tmp, server) = setup_test_sandbox();
+
+    // 1. Regex search: "compute_.*"
+    let regex_req = json!({
+        "jsonrpc": "2.0",
+        "id": 80,
+        "method": "tools/call",
+        "params": {
+            "name": "search_symbols",
+            "arguments": {
+                "query": "compute_.*",
+                "is_regex": true
+            }
+        }
+    });
+    let resp_str = server.handle_line(&serde_json::to_string(&regex_req).unwrap()).unwrap();
+    let resp: Value = serde_json::from_str(&resp_str).unwrap();
+    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let symbols = data["symbols"].as_array().unwrap();
+    assert!(!symbols.is_empty());
+    assert_eq!(symbols[0]["name"], "compute_total");
+
+    // 2. Boolean OR search: "compute_total OR nonexistent_func"
+    let or_req = json!({
+        "jsonrpc": "2.0",
+        "id": 81,
+        "method": "tools/call",
+        "params": {
+            "name": "search_symbols",
+            "arguments": {
+                "query": "compute_total OR nonexistent_func"
+            }
+        }
+    });
+    let resp_str = server.handle_line(&serde_json::to_string(&or_req).unwrap()).unwrap();
+    let resp: Value = serde_json::from_str(&resp_str).unwrap();
+    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let symbols = data["symbols"].as_array().unwrap();
+    assert_eq!(symbols.len(), 1);
+    assert_eq!(symbols[0]["name"], "compute_total");
+
+    // 3. Docstring natural language search: "billing calculation"
+    let doc_req = json!({
+        "jsonrpc": "2.0",
+        "id": 82,
+        "method": "tools/call",
+        "params": {
+            "name": "search_symbols",
+            "arguments": {
+                "query": "billing calculation",
+                "search_docstrings": true
+            }
+        }
+    });
+    let resp_str = server.handle_line(&serde_json::to_string(&doc_req).unwrap()).unwrap();
+    let resp: Value = serde_json::from_str(&resp_str).unwrap();
+    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let symbols = data["symbols"].as_array().unwrap();
+    assert!(!symbols.is_empty());
+    assert_eq!(symbols[0]["name"], "OrderCalculator");
+}
+
+#[test]
+fn test_mcp_tool_grep_source() {
+    let (_tmp, server) = setup_test_sandbox();
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 90,
+        "method": "tools/call",
+        "params": {
+            "name": "grep_source",
+            "arguments": {
+                "pattern": "fn\\s+compute_total",
+                "path_filter": "lib.rs"
+            }
+        }
+    });
+
+    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp: Value = serde_json::from_str(&resp_str).unwrap();
+    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+
+    let matches = data["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["line_number"], 7);
+    assert!(matches[0]["line_content"].as_str().unwrap().contains("pub fn compute_total"));
 }

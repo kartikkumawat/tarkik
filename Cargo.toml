@@ -49,6 +49,9 @@ anyhow = "1.0"
 # Cryptographic hashing & content addressing
 blake3 = { version = "1.5", features = ["mmap", "rayon"] }
 
+# Regular expressions & text pattern matching
+regex = "1.10"
+
 # File discovery & ignore filtering
 ignore = "0.4"
 

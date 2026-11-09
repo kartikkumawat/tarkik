@@ -1,6 +1,7 @@
 //! MCP Tool definitions, schema declarations, and execution handlers.
 
 use anyhow::Result;
+use regex::RegexBuilder;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,6 +9,7 @@ use std::path::Path;
 use codegraph_filesystem::validate_repo_path;
 use codegraph_graph::TraversalHop;
 
+use crate::query_engine::SearchPredicate;
 use crate::state::McpState;
 use crate::types::{CallToolResult, ToolDefinition};
 
@@ -25,17 +27,25 @@ pub fn list_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "search_symbols".to_string(),
-            description: "Search symbols (functions, structs, classes, methods) across the entire codebase by name pattern or classification.".to_string(),
+            description: "Search symbols (functions, structs, classes, methods) across the entire codebase supporting substring, regex, boolean OR/AND conditions, and docstring natural language matching.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Symbol name or substring to match (case-insensitive)"
+                        "description": "Symbol name, substring, regex pattern (e.g. 'save_.*snapshot'), or boolean condition ('compress OR snapshot')"
                     },
                     "kind": {
                         "type": "string",
                         "description": "Optional symbol kind filter (e.g. 'function', 'struct', 'class', 'method')"
+                    },
+                    "is_regex": {
+                        "type": "boolean",
+                        "description": "Explicitly treat query as regular expression (optional, auto-detected if omitted)"
+                    },
+                    "search_docstrings": {
+                        "type": "boolean",
+                        "description": "Whether to search docstrings and signatures in addition to symbol identifiers (default: true)"
                     },
                     "limit": {
                         "type": "integer",
@@ -170,6 +180,33 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
+        ToolDefinition {
+            name: "grep_source".to_string(),
+            description: "Search source files across the repository using regular expressions or text patterns, returning matched lines with coordinates and content.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Regex pattern or text to search for across repository source files"
+                    },
+                    "path_filter": {
+                        "type": "string",
+                        "description": "Optional file path substring or extension filter (e.g. 'crates/codegraph-storage' or '.rs')"
+                    },
+                    "case_sensitive": {
+                        "type": "boolean",
+                        "description": "Whether the search should be case-sensitive (default: false)"
+                    },
+                    "max_matches": {
+                        "type": "integer",
+                        "description": "Maximum number of matched lines to return (default: 50, max: 200)"
+                    }
+                },
+                "required": ["pattern"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -185,6 +222,7 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
         "get_source_code" => handle_source_code(state, arguments),
         "get_analysis_status" => handle_analysis_status(state, arguments),
         "build_context" => handle_build_context(state, arguments),
+        "grep_source" => handle_grep_source(state, arguments),
         other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
     }
 }
@@ -218,47 +256,81 @@ fn handle_project_overview(state: &McpState, _args: &Value) -> Result<CallToolRe
 }
 
 fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or_default().to_lowercase();
+    let query_str = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
     let kind_filter = args.get("kind").and_then(|v| v.as_str()).map(|k| k.to_lowercase());
+    let is_regex = args.get("is_regex").and_then(|v| v.as_bool()).unwrap_or(false);
+    let search_docstrings = args.get("search_docstrings").and_then(|v| v.as_bool()).unwrap_or(true);
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize;
 
+    let predicate = SearchPredicate::parse(query_str, is_regex);
     let interner = state.pipeline.interner();
     let symbol_table = state.pipeline.symbol_table();
 
-    let mut matches = Vec::new();
+    let mut scored_matches: Vec<(u32, Value)> = Vec::new();
+
     for rec in symbol_table.all_records() {
+        let kind_str = rec.kind.as_str();
+        if let Some(ref k) = kind_filter {
+            if !kind_str.to_lowercase().contains(k) {
+                continue;
+            }
+        }
+
         let name_str = interner.resolve(rec.name).unwrap_or_default();
         let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
-        let kind_str = rec.kind.as_str();
 
-        let name_matches = name_str.to_lowercase().contains(&query) || qname_str.to_lowercase().contains(&query);
-        let kind_matches = kind_filter.as_ref().map(|k| kind_str.to_lowercase().contains(k)).unwrap_or(true);
+        let name_score = predicate.score_text(&name_str);
+        let qname_score = predicate.score_text(&qname_str);
 
-        if name_matches && kind_matches {
-            matches.push(json!({
-                "symbol_id": rec.id.as_u64(),
-                "name": &*name_str,
-                "qualified_name": &*qname_str,
-                "kind": kind_str,
-                "visibility": format!("{:?}", rec.visibility),
-                "file_id": rec.file_id.as_u32(),
-                "line": rec.span.start.line,
-                "confidence": format!("{:?}", rec.confidence),
-                "is_async": rec.is_async,
-                "signature": rec.signature,
-                "docstring": rec.docstring,
-            }));
+        let mut best_score = name_score.max(qname_score);
 
-            if matches.len() >= limit {
-                break;
+        if search_docstrings {
+            if let Some(ref doc) = rec.docstring {
+                let doc_score = predicate.score_text(doc);
+                best_score = best_score.max(doc_score / 2);
             }
+            if let Some(ref sig) = rec.signature {
+                let sig_score = predicate.score_text(sig);
+                best_score = best_score.max((sig_score * 3) / 4);
+            }
+        }
+
+        if best_score > 0 {
+            scored_matches.push((
+                best_score,
+                json!({
+                    "symbol_id": rec.id.as_u64(),
+                    "name": &*name_str,
+                    "qualified_name": &*qname_str,
+                    "kind": kind_str,
+                    "visibility": format!("{:?}", rec.visibility),
+                    "file_id": rec.file_id.as_u32(),
+                    "line": rec.span.start.line,
+                    "confidence": format!("{:?}", rec.confidence),
+                    "is_async": rec.is_async,
+                    "signature": rec.signature,
+                    "docstring": rec.docstring,
+                    "relevance_score": best_score,
+                }),
+            ));
         }
     }
 
+    scored_matches.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let total_matches = scored_matches.len();
+    let symbols: Vec<Value> = scored_matches
+        .into_iter()
+        .take(limit)
+        .map(|(_, val)| val)
+        .collect();
+
     Ok(CallToolResult::json(&json!({
-        "query": query,
-        "total_matches": matches.len(),
-        "symbols": matches,
+        "query": query_str,
+        "predicate_type": format!("{:?}", predicate),
+        "total_matches": total_matches,
+        "returned_matches": symbols.len(),
+        "symbols": symbols,
     }))?)
 }
 
@@ -549,12 +621,37 @@ fn handle_analysis_status(state: &McpState, _args: &Value) -> Result<CallToolRes
 }
 
 fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or_default().to_lowercase();
+    let query_str = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
     let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4000).clamp(500, 16000) as usize;
     let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 4) as usize;
 
     let interner = state.pipeline.interner();
     let symbol_table = state.pipeline.symbol_table();
+
+    // Query analysis & smart decomposition
+    let predicate = if query_str.contains(' ') && !query_str.contains(" OR ") && !query_str.contains(" AND ") {
+        let stop_words: HashSet<&str> = [
+            "how", "does", "work", "what", "is", "the", "a", "an", "in", "to", "for",
+            "of", "on", "and", "or", "can", "you", "we", "do", "explain", "find",
+            "show", "me", "tell", "about", "with", "from", "by",
+        ]
+        .into_iter()
+        .collect();
+
+        let terms: Vec<String> = query_str
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| s.len() >= 2 && !stop_words.contains(s.as_str()))
+            .collect();
+
+        if !terms.is_empty() {
+            SearchPredicate::OrTerms(terms)
+        } else {
+            SearchPredicate::parse(query_str, false)
+        }
+    } else {
+        SearchPredicate::parse(query_str, false)
+    };
 
     // Estimated token accumulator (rough heuristic: 1 token ~= 4 chars)
     let mut estimated_tokens = 0;
@@ -569,21 +666,30 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
     });
     estimated_tokens += 100;
 
-    // 2. Discover relevant symbols matching query
-    let mut relevant_symbols = Vec::new();
+    // 2. Discover relevant symbols matching query with scoring
+    let mut scored_symbols = Vec::new();
     let mut matched_file_ids = HashSet::new();
 
     for rec in symbol_table.all_records() {
         let name_str = interner.resolve(rec.name).unwrap_or_default();
         let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
 
-        if name_str.to_lowercase().contains(&query) || qname_str.to_lowercase().contains(&query) {
-            matched_file_ids.insert(rec.file_id);
-            relevant_symbols.push(rec);
-            if relevant_symbols.len() >= 10 {
-                break;
-            }
+        let name_score = predicate.score_text(&name_str);
+        let qname_score = predicate.score_text(&qname_str);
+        let doc_score = rec.docstring.as_ref().map(|d| predicate.score_text(d)).unwrap_or(0);
+        let sig_score = rec.signature.as_ref().map(|s| predicate.score_text(s)).unwrap_or(0);
+
+        let total_score = name_score.max(qname_score).max(sig_score).max(doc_score / 2);
+        if total_score > 0 {
+            scored_symbols.push((total_score, rec));
         }
+    }
+
+    scored_symbols.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let relevant_symbols: Vec<_> = scored_symbols.into_iter().take(10).map(|(_, s)| s).collect();
+    for rec in &relevant_symbols {
+        matched_file_ids.insert(rec.file_id);
     }
 
     // 3. Level 2: Relevant Files Context
@@ -647,7 +753,8 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
     }
 
     let bundle = json!({
-        "query": query,
+        "query": query_str,
+        "predicate_type": format!("{:?}", predicate),
         "budget": {
             "max_tokens": max_tokens,
             "estimated_tokens_used": estimated_tokens,
@@ -659,4 +766,69 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
     });
 
     Ok(CallToolResult::json(&bundle)?)
+}
+
+fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> {
+    let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or_default();
+    let path_filter = args.get("path_filter").and_then(|v| v.as_str());
+    let case_sensitive = args.get("case_sensitive").and_then(|v| v.as_bool()).unwrap_or(false);
+    let max_matches = args.get("max_matches").and_then(|v| v.as_u64()).unwrap_or(50).min(200) as usize;
+
+    if pattern.is_empty() {
+        return Ok(CallToolResult::error("Search pattern cannot be empty."));
+    }
+
+    let regex = match RegexBuilder::new(pattern).case_insensitive(!case_sensitive).build() {
+        Ok(re) => re,
+        Err(e) => return Ok(CallToolResult::error(format!("Invalid regex pattern '{pattern}': {e}"))),
+    };
+
+    let mut matches = Vec::new();
+    let normalized_filter = path_filter.map(|p| p.replace('\\', "/").to_lowercase());
+
+    for f in &state.summary.files {
+        let rel_norm = f.relative_path.replace('\\', "/").to_lowercase();
+        if let Some(ref filter) = normalized_filter {
+            if !rel_norm.contains(filter) {
+                continue;
+            }
+        }
+
+        let canonical = match validate_repo_path(&state.root_path, Path::new(&f.relative_path)) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+
+        let content = match std::fs::read_to_string(&canonical) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+
+        for (idx, line) in content.lines().enumerate() {
+            if let Some(mat) = regex.find(line) {
+                matches.push(json!({
+                    "file_path": f.relative_path,
+                    "line_number": idx + 1,
+                    "line_content": line.trim(),
+                    "matched_text": mat.as_str(),
+                }));
+
+                if matches.len() >= max_matches {
+                    break;
+                }
+            }
+        }
+
+        if matches.len() >= max_matches {
+            break;
+        }
+    }
+
+    Ok(CallToolResult::json(&json!({
+        "pattern": pattern,
+        "path_filter": path_filter,
+        "case_sensitive": case_sensitive,
+        "total_matches": matches.len(),
+        "matches": matches,
+    }))?)
 }
