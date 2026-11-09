@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 6.0  
+**Document Version:** 7.0  
 **Generated:** 2026-11-09  
-**Overall Project Completion:** Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, & Phase 6 Complete (77 passing tests, 0 failed, 0 warnings across workspace)
+**Overall Project Completion:** Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, Phase 6, Phase 7, & Phase 8 Complete (120 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
 
@@ -47,8 +47,12 @@
 │ [x] Phase 7: Salsa Early-Cutoff & Stable SymbolId Preservation   [100% DONE] │
 │ [x] Phase 7: Sub-Millisecond Editor Typing Churn & Bounded Cache [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [NEXT]     │
-│ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [PENDING]  │
+│ [x] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [100% DONE] │
+│ [x] Phase 8: Tantivy 0.22 Schema & Multi-Field Boosting          [100% DONE] │
+│ [x] Phase 8: Multi-Signal Composite Ranking & Confidence Gating  [100% DONE] │
+│ [x] Phase 8: BPE Code Token Estimator & Progressive 5-Tier Bundle[100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [NEXT]     │
 │ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[PENDING] │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -100,7 +104,17 @@
 ### Phase 6: External AI Interfaces & MCP Server
 - [x] **`TASK-031`**: Create `apps/codegraph-mcp` with standard JSON-RPC 2.0 stdio protocol and diagnostic isolation on stderr. *(Status: COMPLETED)*
 - [x] **`TASK-032`**: Expose 9 core MCP tools (`get_project_overview`, `search_symbols`, `get_file_context`, `get_function_context`, `get_call_graph`, `get_dependencies`, `get_source_code`, `get_analysis_status`, `build_context`). *(Status: COMPLETED)*
-- [ ] **`TASK-033`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: PENDING)*
+
+### Phase 7: Salsa Incremental Invalidation Runtime
+- [x] **`TASK-033`**: Create `crates/codegraph-incremental` for Tree-sitter dirty subtree invalidation, Salsa early cutoff, and SymbolId identity preservation. *(Status: COMPLETED)*
+
+### Phase 8: Tantivy BM25 Search Index & Context Budget Engine
+- [x] **`TASK-034`**: Create `crates/codegraph-context` integrating Tantivy 0.22 schema, RAM/disk persistence, and $O(1)$ term deletions. *(Status: COMPLETED)*
+- [x] **`TASK-035`**: Implement multi-signal context ranking (BM25, exact match, graph proximity, caller centrality) with Principle 5 confidence gating. *(Status: COMPLETED)*
+- [x] **`TASK-036`**: Implement code-aware BPE token budget engine and progressive 5-tier context bundle builder (`ContextBundle`). *(Status: COMPLETED)*
+
+### Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)
+- [ ] **`TASK-037`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: PENDING)*
 
 ---
 
@@ -207,6 +221,16 @@
 | **`TC-INCR-10`** | `codegraph-incremental` | `test_incr_10_cross_file_signature_preserves_identity` | Preserves `SymbolId` across signature change with 0 ghost nodes in Petgraph. | **PASS** |
 | **`TC-INCR-11`** | `codegraph-incremental` | `test_incr_11_concurrent_read_write_pep703` | Multi-threaded PEP 703 safety: 4 reader threads traversing graph while writer threads edit code. | **PASS** |
 | **`TC-INCR-12`** | `codegraph-incremental` | `test_incr_12_memory_leak_bounded_cache_audit` | Strict zero memory leak: 100 sequential edits with bounded symbol table and graph nodes (0.433 ms avg). | **PASS** |
+| **`TC-CTX-01`** | `codegraph-context` | `test_ctx_01_persistent_disk_index_reopen` | Tantivy on-disk index persistence, close, and safe reload with BM25 score parity. | **PASS** |
+| **`TC-CTX-02`** | `codegraph-context` | `test_ctx_02_multi_field_bm25_weighted_scoring` | Multi-field boost weighting: identifier field (`name^4.0`) dominates docstring matches. | **PASS** |
+| **`TC-CTX-03`** | `codegraph-context` | `test_ctx_03_natural_language_docstring_concept_search` | Concept search retrieves functions via natural language docstrings without identifier matches. | **PASS** |
+| **`TC-CTX-04`** | `codegraph-context` | `test_ctx_04_multi_signal_context_ranking` | Multi-signal ranker: combines BM25, exact match, graph proximity, and caller centrality. | **PASS** |
+| **`TC-CTX-05`** | `codegraph-context` | `test_ctx_05_file_level_incremental_purging` | $O(1)$ file-level term deletion clears obsolete symbols upon single-file re-indexing. | **PASS** |
+| **`TC-CTX-06`** | `codegraph-context` | `test_ctx_06_bpe_token_estimator` | BPE tokenizer models syntax punctuation, camelCase/snake_case subwords, and indents. | **PASS** |
+| **`TC-CTX-07`** | `codegraph-context` | `test_ctx_07_08_progressive_context_assembly` | Progressive 5-tier context assembly: Level 1 Project $\to$ Level 2 Module $\to$ Level 3 Symbol $\to$ Level 4 Graph $\to$ Level 5 Source. | **PASS** |
+| **`TC-CTX-08`** | `codegraph-context` | `test_ctx_07_08_budget_truncation` | Hard budget enforcement: truncates Level 5 source then Level 4 edges under micro-budgets. | **PASS** |
+| **`TC-CTX-09`** | `codegraph-context` | `test_ctx_09_concurrent_search_pep703` | Concurrent multi-threaded read searches scale across worker threads under PEP 703 conditions. | **PASS** |
+| **`TC-CTX-10`** | `codegraph-context` | `test_ctx_10_end_to_end_polyglot_repository_sandbox` | End-to-end sandbox: parse $\to$ graph $\to$ Tantivy indexing $\to$ context assembly in **1.476 ms**. | **PASS** |
 
 ---
 
