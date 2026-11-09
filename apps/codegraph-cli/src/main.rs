@@ -6,20 +6,34 @@ use anyhow::{Context, Result};
 use codegraph_graph::{detect_cycles, GraphBuilder};
 use codegraph_language::LanguageRegistry;
 use codegraph_semantic::SemanticPipeline;
+use codegraph_storage::StorageEngine;
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let args: Vec<String> = env::args().collect();
-    let target_dir = if args.len() > 1 {
+    let target_dir = if args.len() > 1 && !args[1].starts_with("--") {
         PathBuf::from(&args[1])
     } else {
         env::current_dir().context("failed to determine current directory")?
     };
 
+    let persist_flag = args.iter().any(|a| a == "--persist");
+    let db_path = if persist_flag {
+        let default_db = target_dir.join(".codegraph").join("codegraph.db");
+        Some(default_db)
+    } else {
+        None
+    };
+
     println!("============================================================");
-    println!(" CodeGraph Engine v{} - Full-Stack 4-Phase Pipeline", env!("CARGO_PKG_VERSION"));
+    println!(" CodeGraph Engine v{} - Full-Stack 5-Phase Pipeline", env!("CARGO_PKG_VERSION"));
     println!(" Target Repository: {}", target_dir.display());
+    if let Some(ref path) = db_path {
+        println!(" Storage Mode:      Persistent WAL SQLite -> {}", path.display());
+    } else {
+        println!(" Storage Mode:      In-Memory WAL Checkpoints (Zero Disk I/O)");
+    }
     println!("============================================================");
 
     let registry = Arc::new(LanguageRegistry::new());
@@ -38,10 +52,46 @@ fn main() -> Result<()> {
     // Graph Intelligence: Detect cycles & recursive loops
     let cycles = detect_cycles(&graph);
 
+    // Phase 5: Storage & History Layer (WAL SQLite, Zstandard Compression)
+    let storage_start = Instant::now();
+    let storage = if let Some(ref path) = db_path {
+        StorageEngine::open(path).context("failed to open persistent database")?
+    } else {
+        StorageEngine::open_in_memory().context("failed to initialize in-memory storage")?
+    };
+
+    // Upsert discovered files
+    for file_report in &summary.files {
+        let _ = storage.upsert_file(
+            file_report.semantic.file_id,
+            &file_report.relative_path,
+            file_report.revision.as_str(),
+            file_report.size_bytes as usize,
+            file_report.line_count,
+            file_report.language.as_str(),
+        );
+    }
+
+    // Sync relational symbols and graph edges
+    let synced_symbols = storage
+        .sync_symbols(pipeline.symbol_table(), pipeline.interner())
+        .context("failed to sync symbol table")?;
+    let synced_edges = storage
+        .sync_graph_edges(&graph, Some("HEAD"))
+        .context("failed to sync graph edges")?;
+
+    // Create compressed checkpoint snapshot (Zstandard L7)
+    let snapshot_meta = storage
+        .save_snapshot("HEAD", &graph)
+        .context("failed to save snapshot checkpoint")?;
+
+    let storage_duration = storage_start.elapsed();
+
     println!("Phase 1 (Filesystem):  {} files discovered in {:.2?}", summary.total_scanned_files, summary.scan_duration);
     println!("Phase 2 (AST Parser):  {} source files parsed in {:.2?}", summary.source_files_analyzed, summary.parse_duration);
     println!("Phase 3 (Semantics):   references resolved in {:.2?}", summary.resolution_duration);
     println!("Phase 4 (Graph Engine):call graph built in {:.2?}", graph_duration);
+    println!("Phase 5 (Storage/WAL): persisted in {:.2?}", storage_duration);
     println!("------------------------------------------------------------");
     println!("Total lines analyzed:  {} ({:.2} MB)", summary.total_source_lines, summary.total_source_bytes as f64 / 1_048_576.0);
     println!("Symbols indexed:       {} authoritative symbols", summary.total_symbols_indexed);
@@ -58,8 +108,13 @@ fn main() -> Result<()> {
     println!(" - Confirmed Edges:    {}", graph.confirmed_edge_count());
     println!(" - Inferred Edges:     {}", graph.inferred_edge_count());
     println!("Recursive Cycles:      {} strongly connected components", cycles.len());
+    println!("------------------------------------------------------------");
+    println!("Storage Checkpoint:    {} nodes, {} edges", snapshot_meta.node_count, snapshot_meta.edge_count);
+    println!(" - Uncompressed Graph: {:.2} KB", snapshot_meta.uncompressed_size as f64 / 1024.0);
+    println!(" - Zstd Compressed L7: {:.2} KB ({:.1}% compression ratio)", snapshot_meta.compressed_size as f64 / 1024.0, snapshot_meta.compression_ratio() * 100.0);
+    println!(" - Relational Entities:{} files, {} symbols, {} edges", summary.files.len(), synced_symbols, synced_edges);
     println!("Pipeline throughput:   {:.2} lines/sec ({:.2} files/sec)", summary.lines_per_second(), summary.files_per_second());
-    println!("Total elapsed time:    {:.2?}", summary.total_duration + graph_duration);
+    println!("Total elapsed time:    {:.2?}", summary.total_duration + graph_duration + storage_duration);
     println!("============================================================");
 
     Ok(())
