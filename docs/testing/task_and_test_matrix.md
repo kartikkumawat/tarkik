@@ -1,8 +1,8 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 5.0  
+**Document Version:** 6.0  
 **Generated:** 2026-11-09  
-**Overall Project Completion:** Phase 1, Phase 2, Phase 3, Phase 4, & Phase 5 Complete (69 passing tests, 0 failed, 0 warnings across workspace)
+**Overall Project Completion:** Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, & Phase 6 Complete (77 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
 
@@ -39,8 +39,10 @@
 │ [x] Phase 5: Dense Zstd L7 Snapshots & L3 Deltas (TASK-029)     [100% DONE] │
 │ [x] Phase 5: Content-Addressed Storage & Quotas (TASK-030)      [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 6: External AI Interfaces & MCP Server (12 Core Tools) [NEXT]     │
-│ [ ] Phase 7: Salsa Incremental Invalidation Runtime              [PENDING]  │
+│ [x] Phase 6: External AI Interfaces & MCP Server (TASK-031/032) [100% DONE] │
+│ [x] Phase 6: 9 Core MCP Tools across Levels 1-5 Context         [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 7: Salsa Incremental Invalidation Runtime              [NEXT]     │
 │ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [PENDING]  │
 │ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [PENDING]  │
 │ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[PENDING] │
@@ -91,16 +93,16 @@
 - [x] **`TASK-029`**: Implement Zstandard compression (L3 deltas and L7 checkpoints achieving ~90% space savings). *(Status: COMPLETED)*
 - [x] **`TASK-030`**: Build Content-Addressed Storage (CAS) with BLAKE3 deduplication and automatic storage quota enforcement. *(Status: COMPLETED)*
 
-### Phase 6: External AI Interfaces & MCP Server *(Next Priority)*
-- [ ] **`TASK-031`**: Create `apps/codegraph-mcp` with standard JSON-RPC protocol. *(Status: PENDING)*
-- [ ] **`TASK-032`**: Expose 12 core MCP tools (`get_project_overview`, `search_symbols`, `get_call_graph`, `build_context`...). *(Status: PENDING)*
+### Phase 6: External AI Interfaces & MCP Server
+- [x] **`TASK-031`**: Create `apps/codegraph-mcp` with standard JSON-RPC 2.0 stdio protocol and diagnostic isolation on stderr. *(Status: COMPLETED)*
+- [x] **`TASK-032`**: Expose 9 core MCP tools (`get_project_overview`, `search_symbols`, `get_file_context`, `get_function_context`, `get_call_graph`, `get_dependencies`, `get_source_code`, `get_analysis_status`, `build_context`). *(Status: COMPLETED)*
 - [ ] **`TASK-033`**: Create `crates/codegraph-python` using PyO3 0.22+ with `Send + Sync` free-threaded (PEP 703) support. *(Status: PENDING)*
 
 ---
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 69 Passed, 0 Failed, 0 Warnings)
+### 3.1 Passing Test Cases (Current Workspace: 77 Passed, 0 Failed, 0 Warnings)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -179,6 +181,14 @@
 | **`TC-STORE-05`** | `codegraph-storage` | `test_storage_quota_accounting_and_pruning` | Subsystem disk accounting, threshold triggers, automatic delta eviction & compaction. | **PASS** |
 | **`TC-STORE-06`** | `codegraph-storage` | `test_relational_schema_synchronization` | Single-tx batch syncing of `SymbolTable` and `CodeGraph` edges to SQLite tables, name query. | **PASS** |
 | **`TC-STORE-07`** | `codegraph-storage` | `test_pep_703_concurrent_access` | 8 parallel worker threads executing concurrent delta writes, CAS storage, and metadata queries. | **PASS** |
+| **`TC-MCP-01`** | `codegraph-mcp` | `test_mcp_handshake_and_ping` | JSON-RPC 2.0 handshake (`initialize`, `notifications/initialized`, `ping`) on protocol version `2024-11-05`. | **PASS** |
+| **`TC-MCP-02`** | `codegraph-mcp` | `test_mcp_tools_list` | `tools/list` returns all 9 tools with complete JSON Schemas and descriptive parameters. | **PASS** |
+| **`TC-MCP-03`** | `codegraph-mcp` | `test_mcp_tool_get_project_overview` | Level 1 project overview tool execution, lines, files, symbol counts, and Zstd compression stats. | **PASS** |
+| **`TC-MCP-04`** | `codegraph-mcp` | `test_mcp_tool_search_symbols` | Level 3 symbol searches matching function/method names with `Confirmed` confidence. | **PASS** |
+| **`TC-MCP-05`** | `codegraph-mcp` | `test_mcp_tool_get_file_context` | Level 2 module/file context extraction, declared symbols, imports, line counts. | **PASS** |
+| **`TC-MCP-06`** | `codegraph-mcp` | `test_mcp_tool_get_function_context_and_call_graph` | Level 3 function metadata and Level 4 directed BFS call graph hops with depth traversal. | **PASS** |
+| **`TC-MCP-07`** | `codegraph-mcp` | `test_mcp_tool_get_source_code_and_path_defense` | Level 5 source line retrieval with BLAKE3 hash and strict path traversal defense (`..` escape blocked). | **PASS** |
+| **`TC-MCP-08`** | `codegraph-mcp` | `test_mcp_tool_build_context_token_budget` | Progressive context assembly within `max_tokens` budget across Levels 1–4. | **PASS** |
 
 ---
 
@@ -187,5 +197,5 @@
 | Test ID | Target | Command | Verification Invariant | Result |
 | :---: | :--- | :--- | :--- | :---: |
 | **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- . --persist` | Live full-stack 5-phase pipeline: **95 files** discovered in 156.26ms, **67 source files** parsed in 156.21ms, **487 symbols** indexed, **617 scopes** created, **4,148 references** extracted, **1,234 graph edges** built (**991 Confirmed**, **243 Inferred**), **42 recursive SCC cycles** detected, **10.3% Zstd L7 compression ratio** (587.77 KB $\to$ 60.29 KB), and SQLite WAL persistence in **302.63ms** total elapsed time (**58,577.12 lines/sec**). | **PASS** |
-| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 0.54s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
+| **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 1.73s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |

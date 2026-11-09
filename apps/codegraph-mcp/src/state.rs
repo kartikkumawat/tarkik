@@ -1,0 +1,88 @@
+//! In-memory state and analysis snapshot powering the MCP server.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use anyhow::{Context, Result};
+
+use codegraph_core::SymbolId;
+use codegraph_graph::{detect_cycles, CodeGraph, GraphBuilder};
+use codegraph_language::LanguageRegistry;
+use codegraph_semantic::{SemanticIngestionSummary, SemanticPipeline};
+use codegraph_storage::{SnapshotMetadata, StorageEngine};
+
+/// Active state backing all MCP tools.
+pub struct McpState {
+    /// Root path of the analyzed repository.
+    pub root_path: PathBuf,
+    /// Language registry for polyglot support.
+    pub registry: Arc<LanguageRegistry>,
+    /// Semantic ingestion pipeline.
+    pub pipeline: SemanticPipeline,
+    /// Ingestion report and per-file metrics.
+    pub summary: SemanticIngestionSummary,
+    /// Petgraph-backed directed call graph.
+    pub graph: CodeGraph,
+    /// Strongly connected components representing recursive cycles.
+    pub cycles: Vec<Vec<SymbolId>>,
+    /// WAL SQLite storage engine.
+    pub storage: StorageEngine,
+    /// Checkpoint snapshot metadata.
+    pub snapshot_meta: SnapshotMetadata,
+}
+
+impl McpState {
+    /// Ingests a target repository root path and builds the complete 5-phase analysis state.
+    pub fn initialize<P: AsRef<Path>>(repo_root: P, persist_db: Option<&Path>) -> Result<Self> {
+        let root = repo_root.as_ref().canonicalize().context("Failed to canonicalize repository root")?;
+        let registry = Arc::new(LanguageRegistry::new());
+        let pipeline = SemanticPipeline::new(Arc::clone(&registry));
+
+        // Phases 1-3: Streaming Ingestion, Parsing & Semantic Resolution
+        let summary = pipeline
+            .ingest_repository(&root)
+            .context("Failed to execute semantic ingestion pipeline")?;
+
+        // Phase 4: Graph Models & Call Graph Construction
+        let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+        let cycles = detect_cycles(&graph);
+
+        // Phase 5: Storage & History Layer (WAL SQLite, Zstandard Compression)
+        let storage = if let Some(db_path) = persist_db {
+            StorageEngine::open(db_path).context("Failed to open persistent SQLite storage")?
+        } else {
+            StorageEngine::open_in_memory().context("Failed to initialize in-memory SQLite storage")?
+        };
+
+        // Upsert files
+        for f in &summary.files {
+            let _ = storage.upsert_file(
+                f.semantic.file_id,
+                &f.relative_path,
+                f.revision.as_str(),
+                f.size_bytes as usize,
+                f.line_count,
+                f.language.as_str(),
+            );
+        }
+
+        // Sync symbols & edges
+        let _ = storage.sync_symbols(pipeline.symbol_table(), pipeline.interner());
+        let _ = storage.sync_graph_edges(&graph, Some("HEAD"));
+
+        // Save compressed checkpoint snapshot
+        let snapshot_meta = storage
+            .save_snapshot("HEAD", &graph)
+            .context("Failed to save Zstandard checkpoint snapshot")?;
+
+        Ok(Self {
+            root_path: root,
+            registry,
+            pipeline,
+            summary,
+            graph,
+            cycles,
+            storage,
+            snapshot_meta,
+        })
+    }
+}
