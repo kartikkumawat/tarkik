@@ -13,7 +13,7 @@ use codegraph_semantic::SymbolTable;
 use serde::{Deserialize, Serialize};
 
 use crate::ranking::ContextRanker;
-use crate::search_index::SearchIndex;
+use crate::search_index::{SearchIndex, SearchResult};
 use crate::token_budget::{BudgetReport, TokenBudget, TokenBudgetEngine};
 
 /// Level 1: High-level repository structural overview.
@@ -180,7 +180,30 @@ impl ContextBundleBuilder {
         };
 
         // 2. Search Tantivy BM25 Index
-        let hits = search_index.search(&self.query, 25).unwrap_or_default();
+        let mut hits = search_index.search(&self.query, 25).unwrap_or_default();
+        if hits.is_empty() {
+            let query_lower = self.query.to_lowercase();
+            for rec in symbol_table.all_records() {
+                let name_str = interner.resolve(rec.name).unwrap_or_default();
+                let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
+                if name_str.to_lowercase().contains(&query_lower)
+                    || qname_str.to_lowercase().contains(&query_lower)
+                {
+                    hits.push(SearchResult {
+                        symbol_id: rec.id,
+                        file_id: rec.file_id,
+                        name: name_str.to_string(),
+                        qualified_name: qname_str.to_string(),
+                        kind: rec.kind.as_str().to_string(),
+                        file_path: String::new(),
+                        docstring: rec.docstring.clone(),
+                        signature: rec.signature.clone(),
+                        revision: "HEAD".to_string(),
+                        score: 1.0,
+                    });
+                }
+            }
+        }
 
         // 3. Multi-Signal Context Ranking
         let ranked_candidates = ContextRanker::rank(&self.query, hits, Some(graph), Some(symbol_table), &[]);
