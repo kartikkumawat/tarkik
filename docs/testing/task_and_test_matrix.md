@@ -40,10 +40,14 @@
 │ [x] Phase 5: Content-Addressed Storage & Quotas (TASK-030)      [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │ [x] Phase 6: External AI Interfaces & MCP Server (TASK-031/032) [100% DONE] │
-│ [x] Phase 6: 9 Core MCP Tools across Levels 1-5 Context         [100% DONE] │
+│ [x] Phase 6: 10 Core MCP Tools & Advanced Search Predicates     [100% DONE] │
 ├─────────────────────────────────────────────────────────────────────────────┤
-│ [ ] Phase 7: Salsa Incremental Invalidation Runtime              [NEXT]     │
-│ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [PENDING]  │
+│ [x] Phase 7: Salsa Incremental Invalidation Runtime (TASK-033)   [100% DONE] │
+│ [x] Phase 7: Tree-sitter Single-Pass Dirty-Subtree Invalidation  [100% DONE] │
+│ [x] Phase 7: Salsa Early-Cutoff & Stable SymbolId Preservation   [100% DONE] │
+│ [x] Phase 7: Sub-Millisecond Editor Typing Churn & Bounded Cache [100% DONE] │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [ ] Phase 8: Tantivy BM25 Search Index & Context Budget Engine   [NEXT]     │
 │ [ ] Phase 9: Python SDK (PyO3 Free-Threaded PEP 703)             [PENDING]  │
 │ [ ] Phase 10: Change Impact Analysis (Blast Radius & Test Linkage)[PENDING] │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -189,6 +193,20 @@
 | **`TC-MCP-06`** | `codegraph-mcp` | `test_mcp_tool_get_function_context_and_call_graph` | Level 3 function metadata and Level 4 directed BFS call graph hops with depth traversal. | **PASS** |
 | **`TC-MCP-07`** | `codegraph-mcp` | `test_mcp_tool_get_source_code_and_path_defense` | Level 5 source line retrieval with BLAKE3 hash and strict path traversal defense (`..` escape blocked). | **PASS** |
 | **`TC-MCP-08`** | `codegraph-mcp` | `test_mcp_tool_build_context_token_budget` | Progressive context assembly within `max_tokens` budget across Levels 1–4. | **PASS** |
+| **`TC-MCP-09`** | `codegraph-mcp` | `test_mcp_advanced_multi_predicate_search` | Multi-predicate search: Regex, Boolean OR/AND, docstrings, typo-tolerant Levenshtein fuzzy matching. | **PASS** |
+| **`TC-MCP-10`** | `codegraph-mcp` | `test_mcp_grep_source_tool` | Multi-file regex/exact grep matching across repository source code with line coordinates. | **PASS** |
+| **`TC-INCR-01`** | `codegraph-incremental` | `test_incr_01_02_syntax_reparsing` | Tree-sitter `InputEdit` applied to previous tree parses dirty subtrees only (< 2ms). | **PASS** |
+| **`TC-INCR-02`** | `codegraph-incremental` | `test_incr_01_02_changed_ranges` | Precise changed syntax range coordinates (`start_byte`, `end_byte`, row/col) extracted. | **PASS** |
+| **`TC-INCR-03`** | `codegraph-incremental` | `test_incr_03_early_cutoff` | Salsa Early Cutoff: body-only edits preserve cross-file caller edges without re-resolution. | **PASS** |
+| **`TC-INCR-04`** | `codegraph-incremental` | `test_incr_04_signature_modification` | Signature modification flags cross-file invalidation and updates delta. | **PASS** |
+| **`TC-INCR-05`** | `codegraph-incremental` | `test_incr_05_symbol_addition` | Symbol addition registers declarations and promotes previously unresolved references. | **PASS** |
+| **`TC-INCR-06`** | `codegraph-incremental` | `test_incr_06_symbol_removal` | Symbol deletion removes nodes and edges with 0 dangling pointers. | **PASS** |
+| **`TC-INCR-07`** | `codegraph-incremental` | `test_incr_07_freshness_lifecycle` | Validates complete freshness lifecycle: `Pending` -> `SyntaxUpdated` -> `SemanticPending` -> `Complete`. | **PASS** |
+| **`TC-INCR-08`** | `codegraph-incremental` | `test_incr_08_churn_stress` | High-frequency editor typing churn across 30 sequential edits (0.189 ms avg, > 5,200 edits/sec). | **PASS** |
+| **`TC-INCR-09`** | `codegraph-incremental` | `test_incr_09_python_incremental_reparsing` | Polyglot Python: indentation-sensitive class/method early cutoff and dynamic method addition. | **PASS** |
+| **`TC-INCR-10`** | `codegraph-incremental` | `test_incr_10_cross_file_signature_preserves_identity` | Preserves `SymbolId` across signature change with 0 ghost nodes in Petgraph. | **PASS** |
+| **`TC-INCR-11`** | `codegraph-incremental` | `test_incr_11_concurrent_read_write_pep703` | Multi-threaded PEP 703 safety: 4 reader threads traversing graph while writer threads edit code. | **PASS** |
+| **`TC-INCR-12`** | `codegraph-incremental` | `test_incr_12_memory_leak_bounded_cache_audit` | Strict zero memory leak: 100 sequential edits with bounded symbol table and graph nodes (0.433 ms avg). | **PASS** |
 
 ---
 

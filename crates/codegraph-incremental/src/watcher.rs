@@ -88,3 +88,4 @@ fn should_ignore(path: &Path) -> bool {
         || s.ends_with(".tmp")
         || s.ends_with(".swp")
 }
+

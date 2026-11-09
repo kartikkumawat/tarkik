@@ -69,6 +69,16 @@ pub fn diff_symbols(
     new_symbols: &[SymbolRecord],
     interner: &StringInterner,
 ) -> Vec<SymbolDeltaRecord> {
+    diff_symbols_with_ranges(old_symbols, new_symbols, interner, &[])
+}
+
+/// Compares old symbols against new symbols with syntactic changed ranges to produce a list of classified delta records.
+pub fn diff_symbols_with_ranges(
+    old_symbols: &[SymbolRecord],
+    new_symbols: &[SymbolRecord],
+    interner: &StringInterner,
+    changed_ranges: &[Range],
+) -> Vec<SymbolDeltaRecord> {
     let mut deltas = Vec::new();
     let mut matched_old = std::collections::HashSet::new();
     let mut matched_new = std::collections::HashSet::new();
@@ -91,9 +101,16 @@ pub fn diff_symbols(
             let vis_changed = old.visibility != new.visibility;
             let kind_changed = old.kind != new.kind;
 
+            let body_modified = old.span != new.span
+                || changed_ranges.iter().any(|r| {
+                    (r.start_byte >= new.span.start.byte_offset && r.start_byte <= new.span.end.byte_offset)
+                        || (r.end_byte >= new.span.start.byte_offset && r.end_byte <= new.span.end.byte_offset)
+                        || (r.start_byte <= new.span.start.byte_offset && r.end_byte >= new.span.end.byte_offset)
+                });
+
             let change_kind = if sig_changed || vis_changed || kind_changed {
                 SymbolChangeKind::SignatureModified
-            } else if old.span != new.span {
+            } else if body_modified {
                 SymbolChangeKind::BodyModified
             } else {
                 continue;

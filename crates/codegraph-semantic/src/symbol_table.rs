@@ -86,7 +86,7 @@ impl SymbolTable {
         SymbolId::new(self.counter.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Inserts a symbol record into the table and updates all indexes.
+    /// Inserts or updates a symbol record in the table and updates all indexes idempotently.
     pub fn insert(&self, record: SymbolRecord) -> SymbolId {
         let id = record.id;
         let name = record.name;
@@ -95,13 +95,81 @@ impl SymbolTable {
         let scope_id = record.scope_id;
 
         let mut inner = self.inner.write();
-        inner.by_name.entry(name).or_default().push(id);
+
+        if let Some(old) = inner.records.insert(id, record) {
+            // Clean up old index entries if metadata changed
+            if old.name != name {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(old.name) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file_and_name.entry((old.file_id, old.name)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((old.file_id, old.scope_id), old.name)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+            }
+            if old.qualified_name != qualified_name {
+                inner.by_qualified_name.remove(&old.qualified_name);
+            }
+            if old.scope_id != scope_id {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope.entry((old.file_id, old.scope_id)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((old.file_id, old.scope_id), old.name)) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+            }
+            if old.file_id != file_id {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file.entry(old.file_id) {
+                    e.get_mut().retain(|x| *x != id);
+                    if e.get().is_empty() {
+                        e.remove_entry();
+                    }
+                }
+            }
+        }
+
+        let name_entry = inner.by_name.entry(name).or_default();
+        if !name_entry.contains(&id) {
+            name_entry.push(id);
+        }
         inner.by_qualified_name.insert(qualified_name, id);
-        inner.by_file.entry(file_id).or_default().push(id);
-        inner.by_scope.entry((file_id, scope_id)).or_default().push(id);
-        inner.by_file_and_name.entry((file_id, name)).or_default().push(id);
-        inner.by_scope_and_name.entry(((file_id, scope_id), name)).or_default().push(id);
-        inner.records.insert(id, record);
+
+        let file_entry = inner.by_file.entry(file_id).or_default();
+        if !file_entry.contains(&id) {
+            file_entry.push(id);
+        }
+
+        let scope_entry = inner.by_scope.entry((file_id, scope_id)).or_default();
+        if !scope_entry.contains(&id) {
+            scope_entry.push(id);
+        }
+
+        let file_name_entry = inner.by_file_and_name.entry((file_id, name)).or_default();
+        if !file_name_entry.contains(&id) {
+            file_name_entry.push(id);
+        }
+
+        let scope_name_entry = inner.by_scope_and_name.entry(((file_id, scope_id), name)).or_default();
+        if !scope_name_entry.contains(&id) {
+            scope_name_entry.push(id);
+        }
 
         id
     }
@@ -245,6 +313,47 @@ impl SymbolTable {
         }
 
         sym_ids
+    }
+
+    /// Removes a single symbol record and cleans up all its index entries.
+    pub fn remove_symbol(&self, id: SymbolId) -> Option<SymbolRecord> {
+        let mut inner = self.inner.write();
+        let record = inner.records.remove(&id)?;
+        let file_id = record.file_id;
+
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(record.name) {
+            e.get_mut().retain(|x| *x != id);
+            if e.get().is_empty() {
+                e.remove_entry();
+            }
+        }
+        inner.by_qualified_name.remove(&record.qualified_name);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file.entry(file_id) {
+            e.get_mut().retain(|x| *x != id);
+            if e.get().is_empty() {
+                e.remove_entry();
+            }
+        }
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file_and_name.entry((file_id, record.name)) {
+            e.get_mut().retain(|x| *x != id);
+            if e.get().is_empty() {
+                e.remove_entry();
+            }
+        }
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((file_id, record.scope_id), record.name)) {
+            e.get_mut().retain(|x| *x != id);
+            if e.get().is_empty() {
+                e.remove_entry();
+            }
+        }
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope.entry((file_id, record.scope_id)) {
+            e.get_mut().retain(|x| *x != id);
+            if e.get().is_empty() {
+                e.remove_entry();
+            }
+        }
+
+        Some(record)
     }
 
     /// Returns true if no symbols are indexed.
