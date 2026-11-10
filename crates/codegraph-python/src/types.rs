@@ -308,9 +308,18 @@ pub struct PyContextBundle {
 
 #[pymethods]
 impl PyContextBundle {
-    /// Returns the context bundle serialized as formatted JSON text.
-    pub fn to_json(&self) -> PyResult<String> {
-        serde_json::to_string_pretty(self).map_err(|e| {
+    /// Returns the context bundle serialized as JSON text.
+    ///
+    /// Args:
+    ///     pretty: Whether to format with indentation and newlines (default: False for high performance).
+    #[pyo3(signature = (pretty = None))]
+    pub fn to_json(&self, pretty: Option<bool>) -> PyResult<String> {
+        let res = if pretty.unwrap_or(false) {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string(self)
+        };
+        res.map_err(|e| {
             pyo3::exceptions::PyValueError::new_err(format!("JSON serialization error: {e}"))
         })
     }
@@ -592,6 +601,22 @@ pub struct PyImpactReport {
 
 #[pymethods]
 impl PyImpactReport {
+    /// Returns the impact report serialized as JSON text.
+    ///
+    /// Args:
+    ///     pretty: Whether to format with indentation and newlines (default: False for high performance).
+    #[pyo3(signature = (pretty = None))]
+    pub fn to_json(&self, pretty: Option<bool>) -> PyResult<String> {
+        let res = if pretty.unwrap_or(false) {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string(self)
+        };
+        res.map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("JSON serialization error: {e}"))
+        })
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "<ImpactReport target='{}' severity='{}' risk={:.1} callers={} tests={}>",
@@ -642,6 +667,22 @@ pub struct PyFileImpactReport {
 
 #[pymethods]
 impl PyFileImpactReport {
+    /// Returns the file impact report serialized as JSON text.
+    ///
+    /// Args:
+    ///     pretty: Whether to format with indentation and newlines (default: False for high performance).
+    #[pyo3(signature = (pretty = None))]
+    pub fn to_json(&self, pretty: Option<bool>) -> PyResult<String> {
+        let res = if pretty.unwrap_or(false) {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string(self)
+        };
+        res.map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("JSON serialization error: {e}"))
+        })
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "<FileImpactReport file='{}' symbols={} severity='{}' risk={:.1} tests={}>",

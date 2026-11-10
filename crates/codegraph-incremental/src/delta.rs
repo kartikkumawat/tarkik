@@ -76,24 +76,27 @@ pub fn diff_symbols(
 pub fn diff_symbols_with_ranges(
     old_symbols: &[SymbolRecord],
     new_symbols: &[SymbolRecord],
-    interner: &StringInterner,
+    _interner: &StringInterner,
     changed_ranges: &[Range],
 ) -> Vec<SymbolDeltaRecord> {
     let mut deltas = Vec::new();
-    let mut matched_old = std::collections::HashSet::new();
-    let mut matched_new = std::collections::HashSet::new();
+    let mut matched_old = std::collections::HashSet::with_capacity(old_symbols.len());
+    let mut matched_new = std::collections::HashSet::with_capacity(new_symbols.len());
 
-    // Pass 1: Exact qualified name matches
+    // Map new_symbols by qualified_name StringId for O(1) lookup (zero string decoding)
+    let mut new_by_qname: std::collections::HashMap<codegraph_core::StringId, usize> =
+        std::collections::HashMap::with_capacity(new_symbols.len());
+    for (idx, new) in new_symbols.iter().enumerate() {
+        new_by_qname.insert(new.qualified_name, idx);
+    }
+
+    // Pass 1: Exact qualified name matches (O(1) StringId comparison)
     for (old_idx, old) in old_symbols.iter().enumerate() {
-        let old_qname = interner.resolve(old.qualified_name).unwrap_or_default();
-
-        if let Some((new_idx, new)) = new_symbols.iter().enumerate().find(|(idx, new)| {
-            if matched_new.contains(idx) {
-                return false;
+        if let Some(&new_idx) = new_by_qname.get(&old.qualified_name) {
+            if matched_new.contains(&new_idx) {
+                continue;
             }
-            let new_qname = interner.resolve(new.qualified_name).unwrap_or_default();
-            old_qname == new_qname
-        }) {
+            let new = &new_symbols[new_idx];
             matched_old.insert(old_idx);
             matched_new.insert(new_idx);
 

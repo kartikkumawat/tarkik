@@ -107,6 +107,7 @@ impl McpState {
             }
         }
         search_index.index_symbols_batch(&docs).context("Failed to batch index symbols into Tantivy")?;
+        search_index.commit().context("Failed to commit Tantivy index")?;
 
         Ok(Self {
             root_path: root,

@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, BufWriter};
 use std::path::PathBuf;
 use std::sync::Arc;
 use anyhow::{Context, Result};
@@ -51,8 +51,8 @@ fn main() -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
 
-    let reader = BufReader::new(stdin.lock());
-    let writer = stdout.lock();
+    let reader = BufReader::with_capacity(65536, stdin.lock());
+    let writer = BufWriter::with_capacity(65536, stdout.lock());
 
     server.run(reader, writer)?;
 

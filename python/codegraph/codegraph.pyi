@@ -84,7 +84,7 @@ class ContextBundle:
     budget: BudgetReport
     expansion_suggestions: List[str]
 
-    def to_json(self) -> str: ...
+    def to_json(self, pretty: Optional[bool] = False) -> str: ...
 
 class SourceExcerpt:
     """Line-bounded authoritative source lines with BLAKE3 verification."""
@@ -158,6 +158,8 @@ class ImpactReport:
     confidence: str
     summary: str
 
+    def to_json(self, pretty: Optional[bool] = False) -> str: ...
+
 class FileImpactReport:
     """Change Impact Analysis report for an entire file."""
     file_path: str
@@ -170,6 +172,8 @@ class FileImpactReport:
     recommended_test_command: Optional[str]
     symbol_reports: List[ImpactReport]
     summary: str
+
+    def to_json(self, pretty: Optional[bool] = False) -> str: ...
 
 class CodeGraphEngine:
     """High-performance code intelligence engine for Python 3.13+ Free-Threaded (PEP 703)."""
