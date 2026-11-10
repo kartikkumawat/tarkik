@@ -247,20 +247,52 @@ impl StorageEngine {
 
         conn.execute(
             r#"
-            INSERT INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
+            INSERT OR REPLACE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            ON CONFLICT(file_id) DO UPDATE SET
-                path = excluded.path,
-                content_hash = excluded.content_hash,
-                size_bytes = excluded.size_bytes,
-                line_count = excluded.line_count,
-                language = excluded.language,
-                updated_at = excluded.updated_at
             "#,
             params![file_id.as_u32(), path, content_hash, size_bytes as i64, line_count as i64, language, now as i64],
         )?;
 
         Ok(())
+    }
+
+    /// Inserts or updates multiple file records in a single transaction.
+    pub fn upsert_files_batch<'a, I>(&self, files: I) -> StorageResult<usize>
+    where
+        I: IntoIterator<Item = (FileId, &'a str, &'a str, usize, usize, &'a str)>,
+    {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let mut count = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                r#"
+                INSERT OR REPLACE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+            )?;
+
+            for (file_id, path, content_hash, size_bytes, line_count, language) in files {
+                stmt.execute(params![
+                    file_id.as_u32(),
+                    path,
+                    content_hash,
+                    size_bytes as i64,
+                    line_count as i64,
+                    language,
+                    now as i64,
+                ])?;
+                count += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok(count)
     }
 
     /// Synchronizes a `SymbolTable` to SQLite in a single transaction.
@@ -271,7 +303,7 @@ impl StorageEngine {
         let mut count = 0;
         {
             let mut file_stmt = tx.prepare_cached(
-                "INSERT OR IGNORE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at) VALUES (?1, '', '', 0, 0, '', 0)"
+                "INSERT OR IGNORE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at) VALUES (?1, printf('__placeholder_%d__', ?1), '', 0, 0, '', 0)"
             )?;
             let mut stmt = tx.prepare_cached(
                 r#"
@@ -299,13 +331,17 @@ impl StorageEngine {
                 "#
             )?;
 
-            for record in symbol_table.all_records() {
-                let _ = file_stmt.execute([record.file_id.as_u32()]);
+            let mut seen_files = std::collections::HashSet::new();
+
+            symbol_table.try_for_each_record(|record| -> StorageResult<()> {
+                if seen_files.insert(record.file_id) {
+                    let _ = file_stmt.execute([record.file_id.as_u32()]);
+                }
                 let name_str = interner.resolve(record.name).unwrap_or_default();
                 let qname_str = interner.resolve(record.qualified_name).unwrap_or_default();
                 let kind_str = record.kind.as_str();
-                let vis_str = format!("{:?}", record.visibility);
-                let conf_str = format!("{:?}", record.confidence);
+                let vis_str = record.visibility.as_str();
+                let conf_str = record.confidence.as_str();
 
                 stmt.execute(params![
                     record.id.as_u64() as i64,
@@ -326,7 +362,8 @@ impl StorageEngine {
                     record.docstring.as_deref(),
                 ])?;
                 count += 1;
-            }
+                Ok(())
+            })?;
         }
 
         tx.commit()?;
@@ -368,8 +405,8 @@ impl StorageEngine {
                 stmt.execute(params![
                     src.as_u64() as i64,
                     tgt.as_u64() as i64,
-                    format!("{:?}", edge.relationship),
-                    format!("{:?}", edge.confidence),
+                    edge.relationship.as_str(),
+                    edge.confidence.as_str(),
                     cs_start,
                     cs_end,
                     revision_id,

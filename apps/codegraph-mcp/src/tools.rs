@@ -290,7 +290,7 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
     let interner = state.pipeline.interner();
     let symbol_table = state.pipeline.symbol_table();
 
-    let mut scored_matches: Vec<(u32, Value)> = Vec::new();
+    let mut scored_matches: Vec<(u32, codegraph_core::SymbolId)> = Vec::new();
 
     symbol_table.for_each_record(|rec| {
         let kind_str = rec.kind.as_str();
@@ -320,23 +320,7 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
         }
 
         if best_score > 0 {
-            scored_matches.push((
-                best_score,
-                json!({
-                    "symbol_id": rec.id.as_u64(),
-                    "name": &*name_str,
-                    "qualified_name": &*qname_str,
-                    "kind": kind_str,
-                    "visibility": format!("{:?}", rec.visibility),
-                    "file_id": rec.file_id.as_u32(),
-                    "line": rec.span.start.line,
-                    "confidence": format!("{:?}", rec.confidence),
-                    "is_async": rec.is_async,
-                    "signature": rec.signature,
-                    "docstring": rec.docstring,
-                    "relevance_score": best_score,
-                }),
-            ));
+            scored_matches.push((best_score, rec.id));
         }
     });
 
@@ -346,7 +330,26 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
     let symbols: Vec<Value> = scored_matches
         .into_iter()
         .take(limit)
-        .map(|(_, val)| val)
+        .filter_map(|(score, sym_id)| {
+            symbol_table.get(sym_id).map(|rec| {
+                let name_str = interner.resolve(rec.name).unwrap_or_default();
+                let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
+                json!({
+                    "symbol_id": rec.id.as_u64(),
+                    "name": &*name_str,
+                    "qualified_name": &*qname_str,
+                    "kind": rec.kind.as_str(),
+                    "visibility": rec.visibility.as_str(),
+                    "file_id": rec.file_id.as_u32(),
+                    "line": rec.span.start.line,
+                    "confidence": rec.confidence.as_str(),
+                    "is_async": rec.is_async,
+                    "signature": rec.signature,
+                    "docstring": rec.docstring,
+                    "relevance_score": score,
+                })
+            })
+        })
         .collect();
 
     Ok(CallToolResult::json(&json!({
@@ -356,6 +359,34 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
         "returned_matches": symbols.len(),
         "symbols": symbols,
     }))?)
+}
+
+fn find_symbol_id(state: &McpState, symbol_name: &str) -> Option<codegraph_core::SymbolId> {
+    let interner = state.pipeline.interner();
+    let symbol_table = state.pipeline.symbol_table();
+
+    if let Some(sym_str_id) = interner.lookup(symbol_name) {
+        if let Some(rec) = symbol_table.find_by_qualified_name(sym_str_id) {
+            return Some(rec.id);
+        }
+        let ids = symbol_table.find_by_name(sym_str_id);
+        if let Some(&first) = ids.first() {
+            return Some(first);
+        }
+    }
+
+    let mut found = None;
+    symbol_table.for_each_record(|r| {
+        if found.is_some() {
+            return;
+        }
+        let name_str = interner.resolve(r.name).unwrap_or_default();
+        let qname_str = interner.resolve(r.qualified_name).unwrap_or_default();
+        if &*name_str == symbol_name || &*qname_str == symbol_name {
+            found = Some(r.id);
+        }
+    });
+    found
 }
 
 fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
@@ -411,55 +442,80 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
     let interner = state.pipeline.interner();
     let symbol_table = state.pipeline.symbol_table();
 
-    let mut matches = Vec::new();
-    for rec in symbol_table.all_records() {
+    let mut target_records = Vec::new();
+
+    // Fast path: O(1) interner lookup
+    if let Some(sym_str_id) = interner.lookup(symbol_name) {
+        if let Some(rec) = symbol_table.find_by_qualified_name(sym_str_id) {
+            target_records.push(rec);
+        } else {
+            let ids = symbol_table.find_by_name(sym_str_id);
+            for id in ids {
+                if let Some(rec) = symbol_table.get(id) {
+                    target_records.push(rec);
+                }
+            }
+        }
+    }
+
+    // Fallback: zero-alloc scan if not directly resolved by interner
+    if target_records.is_empty() {
+        symbol_table.for_each_record(|rec| {
+            let name_str = interner.resolve(rec.name).unwrap_or_default();
+            let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
+            if &*name_str == symbol_name || &*qname_str == symbol_name {
+                target_records.push(rec.clone());
+            }
+        });
+    }
+
+    let mut matches = Vec::with_capacity(target_records.len());
+    for rec in target_records {
         let name_str = interner.resolve(rec.name).unwrap_or_default();
         let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
 
-        if &*name_str == symbol_name || &*qname_str == symbol_name {
-            let callers: Vec<Value> = state.graph.get_callers(rec.id).iter().map(|c| {
-                let caller_name = state.graph.get_node(c.target)
-                    .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
-                    .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
-                json!({
-                    "symbol_id": c.target.as_u64(),
-                    "name": caller_name,
-                    "relationship": format!("{:?}", c.relationship),
-                })
-            }).collect();
+        let callers: Vec<Value> = state.graph.get_callers(rec.id).iter().map(|c| {
+            let caller_name = state.graph.get_node(c.target)
+                .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
+                .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
+            json!({
+                "symbol_id": c.target.as_u64(),
+                "name": caller_name,
+                "relationship": c.relationship.as_str(),
+            })
+        }).collect();
 
-            let callees: Vec<Value> = state.graph.get_callees(rec.id).iter().map(|c| {
-                let callee_name = state.graph.get_node(c.target)
-                    .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
-                    .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
-                json!({
-                    "symbol_id": c.target.as_u64(),
-                    "name": callee_name,
-                    "relationship": format!("{:?}", c.relationship),
-                })
-            }).collect();
+        let callees: Vec<Value> = state.graph.get_callees(rec.id).iter().map(|c| {
+            let callee_name = state.graph.get_node(c.target)
+                .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
+                .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
+            json!({
+                "symbol_id": c.target.as_u64(),
+                "name": callee_name,
+                "relationship": c.relationship.as_str(),
+            })
+        }).collect();
 
-            matches.push(json!({
-                "symbol_id": rec.id.as_u64(),
-                "name": &*name_str,
-                "qualified_name": &*qname_str,
-                "kind": rec.kind.as_str(),
-                "visibility": format!("{:?}", rec.visibility),
-                "file_id": rec.file_id.as_u32(),
-                "span": {
-                    "start_line": rec.span.start.line,
-                    "end_line": rec.span.end.line,
-                },
-                "confidence": format!("{:?}", rec.confidence),
-                "is_async": rec.is_async,
-                "signature": rec.signature,
-                "docstring": rec.docstring,
-                "callers_count": callers.len(),
-                "callers": callers,
-                "callees_count": callees.len(),
-                "callees": callees,
-            }));
-        }
+        matches.push(json!({
+            "symbol_id": rec.id.as_u64(),
+            "name": &*name_str,
+            "qualified_name": &*qname_str,
+            "kind": rec.kind.as_str(),
+            "visibility": rec.visibility.as_str(),
+            "file_id": rec.file_id.as_u32(),
+            "span": {
+                "start_line": rec.span.start.line,
+                "end_line": rec.span.end.line,
+            },
+            "confidence": rec.confidence.as_str(),
+            "is_async": rec.is_async,
+            "signature": rec.signature,
+            "docstring": rec.docstring,
+            "callers_count": callers.len(),
+            "callers": callers,
+            "callees_count": callees.len(),
+            "callees": callees,
+        }));
     }
 
     if matches.is_empty() {
@@ -481,17 +537,10 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 5) as usize;
 
     let interner = state.pipeline.interner();
-    let symbol_table = state.pipeline.symbol_table();
 
-    // Locate initial root symbol
-    let root_rec = symbol_table.all_records().into_iter().find(|r| {
-        let name_str = interner.resolve(r.name).unwrap_or_default();
-        let qname_str = interner.resolve(r.qualified_name).unwrap_or_default();
-        &*name_str == symbol_name || &*qname_str == symbol_name
-    });
-
-    let root_id = match root_rec {
-        Some(r) => r.id,
+    // Locate initial root symbol with O(1) fast-path
+    let root_id = match find_symbol_id(state, symbol_name) {
+        Some(id) => id,
         None => return Ok(CallToolResult::error(format!("Symbol '{symbol_name}' not found."))),
     };
 
@@ -507,8 +556,8 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
                 "symbol_id": hop.symbol_id.as_u64(),
                 "name": sym_name,
                 "depth": hop.depth,
-                "relationship": format!("{:?}", hop.relationship),
-                "confidence": format!("{:?}", hop.confidence),
+                "relationship": hop.relationship.as_str(),
+                "confidence": hop.confidence.as_str(),
             }));
         }
     };
@@ -536,21 +585,14 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
 fn handle_dependencies(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let symbol_name = args.get("symbol_name").and_then(|v| v.as_str()).unwrap_or_default();
     let interner = state.pipeline.interner();
-    let symbol_table = state.pipeline.symbol_table();
 
-    let root_rec = symbol_table.all_records().into_iter().find(|r| {
-        let name_str = interner.resolve(r.name).unwrap_or_default();
-        let qname_str = interner.resolve(r.qualified_name).unwrap_or_default();
-        &*name_str == symbol_name || &*qname_str == symbol_name
-    });
-
-    let root_id = match root_rec {
-        Some(r) => r.id,
+    let root_id = match find_symbol_id(state, symbol_name) {
+        Some(id) => id,
         None => return Ok(CallToolResult::error(format!("Symbol '{symbol_name}' not found."))),
     };
 
     let callees = state.graph.get_callees(root_id);
-    let mut dependencies = Vec::new();
+    let mut dependencies = Vec::with_capacity(callees.len());
 
     for edge in callees {
         let target_node = state.graph.get_node(edge.target);
@@ -563,8 +605,8 @@ fn handle_dependencies(state: &McpState, args: &Value) -> Result<CallToolResult>
             "target_id": edge.target.as_u64(),
             "target_name": target_name,
             "target_kind": target_kind,
-            "relationship": format!("{:?}", edge.relationship),
-            "confidence": format!("{:?}", edge.confidence),
+            "relationship": edge.relationship.as_str(),
+            "confidence": edge.confidence.as_str(),
         }));
     }
 
@@ -649,10 +691,23 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
     let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4000).clamp(50, 16000) as usize;
     let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 4) as usize;
 
-    let mut source_files = std::collections::HashMap::new();
-    for f in &state.summary.files {
-        if let Ok(content) = std::fs::read_to_string(state.root_path.join(&f.relative_path)) {
-            source_files.insert(f.relative_path.clone(), content);
+    let mut needed_paths = std::collections::HashSet::new();
+    if let Ok(docs) = state.search_index.search(query_str, 20) {
+        for d in docs {
+            needed_paths.insert(d.file_path);
+        }
+    }
+    // Fallback: if search index found nothing, include top files from summary
+    if needed_paths.is_empty() {
+        for f in state.summary.files.iter().take(10) {
+            needed_paths.insert(f.relative_path.clone());
+        }
+    }
+
+    let mut source_files = std::collections::HashMap::with_capacity(needed_paths.len());
+    for rel_path in needed_paths {
+        if let Ok(content) = std::fs::read_to_string(state.root_path.join(&rel_path)) {
+            source_files.insert(rel_path, content);
         }
     }
 

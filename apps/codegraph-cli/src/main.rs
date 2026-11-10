@@ -75,17 +75,17 @@ fn main() -> Result<()> {
         StorageEngine::open_in_memory().context("failed to initialize in-memory storage")?
     };
 
-    // Upsert discovered files
-    for file_report in &summary.files {
-        let _ = storage.upsert_file(
-            file_report.semantic.file_id,
-            &file_report.relative_path,
-            file_report.revision.as_str(),
-            file_report.size_bytes as usize,
-            file_report.line_count,
-            file_report.language.as_str(),
-        );
-    }
+    // Upsert discovered files in a single transaction
+    storage.upsert_files_batch(summary.files.iter().map(|f| {
+        (
+            f.semantic.file_id,
+            f.relative_path.as_str(),
+            f.revision.as_str(),
+            f.size_bytes as usize,
+            f.line_count,
+            f.language.as_str(),
+        )
+    })).context("failed to batch upsert files")?;
 
     // Sync relational symbols and graph edges
     let synced_symbols = storage

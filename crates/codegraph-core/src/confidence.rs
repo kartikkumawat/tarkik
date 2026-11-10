@@ -52,6 +52,16 @@ impl Confidence {
     pub fn is_higher_than(self, other: Self) -> bool {
         self.score() > other.score()
     }
+
+    /// String representation compatible with database storage and display.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "Confirmed",
+            Self::Inferred => "Inferred",
+            Self::Unresolved => "Unresolved",
+        }
+    }
 }
 
 impl fmt::Display for Confidence {

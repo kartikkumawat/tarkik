@@ -245,6 +245,18 @@ impl SymbolTable {
         }
     }
 
+    /// Iterates over all registered symbol records under a single read lock with fallible closure.
+    pub fn try_for_each_record<F, E>(&self, mut f: F) -> Result<(), E>
+    where
+        F: FnMut(&SymbolRecord) -> Result<(), E>,
+    {
+        let inner = self.inner.read();
+        for record in inner.records.values() {
+            f(record)?;
+        }
+        Ok(())
+    }
+
     /// Finds a symbol record by its fully qualified name.
     pub fn find_by_qualified_name(&self, qualified_name: StringId) -> Option<SymbolRecord> {
         let inner = self.inner.read();
