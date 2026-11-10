@@ -282,3 +282,132 @@ Executes multi-threaded regex or literal substring searches across analyzed file
 
 ### 11. `get_analysis_status`
 Returns freshness status, active Git/BLAKE3 revision hash, syntactic resolution rate percentage, and internal pipeline timings.
+
+- **Inputs:** None
+- **Example Call:**
+  ```json
+  {"name": "get_analysis_status", "arguments": {}}
+  ```
+
+---
+
+## 5. AI Agent Optimization Guide & Parameter Tuning
+
+Autonomous coding agents (Cursor, Claude Code, Windsurf, Devin, ReAct agents) operate under strict token budgets and cognitive context boundaries. When an AI agent is forced to read whole source files into its context window, two critical failures occur:
+1. **Context Window Saturation & Cost:** Reading 5–10 large files consumes 40,000–80,000 tokens per interaction roundtrip, quickly exhausting rate limits and incurring massive API costs.
+2. **"Lost in the Middle" Attention Degradation:** Large language models suffer sharp reasoning degradation when relevant logic is buried inside thousands of lines of boilerplate.
+
+CodeGraph Engine solves this by providing **hierarchical, progressive context retrieval (Levels 1–5)**. By tuning MCP parameters, agents can retrieve exact syntax definitions, caller/callee graphs, and blast-radius impact analysis in **under 1,500 tokens total**—a **98.5% token reduction**.
+
+---
+
+### 5.1 Parameter Optimization Matrix for AI Agents
+
+The table below specifies the exact parameter settings recommended for autonomous AI agents to achieve optimal precision while minimizing token burn:
+
+| Tool Name | Parameter | Default | Agent Optimized Value | Token Cost | Rationale & Anti-Pattern Warnings |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `get_project_overview` | *None* | `{}` | `{}` | **~100 tokens** | **Always call first.** Gives instant comprehension of repository size, languages, architecture, and recursive cycles without reading any code files. |
+| `search_symbols` | `query` | *Required* | Concise identifier or boolean | **~250 tokens** | Use boolean `OR` for synonyms (e.g. `"login OR auth"`). Avoid long conversational prompts. |
+| | `limit` | `20` | **`5` to `8`** | Low | **Anti-Pattern:** Using default `20` dumps too many candidates into the context window. 5–8 high-confidence matches are ideal. |
+| | `kind` | `None` | `"function"` \| `"class"` \| `"struct"` | Low | Always specify `kind` when looking for specific constructs to avoid matching unrelated identifiers. |
+| | `search_docstrings` | `true` | **`true`** (concept) / **`false`** (symbol) | Low | Keep `true` for conceptual searches ("jwt token verification"); set `false` for exact symbol lookups to increase speed and precision. |
+| `get_file_context` | `file_path` | *Required* | Relative path | **~200–500 tokens** | Returns structural declaration summary (classes, functions, line spans) without the raw source code body. Ideal for module orientation. |
+| `get_function_context`| `symbol_name` | *Required* | Qualified name (e.g. `AuthService.login`) | **~250 tokens** | Delivers signature, docstring, line span, and direct callers/callees. Replaces reading the surrounding file. |
+| `get_call_graph` | `direction` | `"callees"` | `"callees"` \| `"callers"` | **~300–600 tokens** | Use `"callees"` to understand execution flow; use `"callers"` to inspect incoming invocation paths. |
+| | `max_depth` | `2` | **`1` to `2`** | Low | **Caution:** Setting `max_depth >= 4` on highly connected hubs can return hundreds of edges. Keep at `2` for local reasoning. |
+| `get_dependencies` | `symbol_name` | *Required* | Symbol identifier | **~200 tokens** | Inspects outbound module imports and function calls. |
+| `get_source_code` | `file_path` | *Required* | Relative path | **~100–400 tokens** | **Always supply `start_line` and `end_line`!** Never fetch full files. Extract only the lines identified via `get_function_context`. |
+| | `start_line`, `end_line` | `None` | Exact span from Level 3 | Low | Restricting lines enforces cryptographic BLAKE3 verification and saves thousands of prompt tokens. |
+| `build_context` | `query` | *Required* | Targeted task prompt | **~1,200–2,500 tokens** | Perfect for autonomous agents facing complex multi-file tasks. Generates a balanced 5-tier context pack. |
+| | `max_tokens` | `4000` | **`1500` to `2500`** | Controlled | Set to `1500` for standard fixes; `2500` for architectural refactoring. Prevents prompt blowout. |
+| | `max_depth` | `2` | **`2`** | Controlled | Depth 2 covers caller $\to$ target $\to$ callee relationships cleanly. |
+| `analyze_change_impact`| `symbol_name` \| `file_path` | *Required* | Modified symbol | **~350 tokens** | **Mandatory before editing code.** Computes blast radius, severity (`Local`, `Subsystem`, `Breaking`), and minimal test command. |
+| | `max_depth` | `5` | **`3` to `5`** | Low | Traces transitive callers up to 5 hops to catch cross-module breaking changes. |
+| `grep_source` | `pattern` | *Required* | Exact string / regex | **~200–400 tokens** | Fallback for non-symbol text (error messages, config keys). Set `max_matches: 10` to avoid buffer overflows. |
+| | `max_matches` | `50` | **`10` to `15`** | Low | Restricts result volume. |
+
+---
+
+### 5.2 Agent Operational Playbooks
+
+#### Playbook 1: Repository Reconnaissance & Onboarding
+*Objective:* Orient the AI assistant in an unfamiliar codebase with minimal token expenditure.
+
+1. **Call `get_project_overview`:**
+   ```json
+   {"name": "get_project_overview", "arguments": {}}
+   ```
+   *Yields:* Total lines (e.g. 26,131 LOC), source files (123 files), active languages, recursive cycles (SCCs). Context cost: **~100 tokens**.
+2. **Call `search_symbols`** to locate entrypoints:
+   ```json
+   {"name": "search_symbols", "arguments": {"query": "main OR create_app OR run", "kind": "function", "limit": 5}}
+   ```
+   *Yields:* Exact files and line coordinates of application bootstrap logic. Context cost: **~150 tokens**.
+
+#### Playbook 2: Bug Investigation & Root-Cause Tracing
+*Objective:* Pinpoint the root cause of an error or logic defect without blind searching.
+
+1. **Locate suspect symbol:**
+   ```json
+   {"name": "search_symbols", "arguments": {"query": "authenticate_user", "limit": 3}}
+   ```
+2. **Inspect callers and callees:**
+   ```json
+   {"name": "get_function_context", "arguments": {"symbol_name": "authenticate_user"}}
+   ```
+   *Yields:* Exact callers, callees, and docstrings.
+3. **Trace execution graph:**
+   ```json
+   {"name": "get_call_graph", "arguments": {"symbol_name": "authenticate_user", "direction": "callees", "max_depth": 2}}
+   ```
+4. **Fetch targeted source lines:**
+   ```json
+   {"name": "get_source_code", "arguments": {"file_path": "api/v1/auth.py", "start_line": 45, "end_line": 78}}
+   ```
+   *Total interaction cost:* **< 850 tokens** (compared to 35,000+ tokens if files were opened directly).
+
+#### Playbook 3: Safe Refactoring & Pre-Flight Blast Radius Audit
+*Objective:* Modify a shared function or type safely with zero unintended side effects.
+
+1. **Before modifying any code**, analyze the blast radius:
+   ```json
+   {"name": "analyze_change_impact", "arguments": {"symbol_name": "StorageEngine::save_snapshot", "max_depth": 5}}
+   ```
+2. **Review impact report:**
+   - **Severity:** If `breaking` or `subsystem`, proceed with extreme caution.
+   - **Transitive Callers:** Note all upstream functions that must be updated.
+   - **Recommended Test Command:** Extract the exact minimal test command to verify the change (e.g. `cargo test -p codegraph-storage test_snapshot_roundtrip`).
+3. **Execute code edit.**
+4. **Run recommended test suite** to confirm zero regressions.
+
+---
+
+### 5.3 Recommended System Prompt Rules for AI Coding Assistants
+
+Copy and paste this directive block into your AI agent's configuration (e.g. `.cursorrules`, `CLAUDE.md`, `.windsurfrules`, or custom agent system prompt):
+
+```markdown
+# CodeGraph AI Agent Directives
+
+You have access to the CodeGraph MCP server, which indexes this codebase into an authoritative, revision-aware knowledge graph.
+
+## Mandatory Tool Usage Rules:
+1. NEVER read entire source files blindly when searching for logic or symbols.
+2. To explore or orient yourself: Call `get_project_overview` once first (< 150 tokens).
+3. To find functions, classes, or types: Call `search_symbols` with `limit: 5-8` and explicit `kind` ('function', 'class', etc.).
+4. To inspect a function's logic and dependencies: Call `get_function_context` (< 300 tokens) rather than opening the file.
+5. To view implementation code: Always call `get_source_code` with explicit `start_line` and `end_line` obtained from `get_function_context`.
+6. BEFORE refactoring or editing any symbol: ALWAYS call `analyze_change_impact` to assess blast radius, transitive callers, and obtain the recommended test command.
+7. For complex multi-file feature development: Call `build_context` with `max_tokens: 2000` to receive a token-budgeted 5-tier context pack.
+```
+
+---
+
+### 5.4 Edge Cases & Principle 5 "Unknown Remains Unknown"
+
+- **`Unresolved` References:** If a symbol's confidence is `Unresolved`, CodeGraph has authoritatively confirmed that the identifier belongs to an external dependency (e.g. standard library, PyPI, or Cargo dependency) or dynamic runtime evaluation. **Do not attempt to search for it in local project files.**
+- **Strongly Connected Components (SCCs):** When `get_project_overview` reports `recursive_cycles_count > 0`, circular import dependencies exist in the repository. Exercise care when re-ordering module imports.
+- **Path Canonicalization:** Always pass relative forward-slash paths (e.g. `crates/codegraph-storage/src/db.rs`). CodeGraph automatically handles Windows backslash normalization internally.
+
+

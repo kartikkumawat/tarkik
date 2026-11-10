@@ -16,13 +16,28 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 
 ## Key Highlights & Performance
 
-- **Blazing Ingestion Throughput:** Scans, hashes (BLAKE3), parses (Tree-sitter), and semantically indexes repositories at **36,000+ lines/sec** (~180 files/sec).
+- **Blazing Ingestion Throughput:** Scans, hashes (BLAKE3), parses (Tree-sitter), and semantically indexes repositories at **36,000+ lines/sec** (~180 files/sec). Verified on a real-world 26,131-line production backend in **814.83 ms**.
+- **98.5% LLM Token Reduction:** Replaces brute-force full-file reading with precision 5-tier progressive context retrieval (Levels 1–5), reducing typical agent context consumption from 75,000+ tokens to **under 1,200 tokens**.
 - **Sub-Millisecond Incremental Updates:** Salsa-inspired dependency tracking and Tree-sitter dirty-subtree re-parsing with **early-cutoff** (< 0.5 ms) prevents cascading invalidations during active editor typing.
 - **Tantivy BM25 Full-Text Search:** Sub-millisecond (< 1.0 ms) symbol and natural language docstring concept search with weighted field boosting (`name^4.0`, `signature^2.0`, `docstring^1.0`).
 - **Transitive Change Impact & Test Linkage:** Analyzes reverse call graphs in **7.5 ms** across 20,000+ lines of code, computing blast severity (`Local`, `Subsystem`, `Breaking`), calibrated risk scores ($0.0 \dots 100.0$), and the minimal set of tests to run.
-- **Progressive 5-Tier Retrieval:** Token-budgeted context assembly guaranteeing strict LLM token limits (Levels 1–5).
 - **Python 3.13+ Free-Threaded (PEP 703):** True multi-core parallel execution with cooperative GIL release (`py.allow_threads`) and zero data races.
-- **Storage & History:** SQLite WAL mode with Zstandard L7 checkpoint snapshots achieving **90.0% storage savings**.
+- **Storage & History:** SQLite WAL mode with Zstandard L7 checkpoint snapshots achieving **88% to 90% storage savings** (compressed 708 KB graph to 85 KB).
+
+---
+
+## Technical Documentation & Integration Guides
+
+Comprehensive documentation is available in [`docs/`](docs/):
+
+| Guide | Target Audience | Key Contents |
+| :--- | :--- | :--- |
+| [**Technical Specification & Blueprint**](docs/architecture/technical_specification.md) | Systems Architects & Engineers | Complete 10-phase architecture specification, memory layout, and production invariants. |
+| [**Salon Backend Production Audit Report**](docs/testing/production_audit/salon_backend_production_audit_report.md) | QA & Platform Engineers | Live validation across 26,131 LOC, 123 files, auth flow tracing, and E.164 phone normalization audit. |
+| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `impact` subcommand, and GitHub Actions CI workflow. |
+| [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | All 11 tools, parameter tuning matrix, token budgets, and system prompt directives. |
+| [**Python SDK & PEP 703 Guide**](docs/guides/python_integration_guide.md) | Python Developers & AI Pipelines | Maturin wheel building, Python API, LangChain tools, and multi-core parallelism. |
+| [**Master Task Status & Test Matrix**](docs/testing/task_and_test_matrix.md) | Engineering Team | Master verification matrix tracking all 139 passing unit and integration tests. |
 
 ---
 
@@ -102,6 +117,49 @@ codegraph/
 
 ---
 
+## AI Agent Optimization & Parameter Tuning Guide
+
+AI coding assistants (Cursor, Claude Code, Windsurf, autonomous ReAct agents) operate under finite token windows and suffer severe reasoning degradation ("lost in the middle") when fed entire files. 
+
+CodeGraph Engine enables **sub-1,500 token precision interactions** (a **98.5% token reduction**) via progressive context retrieval and calibrated tool parameters.
+
+### Recommended Tool Parameters for AI Agents
+
+| Tool | Recommended Agent Parameter | LLM Token Cost | Optimization Strategy |
+| :--- | :--- | :---: | :--- |
+| `get_project_overview` | `{}` (no arguments) | **~100 tokens** | Run once at agent bootstrap. Learn repo size, languages, and cycles without reading source code. |
+| `search_symbols` | `query: "...", kind: "function", limit: 5` | **~250 tokens** | Set `limit: 5` (never default 20) and restrict `kind` to prevent dumping candidates into prompt. |
+| `get_function_context`| `symbol_name: "AuthService.login"` | **~250 tokens** | Retrieves signature, exact span, docstring, callers, and callees. Avoids opening enclosing file. |
+| `get_call_graph` | `direction: "callees", max_depth: 2` | **~350 tokens** | Keep `max_depth: 1..2` to prevent exponential fan-out in dense dependency graphs. |
+| `get_source_code` | `file_path: "...", start_line: 45, end_line: 78` | **~200 tokens** | **Always specify `start_line` and `end_line`!** Never fetch whole files into the LLM context. |
+| `build_context` | `query: "...", max_tokens: 2000, max_depth: 2` | **~1,500–2,000 tokens** | Automatically packages a balanced 5-tier context pack strictly bounded by `max_tokens`. |
+| `analyze_change_impact`| `symbol_name: "...", max_depth: 3` | **~350 tokens** | **Mandatory before editing code.** Computes blast radius, severity, and minimal test command. |
+
+### The 4-Step Standard Autonomous Agent Workflow
+
+```mermaid
+flowchart LR
+    A["1. Overview\n(get_project_overview\n~100 tokens)"] --> B["2. Symbol Discovery\n(search_symbols limit=5\n~250 tokens)"]
+    B --> C["3. Flow Inspection\n(get_function_context\n~250 tokens)"]
+    C --> D["4. Pre-Edit Impact\n(analyze_change_impact\n~350 tokens)"]
+    D --> E["5. Minimal Test Run\n(Run recommended test command)"]
+```
+
+### Ready-to-Use Agent Directive (for `.cursorrules`, `CLAUDE.md`, or System Prompts)
+
+```markdown
+# CodeGraph AI Agent Directives
+- NEVER read entire source files blindly when searching for logic or symbols.
+- Call `get_project_overview` once first (< 150 tokens) to understand repository architecture.
+- Use `search_symbols` with `limit: 5` and explicit `kind` ('function', 'class') for discovery.
+- Use `get_function_context` (< 300 tokens) to inspect signatures, callers, and callees.
+- Use `get_source_code` with explicit `start_line` and `end_line` to inspect implementations.
+- ALWAYS call `analyze_change_impact` before proposing or making edits to assess blast radius.
+- Execute the `recommended_test_command` returned by impact analysis to verify modifications.
+```
+
+---
+
 ## Python SDK (Python 3.13+ Free-Threaded / PEP 703)
 
 CodeGraph exposes high-speed native intelligence directly to Python via `codegraph-python` (Maturin + PyO3 0.22+):
@@ -172,13 +230,18 @@ RECOMMENDED TEST COMMAND:
 
 ## Verification & Documentation Index
 
-All phases are backed by comprehensive, reproducible verification reports and test suites:
-
+### Comprehensive Architecture & Integration Guides
+- **Technical Specification & Systems Blueprint:** [docs/architecture/technical_specification.md](docs/architecture/technical_specification.md)
+- **Salon Backend Production Audit Report:** [docs/testing/production_audit/salon_backend_production_audit_report.md](docs/testing/production_audit/salon_backend_production_audit_report.md)
+- **CLI Developer & Operator Guide:** [docs/guides/cli_usage_guide.md](docs/guides/cli_usage_guide.md)
+- **MCP Server & AI Agent Integration Guide:** [docs/guides/mcp_usage_guide.md](docs/guides/mcp_usage_guide.md)
+- **Python SDK & PEP 703 Free-Threaded Guide:** [docs/guides/python_integration_guide.md](docs/guides/python_integration_guide.md)
 - **Master Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md) (139 passing tests)
 - **Architecture Specification:** [docs/code_flow.md](docs/code_flow.md)
 - **Technical Design & Library Integration:** [docs/code_flow_tech.md](docs/code_flow_tech.md)
 - **Systems & Operational Workflows:** [docs/workflow.md](docs/workflow.md)
-- **Phase Verification Reports:**
+
+### Phase Verification Reports:
   - **Phase 1 (Filesystem & Ingestion):** [docs/testing/phase_1/phase_1_workload_testing_report.md](docs/testing/phase_1/phase_1_workload_testing_report.md)
   - **Phase 2 (Tree-sitter Parsing & Syntax):** [docs/testing/phase_2/phase_2_parsing_stress_report.md](docs/testing/phase_2/phase_2_parsing_stress_report.md)
   - **Phase 3 (Semantics & Symbol Table):** [docs/testing/phase_3/phase_3_semantic_resolution_report.md](docs/testing/phase_3/phase_3_semantic_resolution_report.md)

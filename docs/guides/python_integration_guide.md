@@ -232,3 +232,74 @@ def check_pr_impact(modified_files: list[str]):
 if __name__ == "__main__":
     check_pr_impact(["models/user.py"])
 ```
+
+---
+
+## 7. AI Agent Framework Integration & Parameter Tuning
+
+`codegraph` is designed for seamless integration with Python AI agent frameworks (such as **LangChain**, **LlamaIndex**, and custom **ReAct** agent loops). Instead of building custom AST parsers or embedding full repositories into vector databases, you can expose native CodeGraph methods directly as agent tools.
+
+### 7.1 Parameter Tuning Strategy for LLMs
+
+When wrapping `CodeGraphEngine` for LLM agents, apply these tuned parameters to avoid blowing token limits:
+
+| Engine Method | Recommended Agent Parameter | LLM Token Budget | Rationale |
+| :--- | :--- | :---: | :--- |
+| `overview()` | *No arguments* | **~100 tokens** | Run once at agent bootstrap to provide repo size, file count, and SCC cycles. |
+| `search_symbols()` | `limit=5` (not default 20) | **~200 tokens** | Restricts candidate list so agent context is not flooded with matches. |
+| `build_context()` | `max_tokens=2000, max_depth=2` | **~1,500–2,000 tokens** | Strictly bounds context package to fit inside prompt limits alongside instructions. |
+| `get_call_graph()` | `max_depth=2, direction="callees"` | **~300 tokens** | Prevents exponential fan-out in dense codebases while providing 2-hop causality. |
+| `analyze_impact()` | `max_depth=3` | **~350 tokens** | Traces upstream callers and returns `recommended_test_command` before code changes. |
+
+### 7.2 LangChain Custom Tool Integration Example
+
+```python
+from langchain.tools import tool
+import codegraph
+
+# Initialize engine once (persisted or in-memory)
+engine = codegraph.CodeGraphEngine.open("D:/work/salon/backend/app")
+
+@tool
+def get_codebase_map() -> str:
+    """Returns high-level architecture overview, total files, lines, and recursive cycles."""
+    ov = engine.overview()
+    return f"Codebase has {ov.source_files_analyzed} files ({ov.total_lines_analyzed} lines), {ov.graph_nodes} symbols."
+
+@tool
+def find_symbol_definitions(query: str) -> str:
+    """Searches for functions, methods, or classes matching the query. Returns top 5 symbols with file paths."""
+    matches = engine.search_symbols(query, limit=5)
+    if not matches:
+        return "No symbols found."
+    return "\n".join(f"- [{s.kind}] {s.qualified_name} at {s.file_path}:{s.start_line}" for s in matches)
+
+@tool
+def inspect_function_flow(symbol_name: str) -> str:
+    """Inspects a function's direct callers, callees, and docstring signature without reading full files."""
+    try:
+        ctx = engine.get_function_context(symbol_name)
+        return (
+            f"Symbol: {ctx.name} (File: {ctx.file_path}:{ctx.start_line}-{ctx.end_line})\n"
+            f"Docstring: {ctx.docstring or 'None'}\n"
+            f"Callers: {', '.join(ctx.callers) or 'None'}\n"
+            f"Callees: {', '.join(ctx.callees) or 'None'}"
+        )
+    except Exception as e:
+        return f"Error resolving symbol '{symbol_name}': {e}"
+
+@tool
+def verify_change_safety(symbol_name: str) -> str:
+    """Checks transitive blast radius and returns minimal test suite command prior to editing code."""
+    try:
+        impact = engine.analyze_impact(symbol_name, max_depth=3)
+        return (
+            f"Severity: {impact.severity.upper()} | Risk Score: {impact.risk_score:.1f}/100.0\n"
+            f"Transitive Callers: {len(impact.transitive_callers)}\n"
+            f"Recommended Test Command: {impact.recommended_test_command or 'None'}"
+        )
+    except Exception as e:
+        return f"Error analyzing impact for '{symbol_name}': {e}"
+```
+
+
