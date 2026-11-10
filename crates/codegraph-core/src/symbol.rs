@@ -90,6 +90,17 @@ impl Visibility {
     pub const fn is_public(self) -> bool {
         matches!(self, Self::Public)
     }
+
+    /// String representation compatible with database storage.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "Public",
+            Self::Crate => "Crate",
+            Self::Private => "Private",
+            Self::Restricted => "Restricted",
+        }
+    }
 }
 
 impl fmt::Display for Visibility {

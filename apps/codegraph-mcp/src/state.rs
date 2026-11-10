@@ -56,17 +56,17 @@ impl McpState {
             StorageEngine::open_in_memory().context("Failed to initialize in-memory SQLite storage")?
         };
 
-        // Upsert files
-        for f in &summary.files {
-            let _ = storage.upsert_file(
+        // Upsert files in a single SQLite transaction
+        let _ = storage.upsert_files_batch(summary.files.iter().map(|f| {
+            (
                 f.semantic.file_id,
-                &f.relative_path,
+                f.relative_path.as_str(),
                 f.revision.as_str(),
                 f.size_bytes as usize,
                 f.line_count,
                 f.language.as_str(),
-            );
-        }
+            )
+        }));
 
         // Sync symbols & edges
         let _ = storage.sync_symbols(pipeline.symbol_table(), pipeline.interner());

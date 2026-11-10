@@ -155,6 +155,16 @@ impl StringInterner {
         shard.entries.get(local_idx).cloned()
     }
 
+    /// Looks up an already interned string slice without mutating or allocating.
+    ///
+    /// Returns `Some(StringId)` if previously interned, or `None` if not found.
+    pub fn lookup(&self, s: &str) -> Option<StringId> {
+        let hash = Self::hash_str(s);
+        let shard_idx = (hash as usize) & SHARD_MASK;
+        let shard = self.shards[shard_idx].read();
+        shard.map.get(s).map(|&local_idx| StringId::from_parts(shard_idx, local_idx))
+    }
+
     /// Returns the total number of unique strings interned across all shards.
     pub fn len(&self) -> usize {
         self.shards.iter().map(|s| s.read().entries.len()).sum()
