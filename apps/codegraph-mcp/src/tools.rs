@@ -324,7 +324,7 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
         }
     });
 
-    scored_matches.sort_by(|a, b| b.0.cmp(&a.0));
+    scored_matches.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
 
     let total_matches = scored_matches.len();
     let symbols: Vec<Value> = scored_matches

@@ -51,6 +51,7 @@ fn create_file_report(
 }
 
 /// Helper to insert a symbol into both `SymbolTable` and `CodeGraph`.
+#[allow(clippy::too_many_arguments)]
 fn add_symbol(
     interner: &StringInterner,
     symbol_table: &SymbolTable,

@@ -119,7 +119,7 @@ pub fn calculate_metrics(values: &[f64]) -> Result<MetricsSummary> {
 
         let tokens = TokenBudgetEngine::estimate_tokens(code);
         // Code has ~40-80 sub-tokens including syntax punctuation
-        assert!(tokens >= 25 && tokens <= 100, "Estimated tokens was: {}", tokens);
+        assert!((25..=100).contains(&tokens), "Estimated tokens was: {}", tokens);
 
         let mut budget = TokenBudget::new(50);
         assert!(budget.can_fit(30));

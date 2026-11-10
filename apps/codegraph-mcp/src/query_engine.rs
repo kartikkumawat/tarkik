@@ -29,13 +29,7 @@ impl SearchPredicate {
 
         // 1. Force regex or explicit regex metacharacters
         if force_regex || is_explicit_regex(trimmed) {
-            let pattern = if force_regex {
-                trimmed.to_string()
-            } else {
-                trimmed.to_string()
-            };
-
-            if let Ok(re) = RegexBuilder::new(&pattern).case_insensitive(true).build() {
+            if let Ok(re) = RegexBuilder::new(trimmed).case_insensitive(true).build() {
                 return Self::Regex(re);
             }
         }

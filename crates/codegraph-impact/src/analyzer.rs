@@ -200,7 +200,7 @@ impl<'a> ImpactAnalyzer<'a> {
                 })
             })
             .collect();
-        downstream_files.sort_by(|a, b| b.impacted_symbols_count.cmp(&a.impacted_symbols_count));
+        downstream_files.sort_by_key(|f| std::cmp::Reverse(f.impacted_symbols_count));
 
         // Check recursion and cyclic dependencies
         let has_cycles = self.cycles.iter().any(|cycle| cycle.contains(&symbol_id))
@@ -443,7 +443,7 @@ impl<'a> ImpactAnalyzer<'a> {
                 }
             })
             .collect();
-        downstream_files.sort_by(|a, b| b.impacted_symbols_count.cmp(&a.impacted_symbols_count));
+        downstream_files.sort_by_key(|f| std::cmp::Reverse(f.impacted_symbols_count));
 
         // Max severity across all analyzed symbols
         let max_severity = reports
