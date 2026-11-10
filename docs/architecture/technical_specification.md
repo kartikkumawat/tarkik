@@ -175,3 +175,4 @@ To minimize LLM token bloat and eliminate context pollution, CodeGraph Engine or
 - **Total Ingestion Time:** **814.83 ms** (**36,579.96 lines/sec**).
 - **Storage Checkpoint:** 708.89 KB graph compressed to 85.59 KB (88.0% space savings).
 - **Token Efficiency:** Replaced ~75,000–90,000 raw tokens per query with structured context bundles of ~450–1,200 tokens (**98.5% token reduction**).
+
