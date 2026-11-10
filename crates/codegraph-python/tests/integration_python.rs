@@ -133,7 +133,7 @@ fn test_py_04_context_bundle_progressive_budget() {
         assert!(!bundle.level4_relationships.is_empty());
         assert!(!bundle.level5_evidence.is_empty());
 
-        let json_text = bundle.to_json().unwrap();
+        let json_text = bundle.to_json(None).unwrap();
         assert!(json_text.contains("process_payment"));
 
         // 2. Constrained token budget

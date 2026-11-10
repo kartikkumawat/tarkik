@@ -103,14 +103,14 @@ impl<'a> ImpactAnalyzer<'a> {
         // Traverse reverse call graph (callers of this symbol)
         let caller_hops = self.graph.get_callers_recursive(symbol_id, depth);
 
-        let mut direct_callers = Vec::new();
-        let mut transitive_callers = Vec::new();
+        let mut direct_callers = Vec::with_capacity(caller_hops.len().min(16));
+        let mut transitive_callers = Vec::with_capacity(caller_hops.len());
         let mut affected_tests = Vec::new();
-        let mut downstream_counts: HashMap<String, usize> = HashMap::new();
+        let mut downstream_counts: HashMap<FileId, usize> = HashMap::new();
         let mut overall_confidence = Confidence::Confirmed;
 
-        let mut seen_callers = HashSet::new();
-        let mut seen_tests = HashSet::new();
+        let mut seen_callers = HashSet::with_capacity(caller_hops.len());
+        let mut seen_tests = HashSet::with_capacity(caller_hops.len().min(16));
 
         for hop in caller_hops {
             if !seen_callers.insert(hop.symbol_id) {
@@ -164,8 +164,8 @@ impl<'a> ImpactAnalyzer<'a> {
                     transitive_callers.push(caller);
                 }
 
-                if !c_file.is_empty() && c_file != target_file {
-                    *downstream_counts.entry(c_file.clone()).or_insert(0) += 1;
+                if caller_rec.file_id != target_record.file_id {
+                    *downstream_counts.entry(caller_rec.file_id).or_insert(0) += 1;
                 }
 
                 if is_test && seen_tests.insert(hop.symbol_id) {
@@ -184,18 +184,20 @@ impl<'a> ImpactAnalyzer<'a> {
             }
         }
 
-        // Build downstream files list
+        // Build downstream files list from lightweight FileIds
         let mut downstream_files: Vec<DownstreamFile> = downstream_counts
             .into_iter()
-            .map(|(path, count)| {
-                let is_test_file = path.contains("tests/")
-                    || path.ends_with("_test.rs")
-                    || path.ends_with("_test.py");
-                DownstreamFile {
-                    file_path: path,
-                    impacted_symbols_count: count,
-                    is_test_file,
-                }
+            .filter_map(|(fid, count)| {
+                self.file_map.get(&fid).map(|path| {
+                    let is_test_file = path.contains("tests/")
+                        || path.ends_with("_test.rs")
+                        || path.ends_with("_test.py");
+                    DownstreamFile {
+                        file_path: path.clone(),
+                        impacted_symbols_count: count,
+                        is_test_file,
+                    }
+                })
             })
             .collect();
         downstream_files.sort_by(|a, b| b.impacted_symbols_count.cmp(&a.impacted_symbols_count));
@@ -421,11 +423,11 @@ impl<'a> ImpactAnalyzer<'a> {
         let mut affected_tests: Vec<AffectedTest> = test_map.into_values().collect();
         affected_tests.sort_by_key(|t| t.hop_distance);
 
-        // Aggregate downstream files
-        let mut file_counts: HashMap<String, usize> = HashMap::new();
+        // Aggregate downstream files using string slices to avoid cloning during aggregation
+        let mut file_counts: HashMap<&str, usize> = HashMap::new();
         for c in &all_callers {
             if !c.file_path.is_empty() && c.file_path != reference_path {
-                *file_counts.entry(c.file_path.clone()).or_insert(0) += 1;
+                *file_counts.entry(c.file_path.as_str()).or_insert(0) += 1;
             }
         }
         let mut downstream_files: Vec<DownstreamFile> = file_counts
@@ -435,7 +437,7 @@ impl<'a> ImpactAnalyzer<'a> {
                     || path.ends_with("_test.rs")
                     || path.ends_with("_test.py");
                 DownstreamFile {
-                    file_path: path,
+                    file_path: path.to_string(),
                     impacted_symbols_count: count,
                     is_test_file,
                 }

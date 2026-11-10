@@ -183,7 +183,10 @@ impl ContextBundleBuilder {
         let mut hits = search_index.search(&self.query, 25).unwrap_or_default();
         if hits.is_empty() {
             let query_lower = self.query.to_lowercase();
-            for rec in symbol_table.all_records() {
+            symbol_table.for_each_record(|rec| {
+                if hits.len() >= 25 {
+                    return;
+                }
                 let name_str = interner.resolve(rec.name).unwrap_or_default();
                 let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
                 if name_str.to_lowercase().contains(&query_lower)
@@ -202,7 +205,7 @@ impl ContextBundleBuilder {
                         score: 1.0,
                     });
                 }
-            }
+            });
         }
 
         // 3. Multi-Signal Context Ranking

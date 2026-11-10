@@ -83,9 +83,9 @@ pub struct CallToolResult {
 }
 
 impl CallToolResult {
-    /// Creates a successful tool result with JSON text content.
+    /// Creates a successful tool result with high-performance compact JSON text content.
     pub fn json<T: Serialize>(data: &T) -> Result<Self, serde_json::Error> {
-        let text = serde_json::to_string_pretty(data)?;
+        let text = serde_json::to_string(data)?;
         Ok(Self {
             content: vec![ContentItem::Text { text }],
             is_error: None,

@@ -138,6 +138,7 @@ impl TokenBudgetEngine {
     /// - Indentation and whitespace sequences
     /// - Punctuation and syntactic delimiters (`{`, `}`, `::`, `->`, `;`, `()`)
     /// - Word splitting on `snake_case` and `camelCase`
+    /// - Fast ASCII byte scanning avoiding UTF-8 codepoint decoding overhead
     /// - Average ~3.7 characters per token for source code
     #[must_use]
     pub fn estimate_tokens(text: &str) -> usize {
@@ -145,23 +146,24 @@ impl TokenBudgetEngine {
             return 0;
         }
 
+        let bytes = text.as_bytes();
         let mut token_count = 0;
         let mut in_word = false;
         let mut current_word_len = 0;
-        let mut prev_char: Option<char> = None;
+        let mut prev_byte: Option<u8> = None;
 
-        for ch in text.chars() {
-            if ch.is_whitespace() {
+        for &b in bytes {
+            if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
                 if in_word {
                     token_count += Self::word_tokens(current_word_len);
                     in_word = false;
                     current_word_len = 0;
                 }
-                // Whitespace indentation: ~4 spaces = 1 token
-                if ch == '\n' {
+                // Whitespace indentation: newline is counted as a token
+                if b == b'\n' {
                     token_count += 1;
                 }
-            } else if ch.is_ascii_punctuation() {
+            } else if b.is_ascii_punctuation() {
                 if in_word {
                     token_count += Self::word_tokens(current_word_len);
                     in_word = false;
@@ -170,10 +172,10 @@ impl TokenBudgetEngine {
                 // Most code punctuation marks form individual tokens
                 token_count += 1;
             } else {
-                // Alphanumeric character
-                if let Some(prev) = prev_char {
+                // Alphanumeric character or multi-byte UTF-8 continuation
+                if let Some(prev) = prev_byte {
                     // Split on camelCase transitions (e.g. `processPayment`)
-                    if prev.is_lowercase() && ch.is_uppercase() {
+                    if prev.is_ascii_lowercase() && b.is_ascii_uppercase() {
                         token_count += Self::word_tokens(current_word_len);
                         current_word_len = 0;
                     }
@@ -181,7 +183,7 @@ impl TokenBudgetEngine {
                 in_word = true;
                 current_word_len += 1;
             }
-            prev_char = Some(ch);
+            prev_byte = Some(b);
         }
 
         if in_word && current_word_len > 0 {

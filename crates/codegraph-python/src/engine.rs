@@ -229,7 +229,10 @@ impl PyCodeGraphEngine {
             // Fallback substring search across symbol table if Tantivy returned 0
             if hits.is_empty() {
                 let q_lower = query.to_lowercase();
-                for rec in guard.pipeline.symbol_table().all_records() {
+                guard.pipeline.symbol_table().for_each_record(|rec| {
+                    if hits.len() >= max_results {
+                        return;
+                    }
                     let name = guard.pipeline.interner().resolve(rec.name).unwrap_or_default();
                     let qname = guard.pipeline.interner().resolve(rec.qualified_name).unwrap_or_default();
 
@@ -246,11 +249,8 @@ impl PyCodeGraphEngine {
                             revision: "HEAD".to_string(),
                             score: 1.0,
                         });
-                        if hits.len() >= max_results {
-                            break;
-                        }
                     }
-                }
+                });
             }
 
             let mut out = Vec::with_capacity(hits.len());

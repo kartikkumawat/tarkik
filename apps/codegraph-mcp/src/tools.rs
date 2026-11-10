@@ -292,11 +292,11 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
 
     let mut scored_matches: Vec<(u32, Value)> = Vec::new();
 
-    for rec in symbol_table.all_records() {
+    symbol_table.for_each_record(|rec| {
         let kind_str = rec.kind.as_str();
         if let Some(ref k) = kind_filter {
             if !kind_str.to_lowercase().contains(k) {
-                continue;
+                return;
             }
         }
 
@@ -338,7 +338,7 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
                 }),
             ));
         }
-    }
+    });
 
     scored_matches.sort_by(|a, b| b.0.cmp(&a.0));
 

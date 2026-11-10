@@ -136,15 +136,44 @@ impl McpServer {
 
     /// Runs the stdio loop, processing line-delimited JSON-RPC from input and emitting to output.
     pub fn run<R: BufRead, W: Write>(&self, mut reader: R, mut writer: W) -> std::io::Result<()> {
-        let mut line_buf = String::new();
+        let mut line_buf = String::with_capacity(4096);
 
-        while reader.read_line(&mut line_buf)? > 0 {
-            if let Some(resp_str) = self.handle_line(&line_buf) {
-                writer.write_all(resp_str.as_bytes())?;
-                writer.write_all(b"\n")?;
-                writer.flush()?;
-            }
+        loop {
             line_buf.clear();
+            match reader.read_line(&mut line_buf) {
+                Ok(0) => {
+                    debug!("MCP server reached EOF on input stream. Shutting down cleanly.");
+                    break;
+                }
+                Ok(_) => {
+                    if let Some(resp_str) = self.handle_line(&line_buf) {
+                        if let Err(e) = writer
+                            .write_all(resp_str.as_bytes())
+                            .and_then(|_| writer.write_all(b"\n"))
+                            .and_then(|_| writer.flush())
+                        {
+                            match e.kind() {
+                                std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::ConnectionReset => {
+                                    debug!("MCP client closed connection (broken pipe / connection reset). Terminating server loop.");
+                                    break;
+                                }
+                                _ => return Err(e),
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    match e.kind() {
+                        std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::ConnectionReset => {
+                            debug!("MCP input stream closed unexpectedly. Terminating server loop.");
+                            break;
+                        }
+                        _ => return Err(e),
+                    }
+                }
+            }
         }
 
         Ok(())
