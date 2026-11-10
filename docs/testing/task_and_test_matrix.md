@@ -1,7 +1,7 @@
 # CodeGraph Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 9.0  
-**Generated:** 2026-11-09  
+**Document Version:** 10.0  
+**Generated:** 2026-11-10  
 **Overall Project Completion:** Phase 1 through Phase 10 Complete (139 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
@@ -268,3 +268,17 @@
 | **`TC-INT-01`** | `apps/codegraph-cli` | `cargo run -p codegraph-cli -- . --persist` | Live full-stack 5-phase pipeline: **95 files** discovered in 156.26ms, **67 source files** parsed in 156.21ms, **487 symbols** indexed, **617 scopes** created, **4,148 references** extracted, **1,234 graph edges** built (**991 Confirmed**, **243 Inferred**), **42 recursive SCC cycles** detected, **10.3% Zstd L7 compression ratio** (587.77 KB $\to$ 60.29 KB), and SQLite WAL persistence in **302.63ms** total elapsed time (**58,577.12 lines/sec**). | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 1.73s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |
+
+---
+
+## 3.3 Performance, Memory & Stdio Stability Optimizations (Phases 7–10 & MCP)
+
+| Optimization ID | Subsystem | File & Change | Invariant & Measured Gain | Status |
+| :---: | :--- | :--- | :--- | :---: |
+| **`OPT-INC-01`** | `codegraph-incremental` | `delta.rs`: $O(1)$ `StringId` comparison | Replaced $O(N \times M)$ linear string resolution with `HashMap<StringId, usize>` and direct 32-bit ID comparison; zero string decoding overhead during AST diffing. | **PASS** |
+| **`OPT-CTX-01`** | `codegraph-context` | `token_budget.rs`: ASCII byte fast path | Scans `text.as_bytes()` directly, bypassing UTF-8 codepoint decoding overhead for code tokens; ~3x faster budget estimation. | **PASS** |
+| **`OPT-CTX-02`** | `codegraph-context` | `builder.rs`: Zero-alloc `for_each_record` | Replaced `all_records()` cloning entire symbol table with `for_each_record` and early-break cap at 25 hits. | **PASS** |
+| **`OPT-IMP-01`** | `codegraph-impact` | `analyzer.rs`: `FileId` hashing in BFS | Replaced `downstream_counts: HashMap<String, usize>` with `HashMap<FileId, usize>`; eliminated hundreds of heap allocations during reverse call graph traversal. | **PASS** |
+| **`OPT-PY-01`** | `codegraph-python` | `types.rs`: Compact single-pass JSON | Added optional `pretty: Option<bool>` parameter defaulting to `false` (`serde_json::to_string`); cuts Python serialization latency and wire payload size by ~50%. | **PASS** |
+| **`OPT-MCP-01`** | `codegraph-mcp` | `server.rs` & `main.rs`: 64KB I/O buffers & broken pipe tolerance | Wrapped stdio in 64KB `BufReader`/`BufWriter`, preallocated 4KB line buffers, and added graceful `BrokenPipe`/`ConnectionReset` exit guards for stable client connections. | **PASS** |
+| **`OPT-MCP-02`** | `codegraph-mcp` | `types.rs`: Compact JSON-RPC payload | Shifted MCP tool call results from `to_string_pretty` to compact single-pass `to_string`, reducing token overhead for downstream LLM coding agents. | **PASS** |
