@@ -49,7 +49,9 @@ cargo run -p codegraph-cli -- [OPTIONS] [TARGET_PATH]
 ## 3. Command-Line Syntax & Flags
 
 ```text
-Usage: codegraph [TARGET_DIRECTORY] [--persist] [--help]
+Usage:
+  codegraph [TARGET_DIRECTORY] [--persist]
+  codegraph impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
 ```
 
 ### Arguments & Options
@@ -57,6 +59,7 @@ Usage: codegraph [TARGET_DIRECTORY] [--persist] [--help]
 | Parameter | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `TARGET_DIRECTORY` | Positional | `.` (Current Directory) | Absolute or relative path to the repository root to be analyzed. |
+| `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/codegraph-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
 | `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.codegraph/codegraph.db`. |
 | `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
 
@@ -88,6 +91,17 @@ cargo run -p codegraph-cli -- "D:\work\salon\backend\app" --persist
 ```bash
 # Linux / macOS Bash
 ./target/release/codegraph /var/www/my-python-service --persist
+```
+
+### Example 4: Pre-Edit Change Impact Analysis (For AI Agents & Engineers)
+Calculates the transitive blast radius and recommended tests before modifying a symbol or file:
+
+```powershell
+# Analyze blast radius of modifying a method
+.\target\release\codegraph.exe impact save_snapshot "D:\work\codegraph-engine"
+
+# Analyze impact on an entire source file
+.\target\release\codegraph.exe impact "crates/codegraph-storage/src/db.rs" "D:\work\codegraph-engine"
 ```
 
 ---
@@ -184,3 +198,4 @@ jobs:
           name: codegraph-database
           path: .codegraph/codegraph.db
 ```
+
