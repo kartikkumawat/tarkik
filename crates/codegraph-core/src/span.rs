@@ -47,11 +47,7 @@ impl Span {
     /// Return the byte length of the span.
     #[inline]
     pub const fn byte_len(&self) -> usize {
-        if self.end.byte_offset >= self.start.byte_offset {
-            self.end.byte_offset - self.start.byte_offset
-        } else {
-            0
-        }
+        self.end.byte_offset.saturating_sub(self.start.byte_offset)
     }
 
     /// Check if a given byte offset falls within this span.

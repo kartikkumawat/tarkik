@@ -24,6 +24,7 @@ use codegraph_context::{
     TokenBudgetEngine,
 };
 
+#[allow(clippy::too_many_arguments)]
 fn create_sample_doc(
     id: u64,
     file_id: u32,

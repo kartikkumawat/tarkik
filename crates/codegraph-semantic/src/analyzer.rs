@@ -274,7 +274,7 @@ impl SemanticAnalyzer {
                             && ident
                                 .chars()
                                 .next()
-                                .map_or(false, |c| c.is_alphabetic() || c == '_')
+                                .is_some_and(|c| c.is_alphabetic() || c == '_')
                         {
                             let name_id = self.interner.intern(ident);
                             let span = node_span(&target);

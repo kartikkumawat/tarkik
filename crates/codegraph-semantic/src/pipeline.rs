@@ -214,7 +214,6 @@ impl SemanticPipeline {
         rayon::scope(|s| {
             for _ in 0..num_workers {
                 let rx = rx.clone();
-                let repo_root = repo_root;
                 let shared_results = &shared_results;
                 let registry = &self.registry;
                 let pool = &self.pool;

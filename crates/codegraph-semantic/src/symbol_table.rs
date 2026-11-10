@@ -42,14 +42,17 @@ pub struct SymbolRecord {
     pub docstring: Option<String>,
 }
 
+type ScopeKey = (FileId, ScopeId);
+type ScopeNameKey = (ScopeKey, StringId);
+
 struct TableInner {
     records: HashMap<SymbolId, SymbolRecord>,
     by_name: HashMap<StringId, SmallVec<[SymbolId; 2]>>,
     by_qualified_name: HashMap<StringId, SymbolId>,
     by_file: HashMap<FileId, Vec<SymbolId>>,
-    by_scope: HashMap<(FileId, ScopeId), SmallVec<[SymbolId; 4]>>,
+    by_scope: HashMap<ScopeKey, SmallVec<[SymbolId; 4]>>,
     by_file_and_name: HashMap<(FileId, StringId), SmallVec<[SymbolId; 2]>>,
-    by_scope_and_name: HashMap<((FileId, ScopeId), StringId), SmallVec<[SymbolId; 2]>>,
+    by_scope_and_name: HashMap<ScopeNameKey, SmallVec<[SymbolId; 2]>>,
 }
 
 impl TableInner {

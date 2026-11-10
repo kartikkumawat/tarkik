@@ -198,7 +198,7 @@ def background_ingest(source_url: str, retries: int = 3) -> bool:
     // 9. Ignored and Peripheral files
     fs::write(root.join("node_modules/react/index.js"), "module.exports = {};").unwrap();
     fs::write(root.join(".git/objects/dummy"), "commit_data").unwrap();
-    fs::write(root.join("assets/banner.png"), &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+    fs::write(root.join("assets/banner.png"), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
     fs::write(root.join("README.md"), "# Project Sandbox").unwrap();
 }
 

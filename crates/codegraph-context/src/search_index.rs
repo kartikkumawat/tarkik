@@ -187,13 +187,7 @@ impl SearchIndex {
 
         let query = query_parser.parse_query(trimmed).or_else(|_| {
             // Fallback: escape special query chars and query as terms
-            let sanitized = trimmed
-                .replace(':', " ")
-                .replace('+', " ")
-                .replace('-', " ")
-                .replace('(', " ")
-                .replace(')', " ")
-                .replace('^', " ");
+            let sanitized = trimmed.replace([':', '+', '-', '(', ')', '^'], " ");
             query_parser.parse_query(&sanitized)
         })?;
 

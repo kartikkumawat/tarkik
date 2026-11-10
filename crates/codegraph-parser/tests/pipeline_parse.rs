@@ -179,7 +179,7 @@ def broken_syntax(
     let parsed = parser.parse(broken_code).unwrap();
     assert!(parsed.has_errors());
     assert!(parsed.syntax_health() < 1.0);
-    assert!(parsed.syntax_errors.len() >= 1);
+    assert!(!parsed.syntax_errors.is_empty());
 
     // Ensure the valid function was still extracted despite later syntax error
     let valid_fn = parsed

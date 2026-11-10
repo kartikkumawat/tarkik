@@ -126,7 +126,7 @@ impl RepositoryScanner {
 
             Box::new(move |entry_res| {
                 if let Ok(entry) = entry_res {
-                    let is_file = entry.file_type().map_or(false, |ft| ft.is_file());
+                    let is_file = entry.file_type().is_some_and(|ft| ft.is_file());
                     if is_file {
                         if let Ok(metadata) = entry.metadata() {
                             let size = metadata.len();
@@ -201,7 +201,7 @@ impl RepositoryScanner {
 
             Box::new(move |entry_res| {
                 if let Ok(entry) = entry_res {
-                    let is_file = entry.file_type().map_or(false, |ft| ft.is_file());
+                    let is_file = entry.file_type().is_some_and(|ft| ft.is_file());
                     if is_file {
                         if let Ok(metadata) = entry.metadata() {
                             let size = metadata.len();
