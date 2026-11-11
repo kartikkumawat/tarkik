@@ -1,0 +1,29 @@
+[package]
+name = "tarkik-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Phase 8 Tantivy BM25 Full-Text & Lexical Search Index and Context Budget Engine for the Tarkik Engine"
+
+[dependencies]
+tarkik-core.workspace = true
+tarkik-semantic.workspace = true
+tarkik-graph.workspace = true
+tarkik-storage.workspace = true
+tarkik-incremental.workspace = true
+
+tantivy.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

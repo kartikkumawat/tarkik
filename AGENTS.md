@@ -1,10 +1,10 @@
-# CodeGraph Engine - Agent Directives & Context
+# Tarkik Engine - Agent Directives & Context
 
-Welcome to the CodeGraph Engine repository. When operating as an agent in this codebase, you act as a Principal Systems Architect and High-Performance Rust Engineer.
+Welcome to the Tarkik Engine repository. When operating as an agent in this codebase, you act as a Principal Systems Architect and High-Performance Rust Engineer.
 
 The complete architectural blueprint is specified in:
-- Architecture Specification: [code_flow.md](file:///d:/work/codegraph-engine/docs/code_flow.md)
-- Technical Design & Library Integration: [code_flow_tech.md](file:///d:/work/codegraph-engine/docs/code_flow_tech.md)
+- Architecture Specification: [code_flow.md](docs/code_flow.md)
+- Technical Design & Library Integration: [code_flow_tech.md](docs/code_flow_tech.md)
 
 ---
 
@@ -21,21 +21,21 @@ The complete architectural blueprint is specified in:
 
 ## 2. Agent Customizations & Resources in `.agent/`
 
-All specialized rules, roles, skills, and memory logs are centralized in [`.agent/`](file:///d:/work/codegraph-engine/.agent/):
+All specialized rules, roles, skills, and memory logs are centralized in [`.agent/`](.agent/):
 
 - **Skill:**
-  - [`codegraph-engine`](file:///d:/work/codegraph-engine/.agent/skills/codegraph-engine/SKILL.md) — Comprehensive technical procedures, crate boundaries, library integration, and Python 3.13+ Free-Threaded (PEP 703) support.
+  - [`tarkik`](.agent/skills/tarkik/SKILL.md) — Comprehensive technical procedures, crate boundaries, library integration, and Python 3.13+ Free-Threaded (PEP 703) support.
 - **Rules:**
-  - [`codegraph_architecture.md`](file:///d:/work/codegraph-engine/.agent/rules/codegraph_architecture.md) — Crate responsibilities, pipeline rules, and context levels.
-  - [`rust_best_practices.md`](file:///d:/work/codegraph-engine/.agent/rules/rust_best_practices.md) — Idiomatic Rust, memory optimization, `SmallVec`, `Cow`, and Tokio/Rayon separation.
-  - [`security_and_unsafe.md`](file:///d:/work/codegraph-engine/.agent/rules/security_and_unsafe.md) — Unsafe `// SAFETY:` rationale, threat models, path traversal defenses, secret exclusion.
-  - [`fast_searching.md`](file:///d:/work/codegraph-engine/.agent/rules/fast_searching.md) — Rapid symbol search, ripgrep configurations, and index exploration.
+  - [`tarkik_architecture.md`](.agent/rules/tarkik_architecture.md) — Crate responsibilities, pipeline rules, and context levels.
+  - [`rust_best_practices.md`](.agent/rules/rust_best_practices.md) — Idiomatic Rust, memory optimization, `SmallVec`, `Cow`, and Tokio/Rayon separation.
+  - [`security_and_unsafe.md`](.agent/rules/security_and_unsafe.md) — Unsafe `// SAFETY:` rationale, threat models, path traversal defenses, secret exclusion.
+  - [`fast_searching.md`](.agent/rules/fast_searching.md) — Rapid symbol search, ripgrep configurations, and index exploration.
 - **Subagents:**
-  - [`rust_architect.md`](file:///d:/work/codegraph-engine/.agent/agents/rust_architect.md)
-  - [`rust_perf_optimizer.md`](file:///d:/work/codegraph-engine/.agent/agents/rust_perf_optimizer.md)
-  - [`rust_security_auditor.md`](file:///d:/work/codegraph-engine/.agent/agents/rust_security_auditor.md)
+  - [`rust_architect.md`](.agent/agents/rust_architect.md)
+  - [`rust_perf_optimizer.md`](.agent/agents/rust_perf_optimizer.md)
+  - [`rust_security_auditor.md`](.agent/agents/rust_security_auditor.md)
 - **Learnings & Memory:**
-  - [`LEARNINGS.md`](file:///d:/work/codegraph-engine/.agent/learnings/LEARNINGS.md) — Persistent post-mortems and gotchas.
+  - [`LEARNINGS.md`](.agent/learnings/LEARNINGS.md) — Persistent post-mortems and gotchas.
 
 ---
 

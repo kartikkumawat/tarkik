@@ -1,0 +1,29 @@
+[package]
+name = "tarkik-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "High-performance persistence, WAL SQLite storage, Zstandard snapshots, and revision deltas for Tarkik Engine"
+
+[dependencies]
+tarkik-core.workspace = true
+tarkik-filesystem.workspace = true
+tarkik-graph.workspace = true
+tarkik-semantic.workspace = true
+
+rusqlite.workspace = true
+zstd.workspace = true
+blake3.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+

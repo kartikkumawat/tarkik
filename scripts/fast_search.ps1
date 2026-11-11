@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Ultra-Fast Code & Symbol Search Utility for CodeGraph Engine (Rust & Multi-Language)
+    Ultra-Fast Code & Symbol Search Utility for Tarkik Engine (Rust & Multi-Language)
 .DESCRIPTION
     Leverages ripgrep with pre-tuned configurations to quickly find definitions,
     unsafe usages, async tasks, queries, and symbols across the codebase.

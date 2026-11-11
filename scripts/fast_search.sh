@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fast Code & Symbol Search Utility for CodeGraph Engine (Rust & Multi-Language)
+# Fast Code & Symbol Search Utility for Tarkik Engine (Rust & Multi-Language)
 set -euo pipefail
 
 usage() {

@@ -1,0 +1,25 @@
+[package]
+name = "tarkik-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "High-performance directed call graph and code relationship engine using Petgraph StableGraph backend"
+
+[dependencies]
+tarkik-core = { workspace = true }
+tarkik-semantic = { workspace = true }
+petgraph = { workspace = true }
+smallvec = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+rayon = { workspace = true }
+parking_lot = { workspace = true }
+
+[dev-dependencies]
+tarkik-language = { workspace = true }
+tempfile = { workspace = true }

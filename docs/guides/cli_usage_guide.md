@@ -1,7 +1,7 @@
-# CodeGraph CLI: Developer & Operator Usage Guide
+# Tarkik CLI: Developer & Operator Usage Guide
 
-**Binary:** `codegraph` / `codegraph.exe`  
-**Crate:** `apps/codegraph-cli`  
+**Binary:** `tarkik` / `tarkik.exe`  
+**Crate:** `apps/tarkik-cli`  
 **Target Languages:** Polyglot (Rust, Python, extensible via Tree-sitter)  
 **Version:** 0.1.0  
 
@@ -9,7 +9,7 @@
 
 ## 1. Overview
 
-`codegraph` is the command-line interface for the **CodeGraph Engine**. It runs the complete 5-phase static analysis pipeline directly from your terminal or CI/CD environment:
+`tarkik` is the command-line interface for the **Tarkik Engine**. It runs the complete 5-phase static analysis pipeline directly from your terminal or CI/CD environment:
 
 1. **Phase 1: Streaming Filesystem Scan & Cryptographic Hashing** (BLAKE3)
 2. **Phase 2: Multi-Threaded AST Parsing** (Tree-sitter ParserPool)
@@ -28,20 +28,20 @@ The CLI provides immediate structural feedback on code health, dependency coupli
 - **C Compiler (Windows):** MSVC Build Tools (`cl.exe`, `link.exe`) or `rust-lld`
 
 ### Building the Release Binary
-Run from the root of the `codegraph-engine` workspace:
+Run from the root of the `tarkik` workspace:
 
 ```bash
 # Build optimized release binary
-cargo build --release -p codegraph-cli
+cargo build --release -p tarkik-cli
 
 # Binary will be located at:
-# Windows: target/release/codegraph.exe
-# Linux/macOS: target/release/codegraph
+# Windows: target/release/tarkik.exe
+# Linux/macOS: target/release/tarkik
 ```
 
 ### Fast Development Run
 ```bash
-cargo run -p codegraph-cli -- [OPTIONS] [TARGET_PATH]
+cargo run -p tarkik-cli -- [OPTIONS] [TARGET_PATH]
 ```
 
 ---
@@ -50,8 +50,8 @@ cargo run -p codegraph-cli -- [OPTIONS] [TARGET_PATH]
 
 ```text
 Usage:
-  codegraph [TARGET_DIRECTORY] [--persist]
-  codegraph impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
+  tarkik [TARGET_DIRECTORY] [--persist]
+  tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
 ```
 
 ### Arguments & Options
@@ -59,8 +59,8 @@ Usage:
 | Parameter | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `TARGET_DIRECTORY` | Positional | `.` (Current Directory) | Absolute or relative path to the repository root to be analyzed. |
-| `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/codegraph-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
-| `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.codegraph/codegraph.db`. |
+| `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/tarkik-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
+| `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.tarkik/tarkik.db`. |
 | `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
 
 ---
@@ -71,26 +71,26 @@ Usage:
 Runs the full pipeline entirely in RAM without creating any disk artifacts:
 
 ```bash
-cargo run -p codegraph-cli -- .
+cargo run -p tarkik-cli -- .
 ```
 
 ### Example 2: Analyzing an External Repository with SQLite Persistence
 Analyzes an external Python or Rust project and saves a durable checkpoint to disk:
 
 ```bash
-# Analyze a target Python backend and persist to .codegraph/codegraph.db
-cargo run -p codegraph-cli -- "D:\work\salon\backend\app" --persist
+# Analyze a target Python backend and persist to .tarkik/tarkik.db
+cargo run -p tarkik-cli -- "D:\work\salon\backend\app" --persist
 ```
 
 ### Example 3: Running Pre-Compiled Binary Directly
 ```powershell
 # Windows PowerShell
-.\target\release\codegraph.exe "C:\projects\my-rust-app" --persist
+.\target\release\tarkik.exe "C:\projects\my-rust-app" --persist
 ```
 
 ```bash
 # Linux / macOS Bash
-./target/release/codegraph /var/www/my-python-service --persist
+./target/release/tarkik /var/www/my-python-service --persist
 ```
 
 ### Example 4: Pre-Edit Change Impact Analysis (For AI Agents & Engineers)
@@ -98,23 +98,23 @@ Calculates the transitive blast radius and recommended tests before modifying a 
 
 ```powershell
 # Analyze blast radius of modifying a method
-.\target\release\codegraph.exe impact save_snapshot "D:\work\codegraph-engine"
+.\target\release\tarkik.exe impact save_snapshot "D:\work\tarkik"
 
 # Analyze impact on an entire source file
-.\target\release\codegraph.exe impact "crates/codegraph-storage/src/db.rs" "D:\work\codegraph-engine"
+.\target\release\tarkik.exe impact "crates/tarkik-storage/src/db.rs" "D:\work\tarkik"
 ```
 
 ---
 
 ## 5. Understanding the CLI Output
 
-When `codegraph` executes, it prints a real-time structural summary report:
+When `tarkik` executes, it prints a real-time structural summary report:
 
 ```text
 ============================================================
- CodeGraph Engine v0.1.0 - Full-Stack 5-Phase Pipeline
+ Tarkik Engine v0.1.0 - Full-Stack 5-Phase Pipeline
  Target Repository: D:\work\salon\backend\app
- Storage Mode:      Persistent WAL SQLite -> .\.codegraph\codegraph.db
+ Storage Mode:      Persistent WAL SQLite -> .\.tarkik\tarkik.db
 ============================================================
 Phase 1 (Filesystem):  167 files discovered in 528.81ms
 Phase 2 (AST Parser):  123 source files parsed in 528.71ms
@@ -173,7 +173,7 @@ Total elapsed time:    814.83ms
 ### GitHub Actions Workflow Example
 
 ```yaml
-name: CodeGraph Architectural Audit
+name: Tarkik Architectural Audit
 
 on: [push, pull_request]
 
@@ -186,16 +186,16 @@ jobs:
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build CodeGraph CLI
-        run: cargo build --release -p codegraph-cli
+      - name: Build Tarkik CLI
+        run: cargo build --release -p tarkik-cli
 
       - name: Run Repository Architecture Scan
-        run: ./target/release/codegraph . --persist
+        run: ./target/release/tarkik . --persist
 
-      - name: Upload CodeGraph Checkpoint Artifact
+      - name: Upload Tarkik Checkpoint Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: codegraph-database
-          path: .codegraph/codegraph.db
+          name: tarkik-database
+          path: .tarkik/tarkik.db
 ```
 

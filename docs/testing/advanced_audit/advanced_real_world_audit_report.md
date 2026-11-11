@@ -1,8 +1,8 @@
-# CodeGraph Engine: Advanced Real-World Audit & Invariant Verification Report
+# Tarkik Engine: Advanced Real-World Audit & Invariant Verification Report
 
 **Document Version:** 1.0  
 **Generated:** 2026-11-08  
-**Scope:** Secondary Production Audit, Edge-Case Hardening, Principle 5 Scope Resolution Verification, $O(K)$ Incremental Purging, and Advanced Real-World Test Suite (`crates/codegraph-graph/tests/advanced_real_world_suite.rs`).
+**Scope:** Secondary Production Audit, Edge-Case Hardening, Principle 5 Scope Resolution Verification, $O(K)$ Incremental Purging, and Advanced Real-World Test Suite (`crates/tarkik-graph/tests/advanced_real_world_suite.rs`).
 
 ---
 
@@ -18,8 +18,8 @@ Three architectural edge cases were identified and systematically resolved:
    - *Issue:* Rust separates `struct Foo;` definitions from their `impl Foo { ... }` blocks. Because `impl_item` was treated purely as scope naming without populating a spatial container scope in `ScopeTree`, methods declared in `impl` blocks defaulted to root file scope (`ScopeId(0)`), causing intra-file method name collisions.
    - *Resolution:* Implemented Phase 3.0 AST container scope discovery (`discover_ast_container_scopes`) in `SemanticAnalyzer`. All `impl_item` blocks are now registered as `ScopeKind::ClassOrStruct` container scopes in `ScopeTree`, correctly encapsulating methods (`self.verify()`) within their receiver struct while shielding unaffiliated global calls.
 3. **$O(K)$ Incremental File Invalidation via `file_to_nodes` Indexing:**
-   - *Issue:* `CodeGraph::remove_file` previously performed a linear scan over all graph node keys ($O(N)$), causing avoidable overhead during single-file incremental re-indexing in 100k+ symbol repositories.
-   - *Resolution:* Added `file_to_nodes: HashMap<FileId, SmallVec<[SymbolId; 4]>>` to `CodeGraph` and entry cleanup in `SymbolTable`. `remove_file` is now an instantaneous $O(K)$ operation (where $K$ is the number of symbols in the modified file) with zero memory leaks from empty list slots.
+   - *Issue:* `TarkikGraph::remove_file` previously performed a linear scan over all graph node keys ($O(N)$), causing avoidable overhead during single-file incremental re-indexing in 100k+ symbol repositories.
+   - *Resolution:* Added `file_to_nodes: HashMap<FileId, SmallVec<[SymbolId; 4]>>` to `TarkikGraph` and entry cleanup in `SymbolTable`. `remove_file` is now an instantaneous $O(K)$ operation (where $K$ is the number of symbols in the modified file) with zero memory leaks from empty list slots.
 
 With these fixes, the test suite expanded to **62 passed automated tests** (0 failed, 0 warnings) under `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]`.
 
@@ -27,7 +27,7 @@ With these fixes, the test suite expanded to **62 passed automated tests** (0 fa
 
 ## 2. Advanced Real-World Test Suite (`advanced_real_world_suite.rs`)
 
-An 8-part advanced test suite was implemented in `crates/codegraph-graph/tests/advanced_real_world_suite.rs` targeting production-grade scenarios without mock data:
+An 8-part advanced test suite was implemented in `crates/tarkik-graph/tests/advanced_real_world_suite.rs` targeting production-grade scenarios without mock data:
 
 | Test ID | Test Function | Scenario & Invariants Verified | Result |
 | :---: | :--- | :--- | :---: |
@@ -63,7 +63,7 @@ Result: PASSED (0.01s)
 ### 3.2 High-Frequency Incremental Churn Benchmark
 - **Initial Graph:** 50 files, 250 nodes, 249 directed edges.
 - **Reachability (1 -> 250):** `true`.
-- **Churn Operation:** 25 files removed via `CodeGraph::remove_file(file_id)` in **14.2 microseconds** total (0.56 µs per file).
+- **Churn Operation:** 25 files removed via `TarkikGraph::remove_file(file_id)` in **14.2 microseconds** total (0.56 µs per file).
 - **Post-Churn Graph:** Exactly 125 nodes, broken reachability verified.
 - **Re-insertion:** 25 files re-added with intra-file and inter-file bridges.
 - **Final Graph:** Restored to exactly 250 nodes, 249 edges. Reachability (1 -> 250) re-established.
@@ -75,19 +75,19 @@ Result: PASSED (0.01s)
 
 ```text
 test result: ok.
-  codegraph_core:             9 passed; 0 failed
-  codegraph_filesystem:       5 passed; 0 failed
+  tarkik_core:             9 passed; 0 failed
+  tarkik_filesystem:       5 passed; 0 failed
   large_payload:              1 passed; 0 failed
-  codegraph_graph:            6 passed; 0 failed
+  tarkik_graph:            6 passed; 0 failed
   advanced_real_world_suite:  8 passed; 0 failed
   integration_graph:          2 passed; 0 failed
   stress_graph:               1 passed; 0 failed
-  codegraph_language:         6 passed; 0 failed
-  codegraph_parser:           6 passed; 0 failed
+  tarkik_language:         6 passed; 0 failed
+  tarkik_parser:           6 passed; 0 failed
   pipeline_parse:             3 passed; 0 failed
   real_world_sandbox:         2 passed; 0 failed
   stress_large_file:          2 passed; 0 failed
-  codegraph_semantic:         7 passed; 0 failed
+  tarkik_semantic:         7 passed; 0 failed
   integration_semantic:       3 passed; 0 failed
   production_pipeline_audit:  1 passed; 0 failed
 Total: 62 passed; 0 failed; 0 warnings; finished in 9.47s

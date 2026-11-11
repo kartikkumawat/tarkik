@@ -1,6 +1,6 @@
-# Agent Knowledge & Learnings Log - CodeGraph Engine
+# Agent Knowledge & Learnings Log - Tarkik Engine
 
-This document serves as the persistent memory and institutional knowledge base for agents and developers working on CodeGraph Engine. Every significant architectural pitfall, compiler hurdle, concurrency hazard, or performance discovery must be recorded here.
+This document serves as the persistent memory and institutional knowledge base for agents and developers working on Tarkik Engine. Every significant architectural pitfall, compiler hurdle, concurrency hazard, or performance discovery must be recorded here.
 
 ---
 
@@ -22,7 +22,7 @@ This document serves as the persistent memory and institutional knowledge base f
 - **Problem:** Deeply nested code constructs (e.g. 5,000 nested parentheses or binary expressions) cause stack overflow crashes during recursive AST node traversal.
 - **Root Cause:** Tree-sitter's C runtime constructs the tree, but recursive Rust visitor patterns allocate stack frames linearly with depth. On Windows/Linux, standard thread stacks (1MB - 2MB) exhaust quickly.
 - **Solution & Idiom:** Avoid naive recursion when visiting AST nodes. Use an iterative traversal loop backed by an explicit heap-allocated `Vec<Node<'tree>>` or enforce an explicit `recursion_depth <= 256` guard counter that aborts gracefully.
-- **Inferred Rule:** All AST traversal in `codegraph-parser` must be iterative with heap-allocated stacks or strictly depth-bounded.
+- **Inferred Rule:** All AST traversal in `tarkik-parser` must be iterative with heap-allocated stacks or strictly depth-bounded.
 
 ---
 
@@ -86,7 +86,7 @@ This document serves as the persistent memory and institutional knowledge base f
 - **Problem:** SQLite `database is locked (busy)` errors occurred during parallel reads and writes.
 - **Root Cause:** Default journal mode (DELETE) locks the entire database file during writes.
 - **Solution & Idiom:** Execute `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;` on connection setup. WAL mode allows concurrent readers alongside a single writer.
-- **Inferred Rule:** All SQLite connections in `codegraph-storage` must initialize with WAL mode and appropriate busy timeouts.
+- **Inferred Rule:** All SQLite connections in `tarkik-storage` must initialize with WAL mode and appropriate busy timeouts.
 
 ---
 
@@ -101,6 +101,6 @@ This document serves as the persistent memory and institutional knowledge base f
 ### [2026-11-08] [PARSER] Thread-Safe Multi-Core AST Parsing via ParserPool
 - **Problem:** `tree_sitter::Parser` is not thread-safe (`!Sync`) and allocating a new parser per file in Rayon work-stealing loops causes redundant C memory allocations.
 - **Root Cause:** Tree-sitter's internal C state requires thread-exclusive access and non-trivial allocation overhead per parser instance.
-- **Solution & Idiom:** Wrap parsers in a language-indexed `ParserPool` using `parking_lot::Mutex<Vec<CodeGraphParser>>`. Worker threads checkout a warm parser in $O(1)$ and return it after AST construction.
+- **Solution & Idiom:** Wrap parsers in a language-indexed `ParserPool` using `parking_lot::Mutex<Vec<TarkikParser>>`. Worker threads checkout a warm parser in $O(1)$ and return it after AST construction.
 - **Inferred Rule:** Always use `ParserPool::with_parser` or thread-local storage for parallel AST parsing.
 

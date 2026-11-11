@@ -1,8 +1,8 @@
-# CodeGraph Engine - Phase 7: Incremental Computation & Invalidation Runtime Report
+# Tarkik Engine - Phase 7: Incremental Computation & Invalidation Runtime Report
 
 **Date:** 2026-11-09  
 **Status:** COMPLETE, OPTIMIZED & EXHAUSTIVELY VERIFIED  
-**Crate:** [`crates/codegraph-incremental`](file:///d:/work/codegraph-engine/crates/codegraph-incremental)  
+**Crate:** [`crates/tarkik-incremental`](crates/tarkik-incremental)  
 **Lead Architect:** Principal Systems Architect & AI Pair-Programming Assistant  
 **Quality Standards:** `#![forbid(unsafe_code)]`, `#![warn(missing_docs)]`, 0 compiler warnings, 108 passing workspace tests  
 
@@ -10,10 +10,10 @@
 
 ## 1. Executive Summary
 
-Phase 7 implements the **Incremental Computation & Invalidation Runtime** for the CodeGraph Engine, fulfilling **Principle 3: Analysis must be incremental**:
+Phase 7 implements the **Incremental Computation & Invalidation Runtime** for the Tarkik Engine, fulfilling **Principle 3: Analysis must be incremental**:
 > *"Modifying one function only updates affected components; full rescans are forbidden for edits."*
 
-By leveraging Tree-sitter's dirty-node re-use, Salsa early-cutoff invalidation algorithms, spatial range diffing, and Symbol ID identity preservation, CodeGraph Engine achieves **sub-millisecond reactive updates**:
+By leveraging Tree-sitter's dirty-node re-use, Salsa early-cutoff invalidation algorithms, spatial range diffing, and Symbol ID identity preservation, Tarkik Engine achieves **sub-millisecond reactive updates**:
 - **Incremental parse latency:** **< 2.0 ms** for typical source edits.
 - **Simulated keystroke churn latency:** **0.189 ms (189 µs)** average across 30 sequential edits (**> 5,200 edits/sec**).
 - **100-Cycle Heavy Churn Stress:** **0.433 ms (433 µs)** average across 100 sequential edits (**> 2,300 edits/sec**).
@@ -49,7 +49,7 @@ By leveraging Tree-sitter's dirty-node re-use, Salsa early-cutoff invalidation a
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
 │ 3. Salsa Early-Cutoff Decision Engine (runtime.rs)                                          │
 │    • If requires_cross_file_invalidation() == false:                                        │
-│        -> Update node span in CodeGraph; keep all incoming/outgoing call edges intact       │
+│        -> Update node span in TarkikGraph; keep all incoming/outgoing call edges intact       │
 │    • If requires_cross_file_invalidation() == true:                                         │
 │        -> Invalidate modified edges, clear outgoing calls, preserve callers to stable IDs   │
 └────────────────────────────────────────────────┬────────────────────────────────────────────┘
@@ -74,7 +74,7 @@ By leveraging Tree-sitter's dirty-node re-use, Salsa early-cutoff invalidation a
 | **`TC-INCR-03`** | `test_incr_03_early_cutoff` | Modifying internal function logic updates span in-place and preserves cross-file caller edges without re-resolution. | **0.88 ms** (PASS) |
 | **`TC-INCR-04`** | `test_incr_04_signature_modification` | Adding parameters to a function signature correctly flags cross-file invalidation and updates delta. | **1.45 ms** (PASS) |
 | **`TC-INCR-05`** | `test_incr_05_symbol_addition` | Adding a new function declaration registers symbols and promotes references. | **1.62 ms** (PASS) |
-| **`TC-INCR-06`** | `test_incr_06_symbol_removal` | Deleting a function declaration removes nodes from `CodeGraph` and `SymbolTable` with 0 dangling pointers. | **1.30 ms** (PASS) |
+| **`TC-INCR-06`** | `test_incr_06_symbol_removal` | Deleting a function declaration removes nodes from `TarkikGraph` and `SymbolTable` with 0 dangling pointers. | **1.30 ms** (PASS) |
 | **`TC-INCR-07`** | `test_incr_07_freshness_lifecycle` | Validates complete status transitions: `Pending` $\to$ `SyntaxUpdated` $\to$ `SemanticAnalysisPending` $\to$ `Complete`. | **0.42 ms** (PASS) |
 | **`TC-INCR-08`** | `test_incr_08_churn_stress` | High-frequency simulated editor typing churn across 30 sequential edits. | **0.189 ms avg** (PASS) |
 | **`TC-INCR-09`** | `test_incr_09_python_incremental_reparsing` | Python indentation-sensitive incremental parsing: class/method early cutoff and dynamic method addition. | **0.65 ms** (PASS) |
@@ -88,7 +88,7 @@ By leveraging Tree-sitter's dirty-node re-use, Salsa early-cutoff invalidation a
 
 1. **Symbol ID Identity Preservation & Ghost Node Elimination:**
    - *Problem:* In earlier revisions, re-running semantic analysis during an edit allocated new `SymbolId`s for all symbols in the file. When combined with in-place graph updates, this created orphaned ghost nodes and duplicated symbols in the symbol table across typing churn.
-   - *Fix:* Implemented `analyze_file_incremental` in `crates/codegraph-semantic/src/analyzer.rs`. It matches existing declarations by qualified name and kind, strictly reusing the existing `SymbolId`. Node count in `CodeGraph` and symbol count in `SymbolTable` remain perfectly constant across 100+ edits.
+   - *Fix:* Implemented `analyze_file_incremental` in `crates/tarkik-semantic/src/analyzer.rs`. It matches existing declarations by qualified name and kind, strictly reusing the existing `SymbolId`. Node count in `TarkikGraph` and symbol count in `SymbolTable` remain perfectly constant across 100+ edits.
 
 2. **Idempotent Symbol Table & Clean Node Pruning:**
    - *Optimization:* Updated `SymbolTable::insert` to be idempotent, deduplicating IDs across `by_name`, `by_file`, and `by_scope` indexes. Added `SymbolTable::remove_symbol` to cleanly purge removed declarations.
@@ -98,10 +98,10 @@ By leveraging Tree-sitter's dirty-node re-use, Salsa early-cutoff invalidation a
    - *Fix:* Integrated Tree-sitter's `changed_ranges` into symbol diffing. Any range intersecting a symbol's span marks it as `BodyModified`, ensuring accurate early-cutoff classification even when character counts are identical.
 
 4. **Outgoing Edge Pruning on Re-Analysis:**
-   - *Optimization:* Added `remove_outgoing_edges` in `CompactAdjacencyIndex` and `CodeGraph`. When a file's references are re-ingested, only its outgoing calls are cleared and updated; incoming caller edges from other files remain untouched.
+   - *Optimization:* Added `remove_outgoing_edges` in `CompactAdjacencyIndex` and `TarkikGraph`. When a file's references are re-ingested, only its outgoing calls are cleared and updated; incoming caller edges from other files remain untouched.
 
 5. **Single-Pass Parsing:**
-   - *Optimization:* Replaced double parse invocation (raw Tree-sitter + CodeGraphParser) with a single `CodeGraphParser::parse_incremental(&new, Some(&old_tree))` call, reducing parsing latency by 50%.
+   - *Optimization:* Replaced double parse invocation (raw Tree-sitter + TarkikParser) with a single `TarkikParser::parse_incremental(&new, Some(&old_tree))` call, reducing parsing latency by 50%.
 
 ---
 

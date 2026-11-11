@@ -1,0 +1,24 @@
+[package]
+name = "tarkik-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tree-sitter parser runtime, iterative heap AST traversal, and declaration extractor for Tarkik Engine"
+
+[dependencies]
+tarkik-core = { workspace = true }
+tarkik-filesystem = { workspace = true }
+tarkik-language = { workspace = true }
+thiserror = { workspace = true }
+tree-sitter = { workspace = true }
+smallvec = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+rayon = { workspace = true }
+crossbeam-channel = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

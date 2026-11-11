@@ -8,7 +8,7 @@
 
 ## 1. Executive Summary
 
-Phase 10 introduces the dedicated **`codegraph-impact`** crate and full ecosystem integration across **`apps/codegraph-mcp`**, **`crates/codegraph-python`**, and **`apps/codegraph-cli`**. 
+Phase 10 introduces the dedicated **`tarkik-impact`** crate and full ecosystem integration across **`apps/tarkik-mcp`**, **`crates/tarkik-python`**, and **`apps/tarkik-cli`**. 
 
 This system addresses one of the fundamental challenges in autonomous coding and AI pair programming:
 > *When an AI assistant or software developer modifies or refactors a function, file, or module, what are all the direct and transitive components that could break, what is the risk level, and what is the exact minimal test suite required to verify the change?*
@@ -48,10 +48,10 @@ flowchart TD
     
     M --> N1["MCP Server (analyze_change_impact)"]
     M --> N2["Python SDK (engine.analyze_impact)"]
-    M --> N3["Developer CLI (codegraph impact)"]
+    M --> N3["Developer CLI (tarkik impact)"]
 ```
 
-### 2.1 Crate Architecture (`crates/codegraph-impact`)
+### 2.1 Crate Architecture (`crates/tarkik-impact`)
 
 - **`types.rs`**:
   - `ImpactSeverity`: `Local`, `Subsystem`, `Breaking`.
@@ -64,7 +64,7 @@ flowchart TD
   - Heuristics inspecting symbol names (`test_...`, `Test...`), file paths (`tests/`, `*_test.rs`, `*_test.py`), annotations (`#[test]`, `#[tokio::test]`, `@pytest`), and docstrings.
   - Generates framework-specific runner strings and unified batch commands.
 - **`analyzer.rs`**:
-  - Lock-free, pre-indexed `ImpactAnalyzer` traversing `CodeGraph` reverse adjacency tables.
+  - Lock-free, pre-indexed `ImpactAnalyzer` traversing `TarkikGraph` reverse adjacency tables.
   - Evaluates cycles and recursion via `detect_recursion` and `detect_cycles`.
   - Computes calibrated risk score:
     $$\text{Risk} = \text{clamp}\Big(\text{Base}(\text{Severity}) + \text{CallerScore} + \text{FileSpread} + \text{CyclePenalty} + \text{TestMod}, 0.0, 100.0\Big)$$
@@ -73,23 +73,23 @@ flowchart TD
 
 ## 3. Integration Across Subsystems
 
-### 3.1 MCP Server Integration (`apps/codegraph-mcp`)
+### 3.1 MCP Server Integration (`apps/tarkik-mcp`)
 Exposed tool `analyze_change_impact` (and alias `get_impact_analysis`):
 - **Inputs:** `symbol_name` (string, optional), `file_path` (string, optional), `max_depth` (integer, default: 5, max: 20).
 - **Output:** Structured JSON containing blast severity, risk score, caller lists with hop depths, affected tests with runnable commands, and recommended test suite command.
-- Verified in `apps/codegraph-mcp/tests/integration_mcp.rs`.
+- Verified in `apps/tarkik-mcp/tests/integration_mcp.rs`.
 
-### 3.2 Python SDK Integration (`crates/codegraph-python`)
-Exposed native Python methods on `CodeGraphEngine`:
+### 3.2 Python SDK Integration (`crates/tarkik-python`)
+Exposed native Python methods on `TarkikEngine`:
 - `engine.analyze_impact(symbol_name: str, max_depth: int = 5) -> ImpactReport`
 - `engine.analyze_file_impact(file_path: str, max_depth: int = 5) -> FileImpactReport`
 - Full `py.allow_threads` cooperative yield ensuring zero GIL contention on Python 3.13+ Free-Threaded (PEP 703) runtimes.
-- Added PEP 561 / PEP 695 type stubs in `python/codegraph/codegraph.pyi`.
+- Added PEP 561 / PEP 695 type stubs in `python/tarkik/tarkik.pyi`.
 
-### 3.3 Developer CLI Integration (`apps/codegraph-cli`)
+### 3.3 Developer CLI Integration (`apps/tarkik-cli`)
 Exposed CLI subcommand:
 ```bash
-codegraph impact <symbol_or_path> [repo_path]
+tarkik impact <symbol_or_path> [repo_path]
 ```
 Outputs colored terminal tables displaying blast severity, risk rating, callers by hop depth, and the executable recommended test command.
 
@@ -97,23 +97,23 @@ Outputs colored terminal tables displaying blast severity, risk rating, callers 
 
 ## 4. Live Repository Verification Benchmark
 
-Executed directly on the actual `codegraph-engine` repository itself (105 source files, 20,711 lines of Rust code):
+Executed directly on the actual `tarkik` repository itself (105 source files, 20,711 lines of Rust code):
 
 ```
 Target Query:         save_snapshot
 Target Symbol:         save_snapshot (method)
 Qualified Name:        StorageEngine::save_snapshot
-Enclosing File:        crates/codegraph-storage/src/db.rs
+Enclosing File:        crates/tarkik-storage/src/db.rs
 Declared Visibility:   Public
 Blast Severity:        BREAKING
 Risk Score:            75.0 / 100.0
 Direct Callers (d=1):  4
- - main in apps/codegraph-cli/src/main.rs
- - initialize in apps/codegraph-mcp/src/state.rs
- - open in crates/codegraph-python/src/engine.rs
- - test_snapshot_creation_compression_roundtrip in crates/codegraph-storage/tests/integration_storage.rs
+ - main in apps/tarkik-cli/src/main.rs
+ - initialize in apps/tarkik-mcp/src/state.rs
+ - open in crates/tarkik-python/src/engine.rs
+ - test_snapshot_creation_compression_roundtrip in crates/tarkik-storage/tests/integration_storage.rs
 Transitive Callers:    22 callers across 4 crates
-Affected Tests:        21 tests identified across codegraph-storage, codegraph-python, codegraph-mcp
+Affected Tests:        21 tests identified across tarkik-storage, tarkik-python, tarkik-mcp
 Impact Latency:        7.55 ms
 RECOMMENDED TEST COMMAND:
   > cargo test test_snapshot_creation_compression_roundtrip test_py_01_engine_initialization_and_overview test_py_02_bm25_symbol_search test_py_03_call_graph_traversal test_py_04_context_bundle_progressive_budget test_py_05_source_code_and_path_security test_py_06_file_context test_py_07_incremental_update_salsa_cutoff test_py_08_concurrent_pep703_multithreading test_py_09_analyze_change_impact_and_test_linkage test_mcp_handshake_and_ping test_mcp_tools_list test_mcp_tool_get_project_overview test_mcp_tool_search_symbols test_mcp_tool_get_file_context test_mcp_tool_get_function_context_and_call_graph test_mcp_tool_get_source_code_and_path_defense test_mcp_tool_build_context_token_budget test_mcp_tool_search_symbols_regex_and_or_conditions test_mcp_tool_grep_source test_mcp_tool_analyze_change_impact

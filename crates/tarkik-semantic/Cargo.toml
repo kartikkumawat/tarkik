@@ -1,0 +1,28 @@
+[package]
+name = "tarkik-semantic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Semantic analysis, lexical scope hierarchy, symbol indexing, and reference resolution for Tarkik Engine"
+
+[dependencies]
+tarkik-core.workspace = true
+tarkik-filesystem.workspace = true
+tarkik-language.workspace = true
+tarkik-parser.workspace = true
+tree-sitter.workspace = true
+
+crossbeam-channel.workspace = true
+smallvec.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

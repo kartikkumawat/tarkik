@@ -5,12 +5,12 @@ import sys
 
 def main():
     print("=" * 70)
-    print("CodeGraph MCP Advanced Multi-Predicate Search & Grep Live Evaluation")
-    print("Target Repository: D:\\work\\codegraph-engine (Real Production Code)")
+    print("Tarkik MCP Advanced Multi-Predicate Search & Grep Live Evaluation")
+    print("Target Repository: D:\\\\work\\\\tarkik (Real Production Code)")
     print("=" * 70)
 
     proc = subprocess.Popen(
-        ["target\\debug\\codegraph-mcp.exe", "."],
+        ["target\\debug\\tarkik-mcp.exe", "."],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -148,7 +148,7 @@ def main():
             "name": "grep_source",
             "arguments": {
                 "pattern": "PRAGMA\\s+journal_mode",
-                "path_filter": "crates/codegraph-storage"
+                "path_filter": "crates/tarkik-storage"
             }
         }
     }

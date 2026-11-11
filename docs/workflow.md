@@ -1,6 +1,6 @@
-# CodeGraph Engine – Complete System Workflow
+# Tarkik Engine – Complete System Workflow
 
-Based on the architectural specifications ([`code_flow.md`](code_flow.md) and [`code_flow_tech.md`](code_flow_tech.md)), CodeGraph Engine operates as an end-to-end intelligence pipeline that starts when a developer opens a repository and culminates when an AI assistant receives accurate, relevant, revision-aware code context.
+Based on the architectural specifications ([`code_flow.md`](code_flow.md) and [`code_flow_tech.md`](code_flow_tech.md)), Tarkik Engine operates as an end-to-end intelligence pipeline that starts when a developer opens a repository and culminates when an AI assistant receives accurate, relevant, revision-aware code context.
 
 The system continuously coordinates three core workflow loops:
 
@@ -224,7 +224,7 @@ flowchart TD
 
 ## 7. Model Context Protocol (MCP) Integration Workflow
 
-Exposes CodeGraph Engine intelligence to external AI agents via standard MCP protocols.
+Exposes Tarkik Engine intelligence to external AI agents via standard MCP protocols.
 
 ```mermaid
 flowchart TD

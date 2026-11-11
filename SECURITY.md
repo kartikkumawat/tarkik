@@ -1,19 +1,19 @@
-# Security Policy - CodeGraph Engine
+# Security Policy - Tarkik Engine
 
 ## 1. Scope & Vulnerability Reporting
 
-CodeGraph Engine is a high-performance software intelligence platform that indexes, analyzes, and executes graph queries over arbitrary, third-party source repositories. We treat security as a first-class engineering invariant.
+Tarkik Engine is a high-performance software intelligence platform that indexes, analyzes, and executes graph queries over arbitrary, third-party source repositories. We treat security as a first-class engineering invariant.
 
 If you identify a potential security vulnerability, **please do not open a public issue.** Report it privately:
-- **Security Contact:** `security@codegraph.dev`
+- **Security Contact:** `kartikkumawat6931@gmail.com`
 - **Response Commitment:** Acknowledgment within 24 hours; status updates within 72 hours.
 - **Coordinated Disclosure:** We adhere to standard 90-day coordinated vulnerability disclosure practices.
 
 ---
 
-## 2. Threat Model for CodeGraph Engine
+## 2. Threat Model for Tarkik Engine
 
-As defined in the technical specifications ([`code_flow.md`](file:///d:/work/codegraph-engine/docs/code_flow.md) & [`code_flow_tech.md`](file:///d:/work/codegraph-engine/docs/code_flow_tech.md)), CodeGraph operates in environments where source code and queries may be adversarial.
+As defined in the technical specifications ([`code_flow.md`](docs/code_flow.md) & [`code_flow_tech.md`](docs/code_flow_tech.md)), Tarkik operates in environments where source code and queries may be adversarial.
 
 | Threat Class | Specific Risk | Technical Countermeasure |
 | :--- | :--- | :--- |
@@ -29,7 +29,7 @@ As defined in the technical specifications ([`code_flow.md`](file:///d:/work/cod
 
 ## 3. Unsafe Rust Soundness Policy
 
-CodeGraph Engine enforces a strict zero-undefined-behavior policy:
+Tarkik Engine enforces a strict zero-undefined-behavior policy:
 
 1. **Forbid by Default:** All crates must declare `#![forbid(unsafe_code)]` unless explicitly wrapping FFI primitives.
 2. **Mandatory Soundness Documentation:** Every `unsafe` block must be preceded by a formal `// SAFETY:` comment stating:

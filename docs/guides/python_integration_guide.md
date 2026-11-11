@@ -1,15 +1,15 @@
-# CodeGraph Python SDK: Developer & Integration Guide
+# Tarkik Python SDK: Developer & Integration Guide
 
-**Package:** `codegraph`  
-**Native Engine:** `crates/codegraph-python` (PyO3 0.22+)  
+**Package:** `tarkik`  
+**Native Engine:** `crates/tarkik-python` (PyO3 0.22+)  
 **Python Compatibility:** Python 3.10 – 3.13+ (Full PEP 703 Free-Threaded Support)  
-**Type Stubs:** PEP 561 / PEP 695 (`codegraph.pyi`)  
+**Type Stubs:** PEP 561 / PEP 695 (`tarkik.pyi`)  
 
 ---
 
 ## 1. Overview
 
-The `codegraph` Python package provides zero-overhead native bindings to the CodeGraph Engine. Compiled as a native C-extension using PyO3, it allows Python developers, data scientists, and AI pipelines to query repositories as structural knowledge graphs.
+The `tarkik` Python package provides zero-overhead native bindings to the Tarkik Engine. Compiled as a native C-extension using PyO3, it allows Python developers, data scientists, and AI pipelines to query repositories as structural knowledge graphs.
 
 ### Key Capabilities
 - **Direct In-Memory Access:** Query 20,000+ line repositories in milliseconds without spawning subprocesses.
@@ -36,14 +36,14 @@ From the repository root:
 
 ```bash
 # Builds and installs the extension directly into your active virtualenv
-maturin develop -p codegraph-python
+maturin develop -p tarkik-python
 ```
 
 ### Production Release Wheel Build
 ```bash
 # Build optimized release wheel (.whl) in target/wheels/
-maturin build --release -p codegraph-python
-pip install target/wheels/codegraph*.whl
+maturin build --release -p tarkik-python
+pip install target/wheels/tarkik*.whl
 ```
 
 ---
@@ -51,10 +51,10 @@ pip install target/wheels/codegraph*.whl
 ## 3. Quick Start Example
 
 ```python
-import codegraph
+import tarkik
 
-# 1. Initialize CodeGraph Engine on a target repository
-engine = codegraph.CodeGraphEngine.open("D:/work/salon/backend/app")
+# 1. Initialize Tarkik Engine on a target repository
+engine = tarkik.TarkikEngine.open("D:/work/salon/backend/app")
 
 # 2. Retrieve Level 1 Project Architecture Overview
 overview = engine.overview()
@@ -79,13 +79,13 @@ for edge in edges:
 ### 4.1 Initializing the Engine
 
 ```python
-engine = codegraph.CodeGraphEngine.open(
+engine = tarkik.TarkikEngine.open(
     repo_root: str,
     persist_db: str | None = None
-) -> CodeGraphEngine
+) -> TarkikEngine
 ```
 - `repo_root`: Absolute or relative path to the repository root.
-- `persist_db`: Optional path to an on-disk SQLite database (e.g. `".codegraph/codegraph.db"`). If omitted, runs in high-speed RAM mode.
+- `persist_db`: Optional path to an on-disk SQLite database (e.g. `".tarkik/tarkik.db"`). If omitted, runs in high-speed RAM mode.
 
 ---
 
@@ -178,13 +178,13 @@ print(f"Source:\n{excerpt.source}")
 
 ## 5. Python 3.13+ Free-Threaded (PEP 703) Parallelism
 
-CodeGraph Engine is built from the ground up for true multi-threaded parallel execution. Heavy operations (repository indexing, Tantivy searches, graph traversals, and SQLite transactions) release the Python GIL cooperatively via `py.allow_threads`.
+Tarkik Engine is built from the ground up for true multi-threaded parallel execution. Heavy operations (repository indexing, Tantivy searches, graph traversals, and SQLite transactions) release the Python GIL cooperatively via `py.allow_threads`.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
-import codegraph
+import tarkik
 
-engine = codegraph.CodeGraphEngine.open("D:/work/salon/backend/app")
+engine = tarkik.TarkikEngine.open("D:/work/salon/backend/app")
 
 queries = ["login", "booking", "salon", "payment", "invoice", "staff", "coupon", "review"]
 
@@ -210,10 +210,10 @@ A complete script to enforce change impact policies in CI/CD pipelines:
 """CI check: Fail if PR introduces high-risk breaking changes without tests."""
 
 import sys
-import codegraph
+import tarkik
 
 def check_pr_impact(modified_files: list[str]):
-    engine = codegraph.CodeGraphEngine.open(".")
+    engine = tarkik.TarkikEngine.open(".")
     has_violation = False
 
     for path in modified_files:
@@ -227,7 +227,7 @@ def check_pr_impact(modified_files: list[str]):
 
     if has_violation:
         sys.exit(1)
-    print("CodeGraph Impact Check: PASSED")
+    print("Tarkik Impact Check: PASSED")
 
 if __name__ == "__main__":
     check_pr_impact(["models/user.py"])
@@ -237,11 +237,11 @@ if __name__ == "__main__":
 
 ## 7. AI Agent Framework Integration & Parameter Tuning
 
-`codegraph` is designed for seamless integration with Python AI agent frameworks (such as **LangChain**, **LlamaIndex**, and custom **ReAct** agent loops). Instead of building custom AST parsers or embedding full repositories into vector databases, you can expose native CodeGraph methods directly as agent tools.
+`tarkik` is designed for seamless integration with Python AI agent frameworks (such as **LangChain**, **LlamaIndex**, and custom **ReAct** agent loops). Instead of building custom AST parsers or embedding full repositories into vector databases, you can expose native Tarkik methods directly as agent tools.
 
 ### 7.1 Parameter Tuning Strategy for LLMs
 
-When wrapping `CodeGraphEngine` for LLM agents, apply these tuned parameters to avoid blowing token limits:
+When wrapping `TarkikEngine` for LLM agents, apply these tuned parameters to avoid blowing token limits:
 
 | Engine Method | Recommended Agent Parameter | LLM Token Budget | Rationale |
 | :--- | :--- | :---: | :--- |
@@ -255,10 +255,10 @@ When wrapping `CodeGraphEngine` for LLM agents, apply these tuned parameters to 
 
 ```python
 from langchain.tools import tool
-import codegraph
+import tarkik
 
 # Initialize engine once (persisted or in-memory)
-engine = codegraph.CodeGraphEngine.open("D:/work/salon/backend/app")
+engine = tarkik.TarkikEngine.open("D:/work/salon/backend/app")
 
 @tool
 def get_codebase_map() -> str:

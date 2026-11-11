@@ -1,6 +1,6 @@
-The following is a technical design document focused on selecting, integrating and using optimized open-source libraries in the Rust-based CodeGraph Engine. It distinguishes libraries to integrate directly from mature projects whose architecture should be studied and adapted.
+The following is a technical design document focused on selecting, integrating and using optimized open-source libraries in the Rust-based Tarkik Engine. It distinguishes libraries to integrate directly from mature projects whose architecture should be studied and adapted.
 
-# CodeGraph Engine
+# Tarkik Engine
 
 ## Technical Design Document: High-Performance Libraries, Repository Integration and Implementation Architecture
 
@@ -16,9 +16,9 @@ The following is a technical design document focused on selecting, integrating a
 
 # 1. Purpose
 
-This document defines the technical libraries, open-source repositories, integration strategy and implementation architecture for CodeGraph Engine.
+This document defines the technical libraries, open-source repositories, integration strategy and implementation architecture for Tarkik Engine.
 
-CodeGraph is intended to analyze large software repositories and produce structured information about:
+Tarkik is intended to analyze large software repositories and produce structured information about:
 
 - Source files and modules.
 - Functions, classes and symbols.
@@ -34,7 +34,7 @@ CodeGraph is intended to analyze large software repositories and produce structu
 
 The system must operate efficiently on large repositories without loading the complete source code into RAM or repeatedly analyzing unchanged files.
 
-Rather than implementing all low-level functionality from scratch, CodeGraph will integrate established native libraries and implement its own software intelligence layer.
+Rather than implementing all low-level functionality from scratch, Tarkik will integrate established native libraries and implement its own software intelligence layer.
 
 # 2. Technical Objectives
 
@@ -151,7 +151,7 @@ Libraries are divided into two categories:
 - `bstr`
 - `ignore`
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use these libraries for searching source files and finding exact source occurrences.
 
@@ -163,7 +163,7 @@ Examples:
 - Search API route declarations.
 - Find exception handling patterns.
 
-**Important:** Use the underlying crates inside CodeGraph rather than starting a separate ripgrep process for every search request.
+**Important:** Use the underlying crates inside Tarkik rather than starting a separate ripgrep process for every search request.
 
 ### 4.1.2 ignore
 
@@ -179,7 +179,7 @@ Examples:
 - Directory exclusions.
 - Parallel walking.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use it as the initial repository scanner.
 
@@ -230,7 +230,7 @@ Do not automatically exclude every generated directory or dependency directory. 
 - TypeScript: [https://github.com/tree-sitter/tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript)
 - Rust: [https://github.com/tree-sitter/tree-sitter-rust](https://github.com/tree-sitter/tree-sitter-rust)
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use Tree-sitter as the primary source-code parsing engine.
 
@@ -253,7 +253,7 @@ Tree-sitter does not provide a complete compiler-style semantic model.
 
 It does not automatically resolve every function reference, determine all runtime targets or construct a complete call graph.
 
-These responsibilities belong to CodeGraph's semantic analyzer.
+These responsibilities belong to Tarkik's semantic analyzer.
 
 ### 4.2.2 Language Grammar Management
 
@@ -327,7 +327,7 @@ context_summary
 
 If the source file changes, dependent computations can be invalidated and recalculated.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use Salsa for:
 
@@ -350,7 +350,7 @@ Its incremental computation capabilities do not replace:
 - Graph deltas.
 - Durable source storage.
 
-CodeGraph must maintain these independently.
+Tarkik must maintain these independently.
 
 ---
 
@@ -371,7 +371,7 @@ CodeGraph must maintain these independently.
 - Persistent indexes.
 - Compressed document storage.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Create indexes for:
 
@@ -417,7 +417,7 @@ They should not be treated as interchangeable.
 
 **Purpose:** Data-parallel processing using work-stealing scheduling.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Suitable operations:
 
@@ -449,7 +449,7 @@ Use a controlled Rayon thread pool based on available CPU and memory.
 
 **Purpose:** Concurrency primitives and communication channels.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use bounded channels for communication between:
 
@@ -471,7 +471,7 @@ Bounded queues prevent uncontrolled memory growth when one processing stage beco
 
 **Purpose:** High-performance cryptographic hashing.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use BLAKE3 for:
 
@@ -519,7 +519,7 @@ Use parallel hashing only when storage throughput and memory availability justif
 
 **Purpose:** Graph data structures and algorithms.
 
-**CodeGraph integration:**
+**Tarkik integration:**
 
 Use it initially for:
 
@@ -530,7 +530,7 @@ Use it initially for:
 - Cycle detection.
 - Graph algorithms.
 
-However, CodeGraph will require a specialized graph model.
+However, Tarkik will require a specialized graph model.
 
 Recommended entity types:
 
@@ -566,7 +566,7 @@ ROUTES_TO
 
 ### 4.7.2 Custom Compact Graph Representation
 
-**Implementation:** CodeGraph-owned Rust module.
+**Implementation:** Tarkik-owned Rust module.
 
 For very large graphs, evaluate a compact adjacency representation.
 
@@ -609,7 +609,7 @@ Do not replace petgraph immediately. Benchmark both approaches against realistic
 
 **Purpose:** Store small collections inline rather than always allocating heap memory.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - Small dependency lists.
 - Function parameter collections.
@@ -622,7 +622,7 @@ Do not replace petgraph immediately. Benchmark both approaches against realistic
 
 **Purpose:** High-performance hash-map implementation.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - Symbol lookup.
 - ID-to-entity mappings.
@@ -638,7 +638,7 @@ Use it where benchmarks demonstrate a benefit over the standard collections.
 
 **Purpose:** Memory-mapped file access.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - Suitable large-file reading.
 - Large source-file scanning.
@@ -658,7 +658,7 @@ Use normal buffered reading for small files and benchmark memory mapping against
 
 **Purpose:** SQLite integration for Rust.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - Project metadata.
 - Symbols.
@@ -686,7 +686,7 @@ SQLite's single-writer characteristics must be considered when designing concurr
 
 **Purpose:** High-performance compression.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - Historical graph snapshots.
 - Graph deltas.
@@ -707,7 +707,7 @@ Avoid compressing every small database record individually.
 
 **Purpose:** Rust bindings to libgit2.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - Commit identification.
 - Branch tracking.
@@ -718,7 +718,7 @@ Avoid compressing every small database record individually.
 
 Git remains the authoritative source for committed source-code history.
 
-CodeGraph should maintain corresponding graph revisions independently.
+Tarkik should maintain corresponding graph revisions independently.
 
 For advanced Git compatibility, evaluate invoking the Git executable as an alternative to embedding libgit2.
 
@@ -732,7 +732,7 @@ For advanced Git compatibility, evaluate invoking the Git executable as an alter
 
 **Purpose:** Filesystem event monitoring.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 - File creation.
 - File modification.
@@ -759,14 +759,14 @@ Therefore:
 
 **Purpose:** Native Rust-to-Python integration.
 
-**CodeGraph use cases:**
+**Tarkik use cases:**
 
 Expose Rust operations to Python:
 
 ```
-from codegraph import CodeGraph
+from tarkik import Tarkik
 
-engine = CodeGraph("./project")
+engine = Tarkik("./project")
 
 engine.index()
 
@@ -811,7 +811,7 @@ Study:
 - Syntax and semantic separation.
 - Caching and invalidation.
 
-This is one of the most relevant reference implementations for CodeGraph.
+This is one of the most relevant reference implementations for Tarkik.
 
 ## 5.2 SCIP
 
@@ -868,7 +868,7 @@ Study:
 
 This matrix defines the proposed use of each library.
 
-| CodeGraph subsystem     | Library                 | Integration type                        |
+| Tarkik subsystem     | Library                 | Integration type                        |
 | ----------------------- | ----------------------- | --------------------------------------- |
 | File discovery          | ignore                  | Direct                                  |
 | Text search             | ripgrep crates          | Direct                                  |
@@ -900,43 +900,43 @@ This matrix defines the proposed use of each library.
 # 7. Recommended Rust Project Structure
 
 ```
-codegraph/
+tarkik/
 │
 ├── Cargo.toml
 ├── Cargo.lock
 │
 ├── crates/
 │   │
-│   ├── codegraph-core/
-│   ├── codegraph-filesystem/
-│   ├── codegraph-search/
-│   ├── codegraph-parser/
-│   ├── codegraph-language/
-│   ├── codegraph-semantic/
-│   ├── codegraph-incremental/
-│   ├── codegraph-control-flow/
-│   ├── codegraph-data-flow/
-│   ├── codegraph-graph/
-│   ├── codegraph-dependency/
-│   ├── codegraph-history/
-│   ├── codegraph-storage/
-│   ├── codegraph-impact/
-│   ├── codegraph-context/
-│   ├── codegraph-runtime/
-│   └── codegraph-python/
+│   ├── tarkik-core/
+│   ├── tarkik-filesystem/
+│   ├── tarkik-search/
+│   ├── tarkik-parser/
+│   ├── tarkik-language/
+│   ├── tarkik-semantic/
+│   ├── tarkik-incremental/
+│   ├── tarkik-control-flow/
+│   ├── tarkik-data-flow/
+│   ├── tarkik-graph/
+│   ├── tarkik-dependency/
+│   ├── tarkik-history/
+│   ├── tarkik-storage/
+│   ├── tarkik-impact/
+│   ├── tarkik-context/
+│   ├── tarkik-runtime/
+│   └── tarkik-python/
 │
 └── apps/
     │
-    ├── codegraph-cli/
-    ├── codegraph-mcp/
-    └── codegraph-server/
+    ├── tarkik-cli/
+    ├── tarkik-mcp/
+    └── tarkik-server/
 ```
 
 Each crate should own a specific responsibility.
 
 Avoid creating circular dependencies between parser, semantic analysis, graph construction and persistence.
 
-The core data model should be shared through `codegraph-core`.
+The core data model should be shared through `tarkik-core`.
 
 # 8. Proposed Processing Pipeline
 
@@ -1287,7 +1287,7 @@ The initial dependency foundation should be:
 | 11       | PyO3        | Python integration      |
 | 12       | Maturin     | Python packaging        |
 
-The following components should remain CodeGraph-owned intellectual property:
+The following components should remain Tarkik-owned intellectual property:
 
 1. Cross-language semantic graph.
 2. Symbol identity and lineage.
@@ -1301,11 +1301,11 @@ The following components should remain CodeGraph-owned intellectual property:
 
 # 14. Conclusion
 
-CodeGraph should reuse mature native infrastructure for performance-critical general-purpose operations.
+Tarkik should reuse mature native infrastructure for performance-critical general-purpose operations.
 
 There is no strategic benefit in writing a new directory walker, regex engine, hash implementation, compression library or generic search engine when established implementations already exist.
 
-The engineering effort should instead focus on the capabilities that make CodeGraph different:
+The engineering effort should instead focus on the capabilities that make Tarkik different:
 
 - Accurate software semantics.
 - Cross-file and cross-language relationships.
@@ -1318,6 +1318,6 @@ The recommended foundation is:
 
 **ignore + Tree-sitter + Salsa + Rayon + BLAKE3 + Tantivy + petgraph + SQLite + Zstandard + PyO3.**
 
-This combination provides a strong starting architecture while keeping the most important intelligence and product-specific behavior under CodeGraph's control.
+This combination provides a strong starting architecture while keeping the most important intelligence and product-specific behavior under Tarkik's control.
 
 Recommended next deliverable: the actual Rust workspace implementation specification, including crate-level `Cargo.toml` files, dependency feature selection, SQLite DDL, Rust data structures and interfaces between each processing stage.

@@ -1,0 +1,24 @@
+[package]
+name = "tarkik-filesystem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "High-performance repository scanning, file discovery, path normalization, and BLAKE3 content hashing for Tarkik Engine"
+
+[dependencies]
+tarkik-core.workspace = true
+blake3.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+

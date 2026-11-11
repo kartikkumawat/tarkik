@@ -1,0 +1,33 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "tarkik"
+version = "0.1.0"
+description = "High-performance code intelligence and knowledge graph engine for Python"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Kartik Kumawat", email = "kartikkumawat6931@gmail.com" }]
+requires-python = ">=3.10"
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.urls]
+Homepage = "https://github.com/kartikkumawat/tarkik"
+Repository = "https://github.com/kartikkumawat/tarkik"
+
+[tool.maturin]
+module-name = "tarkik"
+features = ["pyo3/extension-module"]
+python-source = "python"
+

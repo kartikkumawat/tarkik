@@ -150,255 +150,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "codegraph-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-graph",
- "codegraph-impact",
- "codegraph-language",
- "codegraph-parser",
- "codegraph-semantic",
- "codegraph-storage",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "codegraph-context"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "codegraph-core",
- "codegraph-graph",
- "codegraph-incremental",
- "codegraph-semantic",
- "codegraph-storage",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "smallvec",
- "tantivy",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "codegraph-core"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "parking_lot",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "codegraph-filesystem"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "codegraph-core",
- "crossbeam-channel",
- "ignore",
- "parking_lot",
- "rayon",
- "serde",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "codegraph-graph"
-version = "0.1.0"
-dependencies = [
- "codegraph-core",
- "codegraph-language",
- "codegraph-semantic",
- "parking_lot",
- "petgraph",
- "rayon",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "codegraph-impact"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-graph",
- "codegraph-language",
- "codegraph-semantic",
- "parking_lot",
- "petgraph",
- "regex",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "codegraph-incremental"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-graph",
- "codegraph-language",
- "codegraph-parser",
- "codegraph-semantic",
- "codegraph-storage",
- "crossbeam-channel",
- "notify",
- "parking_lot",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "tree-sitter",
- "tree-sitter-rust",
-]
-
-[[package]]
-name = "codegraph-language"
-version = "0.1.0"
-dependencies = [
- "codegraph-core",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "tree-sitter",
- "tree-sitter-python",
- "tree-sitter-rust",
-]
-
-[[package]]
-name = "codegraph-mcp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "codegraph-context",
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-graph",
- "codegraph-impact",
- "codegraph-language",
- "codegraph-parser",
- "codegraph-semantic",
- "codegraph-storage",
- "parking_lot",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "codegraph-parser"
-version = "0.1.0"
-dependencies = [
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-language",
- "crossbeam-channel",
- "parking_lot",
- "rayon",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "tree-sitter",
-]
-
-[[package]]
-name = "codegraph-python"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "codegraph-context",
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-graph",
- "codegraph-impact",
- "codegraph-incremental",
- "codegraph-language",
- "codegraph-parser",
- "codegraph-semantic",
- "codegraph-storage",
- "parking_lot",
- "pyo3",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
-]
-
-[[package]]
-name = "codegraph-semantic"
-version = "0.1.0"
-dependencies = [
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-language",
- "codegraph-parser",
- "crossbeam-channel",
- "parking_lot",
- "rayon",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "tree-sitter",
-]
-
-[[package]]
-name = "codegraph-storage"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "codegraph-core",
- "codegraph-filesystem",
- "codegraph-graph",
- "codegraph-semantic",
- "parking_lot",
- "rusqlite",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "thiserror 2.0.21",
- "zstd",
-]
-
-[[package]]
 name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1641,6 +1392,255 @@ name = "target-lexicon"
 version = "0.12.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
+
+[[package]]
+name = "tarkik-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-impact",
+ "tarkik-language",
+ "tarkik-parser",
+ "tarkik-semantic",
+ "tarkik-storage",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "tarkik-context"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tantivy",
+ "tarkik-core",
+ "tarkik-graph",
+ "tarkik-incremental",
+ "tarkik-semantic",
+ "tarkik-storage",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "tarkik-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tarkik-filesystem"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "crossbeam-channel",
+ "ignore",
+ "parking_lot",
+ "rayon",
+ "serde",
+ "tarkik-core",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "tarkik-graph"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
+ "petgraph",
+ "rayon",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-language",
+ "tarkik-semantic",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "tarkik-impact"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "parking_lot",
+ "petgraph",
+ "regex",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-language",
+ "tarkik-semantic",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "tarkik-incremental"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "crossbeam-channel",
+ "notify",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-language",
+ "tarkik-parser",
+ "tarkik-semantic",
+ "tarkik-storage",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-rust",
+]
+
+[[package]]
+name = "tarkik-language"
+version = "0.1.0"
+dependencies = [
+ "smallvec",
+ "tarkik-core",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+]
+
+[[package]]
+name = "tarkik-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "tarkik-context",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-impact",
+ "tarkik-language",
+ "tarkik-parser",
+ "tarkik-semantic",
+ "tarkik-storage",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "tarkik-parser"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "parking_lot",
+ "rayon",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-language",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tree-sitter",
+]
+
+[[package]]
+name = "tarkik-python"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "parking_lot",
+ "pyo3",
+ "serde",
+ "serde_json",
+ "tarkik-context",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-impact",
+ "tarkik-incremental",
+ "tarkik-language",
+ "tarkik-parser",
+ "tarkik-semantic",
+ "tarkik-storage",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "tarkik-semantic"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "parking_lot",
+ "rayon",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-language",
+ "tarkik-parser",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tree-sitter",
+]
+
+[[package]]
+name = "tarkik-storage"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "parking_lot",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-semantic",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zstd",
+]
 
 [[package]]
 name = "tempfile"

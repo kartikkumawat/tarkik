@@ -1,6 +1,6 @@
 # Fast Searching & Workspace Navigation Guide
 
-When working in `codegraph-engine`, you are navigating an engine that contains multiple crates, complex syntax trees, and extensive specifications. Following these search rules ensures queries are answered in milliseconds without reading unnecessary files.
+When working in `tarkik`, you are navigating an engine that contains multiple crates, complex syntax trees, and extensive specifications. Following these search rules ensures queries are answered in milliseconds without reading unnecessary files.
 
 ---
 
@@ -82,11 +82,11 @@ Avoid full builds when a check is enough, never scan `target/` or the cargo regi
 ## 4. Multi-Crate Navigation Patterns
 
 When looking for specific subsystems:
-- Core types (`SymbolId`, `Span`, `Confidence`, `ContextLevel`) -> `crates/codegraph-core/`
-- Filesystem discovery & BLAKE3 hashing -> `crates/codegraph-filesystem/`
-- Tree-sitter parsers & AST models -> `crates/codegraph-parser/` and `crates/codegraph-language/`
-- Salsa incremental queries -> `crates/codegraph-incremental/`
-- Graph models & Petgraph -> `crates/codegraph-graph/`
-- Tantivy search index -> `crates/codegraph-search/`
-- SQLite & Zstd persistence -> `crates/codegraph-storage/`
-- MCP server handlers -> `apps/codegraph-mcp/`
+- Core types (`SymbolId`, `Span`, `Confidence`, `ContextLevel`) -> `crates/tarkik-core/`
+- Filesystem discovery & BLAKE3 hashing -> `crates/tarkik-filesystem/`
+- Tree-sitter parsers & AST models -> `crates/tarkik-parser/` and `crates/tarkik-language/`
+- Salsa incremental queries -> `crates/tarkik-incremental/`
+- Graph models & Petgraph -> `crates/tarkik-graph/`
+- Tantivy search index -> `crates/tarkik-search/`
+- SQLite & Zstd persistence -> `crates/tarkik-storage/`
+- MCP server handlers -> `apps/tarkik-mcp/`

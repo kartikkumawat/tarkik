@@ -1,8 +1,8 @@
-# CodeGraph Engine - Phase 9: Python SDK & PyO3 Free-Threaded (PEP 703) Bindings Report
+# Tarkik Engine - Phase 9: Python SDK & PyO3 Free-Threaded (PEP 703) Bindings Report
 
 **Date:** 2026-11-09  
 **Status:** COMPLETE, OPTIMIZED & EXHAUSTIVELY VERIFIED  
-**Crate:** [`crates/codegraph-python`](file:///d:/work/codegraph-engine/crates/codegraph-python)  
+**Crate:** [`crates/tarkik-python`](crates/tarkik-python)  
 **Lead Architect:** Principal Systems Architect & AI Pair-Programming Assistant  
 **Quality Standards:** `#![warn(missing_docs)]`, 0 compiler warnings, 128 passing workspace tests across 12 crates  
 
@@ -10,7 +10,7 @@
 
 ## 1. Executive Summary
 
-Phase 9 implements the native **Python SDK & PyO3 Bindings (`codegraph`)** for the CodeGraph Engine, bringing high-speed code intelligence, directed call graphs, Tantivy BM25 search, and progressive context retrieval directly into Python AI workflows and coding agents (e.g., Cursor, Claude Code, LangChain, LlamaIndex).
+Phase 9 implements the native **Python SDK & PyO3 Bindings (`tarkik`)** for the Tarkik Engine, bringing high-speed code intelligence, directed call graphs, Tantivy BM25 search, and progressive context retrieval directly into Python AI workflows and coding agents (e.g., Cursor, Claude Code, LangChain, LlamaIndex).
 
 Key achievements in Phase 9:
 - **Python 3.13+ Free-Threaded (PEP 703) Concurrency:** Built with PyO3 0.22 and `parking_lot::RwLock`, enabling concurrent Python worker threads to execute searches, graph traversals, and context generation simultaneously on multiple CPU cores with **zero Global Interpreter Lock (GIL) contention**.
@@ -20,7 +20,7 @@ Key achievements in Phase 9:
   - **Token-Budgeted Context Bundle:** **16.22 ms** progressive 5-tier context assembly adhering strictly to token limits (1,498 / 1,500 tokens consumed with automatic truncation).
   - **Concurrent PEP 703 Throughput:** **15.55 ms/req** across 4 OS worker threads processing 80 continuous queries.
 - **Sub-Millisecond Incremental Invalidation:** Exposed `engine.update_file(...)` allowing Python environments to trigger Tree-sitter dirty parsing and Salsa early-cutoff invalidation in **< 1 ms**.
-- **Complete Developer Ergonomics:** Full PEP 561-compliant type stub file (`codegraph.pyi`) providing rich autocompletion and static type checking for IDEs and type checkers (mypy, pyright).
+- **Complete Developer Ergonomics:** Full PEP 561-compliant type stub file (`tarkik.pyi`) providing rich autocompletion and static type checking for IDEs and type checkers (mypy, pyright).
 
 ---
 
@@ -31,29 +31,29 @@ Key achievements in Phase 9:
                                                     │
                                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Python Module Layer (python/codegraph/__init__.py, codegraph.pyi)                            │
+│ Python Module Layer (python/tarkik/__init__.py, tarkik.pyi)                            │
 │    • PEP 561 type stubs (PEP 695 generics, TypeDict, typing.Self)                           │
-│    • Clean Pythonic interfaces: CodeGraphEngine, ContextBundle, SymbolRecord, CallGraph    │
+│    • Clean Pythonic interfaces: TarkikEngine, ContextBundle, SymbolRecord, CallGraph    │
 └──────────────────────────────────────────────┬──────────────────────────────────────────────┘
                                                │ PyO3 0.22 FFI (Bound<'py, T>)
                                                ▼
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Native PyO3 Rust Wrapper (crates/codegraph-python/src/lib.rs, types.rs, engine.rs)           │
-│    • Thread-Safe PyCodeGraphEngine wrapping Arc<RwLock<EngineInner>>                        │
+│ Native PyO3 Rust Wrapper (crates/tarkik-python/src/lib.rs, types.rs, engine.rs)           │
+│    • Thread-Safe PyTarkikEngine wrapping Arc<RwLock<EngineInner>>                        │
 │    • Cooperative GIL Release: py.allow_threads during I/O, parsing, and graph operations   │
 │    • PEP 703 Free-Threaded compliance: Send + Sync safe across all structs                  │
 └──────────────────────────────────────────────┬──────────────────────────────────────────────┘
                                                │
                                                ▼
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
-│ CodeGraph Engine Core Subsystems                                                            │
-│    • Streaming Filesystem Scanner (codegraph-filesystem)                                    │
-│    • Multi-Core Tree-sitter Parsing & Grammars (codegraph-parser, codegraph-language)       │
-│    • Lexical Scopes & Reference Resolution (codegraph-semantic)                             │
-│    • Petgraph Directed Graph & Compact Adjacency Index (codegraph-graph)                    │
-│    • WAL SQLite & Dense Zstandard Checkpoints (codegraph-storage)                           │
-│    • Salsa Early-Cutoff Incremental Invalidation (codegraph-incremental)                    │
-│    • Tantivy BM25 Full-Text & Lexical Search (codegraph-context)                            │
+│ Tarkik Engine Core Subsystems                                                            │
+│    • Streaming Filesystem Scanner (tarkik-filesystem)                                    │
+│    • Multi-Core Tree-sitter Parsing & Grammars (tarkik-parser, tarkik-language)       │
+│    • Lexical Scopes & Reference Resolution (tarkik-semantic)                             │
+│    • Petgraph Directed Graph & Compact Adjacency Index (tarkik-graph)                    │
+│    • WAL SQLite & Dense Zstandard Checkpoints (tarkik-storage)                           │
+│    • Salsa Early-Cutoff Incremental Invalidation (tarkik-incremental)                    │
+│    • Tantivy BM25 Full-Text & Lexical Search (tarkik-context)                            │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -63,7 +63,7 @@ Key achievements in Phase 9:
 
 | Test ID | Test Name | Invariant Verified | Latency / Result |
 |---|---|---|:---:|
-| **`TC-PY-01`** | `test_py_01_engine_initialization_and_overview` | `PyCodeGraphEngine.open` initializes polyglot repo, populating files, symbols, and Level 1 project stats. | **4.2 ms** (PASS) |
+| **`TC-PY-01`** | `test_py_01_engine_initialization_and_overview` | `PyTarkikEngine.open` initializes polyglot repo, populating files, symbols, and Level 1 project stats. | **4.2 ms** (PASS) |
 | **`TC-PY-02`** | `test_py_02_bm25_symbol_search` | BM25 exact identifier matching and natural language concept search in docstrings via Tantivy. | **1.98 ms** (PASS) |
 | **`TC-PY-03`** | `test_py_03_call_graph_traversal` | Bidirectional call graph traversal returns callers, callees, relationship kinds, and confidence scores. | **0.15 ms** (PASS) |
 | **`TC-PY-04`** | `test_py_04_context_bundle_progressive_budget` | Progressive 5-tier context assembly strictly enforces token budgets (100 and 4,000 tokens) with JSON export. | **2.1 ms** (PASS) |
@@ -74,16 +74,16 @@ Key achievements in Phase 9:
 
 ---
 
-## 4. Live Polyglot Repository Benchmark (CodeGraph Itself)
+## 4. Live Polyglot Repository Benchmark (Tarkik Itself)
 
 Executed directly through Python 3.13 using `test_python_live.py`:
 
 ```
 ============================================================
-Loaded codegraph module version: 0.1.0
-Available classes: ['BudgetReport', 'CallEdge', 'CallGraph', 'CodeGraphEngine', 'ContextBundle', 'EvidenceExcerpt', 'FileContext', 'IncrementalReport', 'ProjectOverview', 'SourceExcerpt', 'SymbolRecord', 'annotations', 'codegraph']
+Loaded tarkik module version: 0.1.0
+Available classes: ['BudgetReport', 'CallEdge', 'CallGraph', 'TarkikEngine', 'ContextBundle', 'EvidenceExcerpt', 'FileContext', 'IncrementalReport', 'ProjectOverview', 'SourceExcerpt', 'SymbolRecord', 'annotations', 'tarkik']
 ============================================================
-Initializing CodeGraphEngine on current repository ('.')...
+Initializing TarkikEngine on current repository ('.')...
 Initialization completed in 2,201.72 ms
 
 [Level 1: Project Overview]
@@ -97,7 +97,7 @@ Initialization completed in 2,201.72 ms
 
 [BM25 Symbol Search: 'save_snapshot']
   Search elapsed: 1.985 ms (Found 1 symbols)
-  - [method] StorageEngine::save_snapshot (score=82.57, conf=CONFIRMED) -> crates/codegraph-storage/src/db.rs:98
+  - [method] StorageEngine::save_snapshot (score=82.57, conf=CONFIRMED) -> crates/tarkik-storage/src/db.rs:98
 
 [Level 4: Call Graph: 'save_snapshot']
   Root: save_snapshot | Edges: 18 | Connected nodes: 18 | Has cycles: False
@@ -110,7 +110,7 @@ Initialization completed in 2,201.72 ms
 [Level 1-5: Progressive Context Bundle: 'compression snapshot']
   Context generation latency: 16.22 ms
   Tokens consumed: 1498 / 1500 (Truncated: True)
-  Level 1 Summary: CodeGraph Project Context | Indexed Symbols: 735 | Call Graph Edges: 1976
+  Level 1 Summary: TarkikGraph Project Context | Indexed Symbols: 735 | Call Graph Edges: 1976
   Level 2 Files:   7 relevant files
   Level 3 Symbols: 13 top declarations
   Level 4 Edges:   30 relationships
@@ -126,5 +126,5 @@ Initialization completed in 2,201.72 ms
 
 - **Workspace Test Suite:** 128 tests passing across all 12 crates (100% green).
 - **Compiler Warnings:** 0 warnings under `#![warn(missing_docs)]`.
-- **Python Integration:** Python 3.13 natively imports and queries `codegraph` with full type stubs and sub-millisecond execution.
+- **Python Integration:** Python 3.13 natively imports and queries `tarkik` with full type stubs and sub-millisecond execution.
 

@@ -1,16 +1,16 @@
-# CodeGraph Engine
+# Tarkik (तार्किक)
 
-**High-Performance Code Intelligence, Knowledge Graph & Change Impact Platform**
+**High-Performance Code Intelligence, Knowledge Graph & Change Impact Engine**
 
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
 [![Python](https://img.shields.io/badge/Python-3.13%2B%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-green.svg)](https://modelcontextprotocol.io/)
 [![Tests](https://img.shields.io/badge/Tests-139%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
-[![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-lightgrey.svg)](Cargo.toml)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-CodeGraph Engine is an industrial-grade code intelligence and knowledge graph platform designed for large-scale software repositories. Built in high-performance Rust with zero-overhead Python bindings and standard Model Context Protocol (MCP) server support, CodeGraph transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
+Tarkik (from Sanskrit *Tārkik*, meaning *Logical / Analytical Reasoner*) is an industrial-grade code intelligence and knowledge graph engine designed for large-scale software repositories. Built in high-performance Rust by **Kartik Kumawat** with zero-overhead Python bindings and standard Model Context Protocol (MCP) server support, Tarkik transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
 
-Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autonomous agents) to blindly read thousands of source files, CodeGraph Engine provides layered, token-efficient architectural context, fast BM25 symbol search, sub-millisecond incremental updates, and transitive change impact analysis.
+Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autonomous agents) to blindly read thousands of source files, Tarkik Engine provides layered, token-efficient architectural context, fast BM25 symbol search, sub-millisecond incremental updates, and transitive change impact analysis.
 
 ---
 
@@ -43,7 +43,7 @@ Comprehensive documentation is available in [`docs/`](docs/):
 
 ## The 6 Core Architecture Principles
 
-Every crate and algorithm in CodeGraph Engine adheres to six foundational principles:
+Every crate and algorithm in Tarkik Engine adheres to six foundational principles:
 
 1. **Source Code is Authoritative:** Synthesized summaries and graphs never replace original source code.
 2. **Analysis Must Be Revision-Aware:** Every graph node, edge, and context response is bound to its source code revision hash (BLAKE3 / Git commit).
@@ -74,32 +74,32 @@ Level 5: Evidence & Source Code
 ## Workspace Architecture (13 Crates & Executables)
 
 ```
-codegraph/
+tarkik/
 ├── Cargo.toml
 ├── apps/
-│   ├── codegraph-cli/         # Developer CLI interface (scanning & impact analysis)
-│   └── codegraph-mcp/         # Model Context Protocol (MCP) server for AI assistants (11 tools)
+│   ├── tarkik-cli/         # Developer CLI interface (scanning & impact analysis)
+│   └── tarkik-mcp/         # Model Context Protocol (MCP) server for AI assistants (11 tools)
 ├── crates/
-│   ├── codegraph-core/        # Fundamental domain types (SymbolId, Span, Confidence, StringInterner)
-│   ├── codegraph-filesystem/  # Multi-threaded filesystem scanner (ignore), streaming BLAKE3 hasher
-│   ├── codegraph-language/    # Language registry & CST grammars (Rust, Python)
-│   ├── codegraph-parser/      # Tree-sitter ParserPool, iterative AST walker, heap recursion guards
-│   ├── codegraph-semantic/    # Scope trees, multi-indexed SymbolTable, reference resolution
-│   ├── codegraph-graph/       # Petgraph StableGraph backend, compact reverse adjacency, cycle detection
-│   ├── codegraph-storage/     # rusqlite WAL persistence, Zstandard L7 snapshots (~90% compression)
-│   ├── codegraph-incremental/ # Salsa incremental runtime, dirty-subtree edits, early-cutoff engine
-│   ├── codegraph-context/     # Tantivy BM25 search index, multi-signal ranking, BPE token budget engine
-│   ├── codegraph-impact/      # Change impact analysis, transitive blast radius, polyglot test linkage
-│   └── codegraph-python/      # Native PyO3 0.22+ SDK, PEP 703 Free-Threaded Python bindings
+│   ├── tarkik-core/        # Fundamental domain types (SymbolId, Span, Confidence, StringInterner)
+│   ├── tarkik-filesystem/  # Multi-threaded filesystem scanner (ignore), streaming BLAKE3 hasher
+│   ├── tarkik-language/    # Language registry & CST grammars (Rust, Python)
+│   ├── tarkik-parser/      # Tree-sitter ParserPool, iterative AST walker, heap recursion guards
+│   ├── tarkik-semantic/    # Scope trees, multi-indexed SymbolTable, reference resolution
+│   ├── tarkik-graph/       # Petgraph StableGraph backend, compact reverse adjacency, cycle detection
+│   ├── tarkik-storage/     # rusqlite WAL persistence, Zstandard L7 snapshots (~90% compression)
+│   ├── tarkik-incremental/ # Salsa incremental runtime, dirty-subtree edits, early-cutoff engine
+│   ├── tarkik-context/     # Tantivy BM25 search index, multi-signal ranking, BPE token budget engine
+│   ├── tarkik-impact/      # Change impact analysis, transitive blast radius, polyglot test linkage
+│   └── tarkik-python/      # Native PyO3 0.22+ SDK, PEP 703 Free-Threaded Python bindings
 └── python/
-    └── codegraph/             # Python package with PEP 561 / PEP 695 type stubs (codegraph.pyi)
+    └── tarkik/             # Python package with PEP 561 / PEP 695 type stubs (tarkik.pyi)
 ```
 
 ---
 
 ## Model Context Protocol (MCP) Integration
 
-`codegraph-mcp` exposes 11 production-grade tools over JSON-RPC 2.0 stdio with stderr diagnostic isolation:
+`tarkik-mcp` exposes 11 production-grade tools over JSON-RPC 2.0 stdio with stderr diagnostic isolation:
 
 | MCP Tool Name | Purpose | Progressive Level |
 | :--- | :--- | :---: |
@@ -121,7 +121,7 @@ codegraph/
 
 AI coding assistants (Cursor, Claude Code, Windsurf, autonomous ReAct agents) operate under finite token windows and suffer severe reasoning degradation ("lost in the middle") when fed entire files. 
 
-CodeGraph Engine enables **sub-1,500 token precision interactions** (a **98.5% token reduction**) via progressive context retrieval and calibrated tool parameters.
+Tarkik Engine enables **sub-1,500 token precision interactions** (a **98.5% token reduction**) via progressive context retrieval and calibrated tool parameters.
 
 ### Recommended Tool Parameters for AI Agents
 
@@ -148,7 +148,7 @@ flowchart LR
 ### Ready-to-Use Agent Directive (for `.cursorrules`, `CLAUDE.md`, or System Prompts)
 
 ```markdown
-# CodeGraph AI Agent Directives
+# Tarkik AI Agent Directives
 - NEVER read entire source files blindly when searching for logic or symbols.
 - Call `get_project_overview` once first (< 150 tokens) to understand repository architecture.
 - Use `search_symbols` with `limit: 5` and explicit `kind` ('function', 'class') for discovery.
@@ -162,13 +162,13 @@ flowchart LR
 
 ## Python SDK (Python 3.13+ Free-Threaded / PEP 703)
 
-CodeGraph exposes high-speed native intelligence directly to Python via `codegraph-python` (Maturin + PyO3 0.22+):
+Tarkik exposes high-speed native intelligence directly to Python via `tarkik-python` (Maturin + PyO3 0.22+):
 
 ```python
-import codegraph
+import tarkik
 
 # 1. Open repository (streaming ingestion + graph build + Tantivy index)
-engine = codegraph.CodeGraphEngine.open(".")
+engine = tarkik.TarkikEngine.open(".")
 
 # 2. Level 1 Project Overview
 overview = engine.get_project_overview()
@@ -197,12 +197,12 @@ print(f"Minimal Test Command: {impact.recommended_test_command}")
 
 ### Repository Indexing & Architecture Overview
 ```bash
-cargo run -p codegraph-cli -- <path_to_repo> [--persist]
+cargo run -p tarkik-cli -- <path_to_repo> [--persist]
 ```
 
 ### Change Impact Analysis & Blast Radius
 ```bash
-cargo run -p codegraph-cli -- impact save_snapshot <path_to_repo>
+cargo run -p tarkik-cli -- impact save_snapshot <path_to_repo>
 ```
 
 Sample output:
@@ -213,7 +213,7 @@ Sample output:
 ============================================================
 Target Symbol:         save_snapshot (method)
 Qualified Name:        StorageEngine::save_snapshot
-Enclosing File:        crates/codegraph-storage/src/db.rs
+Enclosing File:        crates/tarkik-storage/src/db.rs
 Declared Visibility:   Public
 Blast Severity:        breaking
 Risk Score:            75.0 / 100.0
@@ -257,8 +257,6 @@ RECOMMENDED TEST COMMAND:
 
 ## License
 
-Dual-licensed under either of:
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+Licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE) or http://www.apache.org/licenses/LICENSE-2.0).
 
-at your option.
+Copyright © 2026 **Kartik Kumawat** (`kartikkumawat6931@gmail.com`). See [NOTICE](NOTICE) for copyright attribution.

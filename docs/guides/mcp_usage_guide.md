@@ -1,7 +1,7 @@
-# CodeGraph MCP Server: Complete Integration & Tool Guide
+# Tarkik MCP Server: Complete Integration & Tool Guide
 
-**Binary:** `codegraph-mcp` / `codegraph-mcp.exe`  
-**Crate:** `apps/codegraph-mcp`  
+**Binary:** `tarkik-mcp` / `tarkik-mcp.exe`  
+**Crate:** `apps/tarkik-mcp`  
 **Protocol:** Model Context Protocol (MCP) JSON-RPC 2.0 over `stdio`  
 **Version:** 0.1.0  
 
@@ -9,10 +9,10 @@
 
 ## 1. Overview
 
-`codegraph-mcp` implements the official **Model Context Protocol (MCP)** specification over standard input/output (`stdio`). It acts as a high-speed intelligence bridge between your local repository and AI coding assistants such as **Cursor**, **Claude Desktop**, **Windsurf**, and autonomous agents.
+`tarkik-mcp` implements the official **Model Context Protocol (MCP)** specification over standard input/output (`stdio`). It acts as a high-speed intelligence bridge between your local repository and AI coding assistants such as **Cursor**, **Claude Desktop**, **Windsurf**, and autonomous agents.
 
 ### Why MCP over Raw File Reading?
-- **98.5% LLM Token Reduction:** Instead of forcing an AI assistant to read entire files into context, CodeGraph MCP returns precision symbol definitions, caller/callee graphs, and token-budgeted bundles.
+- **98.5% LLM Token Reduction:** Instead of forcing an AI assistant to read entire files into context, Tarkik MCP returns precision symbol definitions, caller/callee graphs, and token-budgeted bundles.
 - **Zero Hallucination:** All relationships (`CALLS`, `IMPORTS`, `INHERITS`) are backed by authoritative syntax trees and revision-aware BLAKE3 hashes.
 - **Transitive Impact Safety:** AI agents can query the blast radius of a proposed edit before modifying any code.
 
@@ -31,8 +31,8 @@
 
 ### Building the Server Binary
 ```bash
-cargo build --release -p codegraph-mcp
-# Binary located at: target/release/codegraph-mcp.exe (Windows) or target/release/codegraph-mcp (Linux/macOS)
+cargo build --release -p tarkik-mcp
+# Binary located at: target/release/tarkik-mcp.exe (Windows) or target/release/tarkik-mcp (Linux/macOS)
 ```
 
 ### 3.1 Claude Desktop Configuration
@@ -43,8 +43,8 @@ Add the server entry to your `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "codegraph": {
-      "command": "D:\\work\\codegraph-engine\\target\\release\\codegraph-mcp.exe",
+    "tarkik": {
+      "command": "D:\\\\work\\\\tarkik\\target\\release\\tarkik-mcp.exe",
       "args": [
         "D:\\work\\salon\\backend\\app",
         "--persist"
@@ -60,8 +60,8 @@ In your project root, create or edit `.cursor/mcp.json`:
 ```json
 {
   "mcpServers": {
-    "codegraph": {
-      "command": "D:\\work\\codegraph-engine\\target\\release\\codegraph-mcp.exe",
+    "tarkik": {
+      "command": "D:\\\\work\\\\tarkik\\target\\release\\tarkik-mcp.exe",
       "args": [
         "${workspaceFolder}",
         "--persist"
@@ -77,8 +77,8 @@ In `~/.codeium/windsurf/mcp_config.json`:
 ```json
 {
   "mcpServers": {
-    "codegraph": {
-      "command": "/path/to/codegraph-engine/target/release/codegraph-mcp",
+    "tarkik": {
+      "command": "/path/to/tarkik/target/release/tarkik-mcp",
       "args": ["/path/to/my-project"]
     }
   }
@@ -297,7 +297,7 @@ Autonomous coding agents (Cursor, Claude Code, Windsurf, Devin, ReAct agents) op
 1. **Context Window Saturation & Cost:** Reading 5–10 large files consumes 40,000–80,000 tokens per interaction roundtrip, quickly exhausting rate limits and incurring massive API costs.
 2. **"Lost in the Middle" Attention Degradation:** Large language models suffer sharp reasoning degradation when relevant logic is buried inside thousands of lines of boilerplate.
 
-CodeGraph Engine solves this by providing **hierarchical, progressive context retrieval (Levels 1–5)**. By tuning MCP parameters, agents can retrieve exact syntax definitions, caller/callee graphs, and blast-radius impact analysis in **under 1,500 tokens total**—a **98.5% token reduction**.
+Tarkik Engine solves this by providing **hierarchical, progressive context retrieval (Levels 1–5)**. By tuning MCP parameters, agents can retrieve exact syntax definitions, caller/callee graphs, and blast-radius impact analysis in **under 1,500 tokens total**—a **98.5% token reduction**.
 
 ---
 
@@ -377,7 +377,7 @@ The table below specifies the exact parameter settings recommended for autonomou
 2. **Review impact report:**
    - **Severity:** If `breaking` or `subsystem`, proceed with extreme caution.
    - **Transitive Callers:** Note all upstream functions that must be updated.
-   - **Recommended Test Command:** Extract the exact minimal test command to verify the change (e.g. `cargo test -p codegraph-storage test_snapshot_roundtrip`).
+   - **Recommended Test Command:** Extract the exact minimal test command to verify the change (e.g. `cargo test -p tarkik-storage test_snapshot_roundtrip`).
 3. **Execute code edit.**
 4. **Run recommended test suite** to confirm zero regressions.
 
@@ -388,9 +388,9 @@ The table below specifies the exact parameter settings recommended for autonomou
 Copy and paste this directive block into your AI agent's configuration (e.g. `.cursorrules`, `CLAUDE.md`, `.windsurfrules`, or custom agent system prompt):
 
 ```markdown
-# CodeGraph AI Agent Directives
+# Tarkik AI Agent Directives
 
-You have access to the CodeGraph MCP server, which indexes this codebase into an authoritative, revision-aware knowledge graph.
+You have access to the Tarkik MCP server, which indexes this codebase into an authoritative, revision-aware knowledge graph.
 
 ## Mandatory Tool Usage Rules:
 1. NEVER read entire source files blindly when searching for logic or symbols.
@@ -406,8 +406,8 @@ You have access to the CodeGraph MCP server, which indexes this codebase into an
 
 ### 5.4 Edge Cases & Principle 5 "Unknown Remains Unknown"
 
-- **`Unresolved` References:** If a symbol's confidence is `Unresolved`, CodeGraph has authoritatively confirmed that the identifier belongs to an external dependency (e.g. standard library, PyPI, or Cargo dependency) or dynamic runtime evaluation. **Do not attempt to search for it in local project files.**
+- **`Unresolved` References:** If a symbol's confidence is `Unresolved`, Tarkik has authoritatively confirmed that the identifier belongs to an external dependency (e.g. standard library, PyPI, or Cargo dependency) or dynamic runtime evaluation. **Do not attempt to search for it in local project files.**
 - **Strongly Connected Components (SCCs):** When `get_project_overview` reports `recursive_cycles_count > 0`, circular import dependencies exist in the repository. Exercise care when re-ordering module imports.
-- **Path Canonicalization:** Always pass relative forward-slash paths (e.g. `crates/codegraph-storage/src/db.rs`). CodeGraph automatically handles Windows backslash normalization internally.
+- **Path Canonicalization:** Always pass relative forward-slash paths (e.g. `crates/tarkik-storage/src/db.rs`). Tarkik automatically handles Windows backslash normalization internally.
 
 
