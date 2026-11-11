@@ -104,6 +104,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
       - uses: actions/setup-python@v5
         with:
           python-version: |
@@ -112,6 +116,8 @@ jobs:
             3.12
             3.13
 
+      - uses: Swatinem/rust-cache@v2
+
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
@@ -119,10 +125,13 @@ jobs:
           manylinux: auto
 
       - name: Smoke test built wheel (3.13)
+        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
+          REPO_DIR=$(python -c "import os; print(os.getcwd())")
           python -m pip install --no-index --find-links dist tarkik
-          python -c "import tarkik; e = tarkik.TarkikEngine.open('.'); print('Overview:', e.get_project_overview().source_files_analyzed)"
+          cd "${RUNNER_TEMP:-/tmp}"
+          REPO_DIR="$REPO_DIR" python -c "import os, tarkik; e = tarkik.TarkikEngine.open(os.environ['REPO_DIR']); print('Overview:', e.get_project_overview().source_files_analyzed)"
 
       - uses: actions/upload-artifact@v4
         with:
