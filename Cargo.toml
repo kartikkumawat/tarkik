@@ -11,6 +11,7 @@ members = [
     "crates/tarkik-incremental",
     "crates/tarkik-context",
     "crates/tarkik-impact",
+    "crates/tarkik-explorer",
     "crates/tarkik-python",
     "apps/tarkik-cli",
     "apps/tarkik-mcp",
@@ -36,6 +37,7 @@ tarkik-storage = { path = "crates/tarkik-storage" }
 tarkik-incremental = { path = "crates/tarkik-incremental" }
 tarkik-context = { path = "crates/tarkik-context" }
 tarkik-impact = { path = "crates/tarkik-impact" }
+tarkik-explorer = { path = "crates/tarkik-explorer" }
 tarkik-python = { path = "crates/tarkik-python" }
 
 # Syntax Parsing & AST

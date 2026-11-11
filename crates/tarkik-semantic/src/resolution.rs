@@ -68,11 +68,12 @@ impl<'a> ReferenceResolver<'a> {
                     }
                 }
 
-                // Check if symbol belongs to an imported module or class (e.g. PaymentService::process_transaction)
+                // Check if symbol belongs to an imported module or class (Rust `::` or Python `.`)
                 let imported_module = import
                     .module_path
                     .split("::")
                     .last()
+                    .and_then(|segment| segment.rsplit('.').next())
                     .unwrap_or(&import.module_path);
 
                 let candidates = self.symbol_table.find_candidates_with_meta(reference.name);

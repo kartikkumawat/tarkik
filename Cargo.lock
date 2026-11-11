@@ -1399,6 +1399,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "tarkik-core",
+ "tarkik-explorer",
  "tarkik-filesystem",
  "tarkik-graph",
  "tarkik-impact",
@@ -1441,6 +1442,32 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tarkik-explorer"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "crossbeam-channel",
+ "ignore",
+ "notify",
+ "parking_lot",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tarkik-context",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-impact",
+ "tarkik-language",
+ "tarkik-parser",
+ "tarkik-semantic",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tree-sitter",
 ]
 
 [[package]]

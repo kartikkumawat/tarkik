@@ -28,8 +28,22 @@ pub mod resolution;
 pub mod analyzer;
 /// Unified, three-phase semantic ingestion pipeline.
 pub mod pipeline;
+/// Rich developer details (parameters, defaults, call args, control flow, routes).
+pub mod details;
+/// Database schema, ORM model, SQL query, and schema correlation engine.
+pub mod database;
 
 pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
+pub use database::{
+    correlate_db_operations, extract_file_database_artifacts, parse_sql_ddl_document,
+    DbOperation, DbOperationKind, ExpectedFieldShape, FileDatabaseExtraction, SchemaField,
+    SchemaKind, SchemaModel,
+};
+pub use details::{
+    extract_rich_file_details, sync_call_sites_with_references, BranchKind, CallSiteRecord,
+    ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding,
+    SymbolDetails,
+};
 pub use error::{SemanticError, SemanticResult};
 pub use pipeline::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
 pub use reference::{Reference, ReferenceKind};

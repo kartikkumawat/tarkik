@@ -17,6 +17,7 @@ tarkik-semantic.workspace = true
 tarkik-graph.workspace = true
 tarkik-storage.workspace = true
 tarkik-impact.workspace = true
+tarkik-explorer.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

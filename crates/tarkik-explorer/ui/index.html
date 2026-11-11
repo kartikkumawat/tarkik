@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tarkik Workflow Explorer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header & Controls -->
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-logo" aria-hidden="true">T</span>
+        <div>
+          <div class="brand-title">
+            <span id="repoName">Tarkik Explorer</span>
+            <span id="liveBadge" class="live-badge" title="Real-time filesystem watch status">● Live</span>
+          </div>
+          <div id="repoStats" class="brand-subtitle">Loading repository graph…</div>
+        </div>
+      </div>
+
+      <nav class="view-tabs" role="tablist" aria-label="Explorer Views">
+        <button class="tab-btn active" data-view="workflow" type="button">Workflow Graph</button>
+        <button class="tab-btn" data-view="schemas" type="button">Database &amp; Schemas</button>
+        <button class="tab-btn" data-view="entrypoints" type="button">Entrypoints &amp; Routes</button>
+      </nav>
+
+      <div class="controls-group">
+        <label class="control-field" title="Select starting root file for workflow">
+          <span class="control-label">Root File</span>
+          <select id="rootFileSelect" class="select-input"></select>
+        </label>
+
+        <button id="clearRootSymbolBtn" class="btn btn-subtle hidden" type="button" title="Reset from function root back to root file">
+          ↺ Back to File Root
+        </button>
+
+        <label class="control-field" title="Traversal depth from root">
+          <span class="control-label">Depth</span>
+          <select id="depthSelect" class="select-input select-compact">
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4" selected>4</option>
+            <option value="6">6</option>
+            <option value="8">8</option>
+            <option value="12">12</option>
+          </select>
+        </label>
+
+        <label class="toggle-chip" title="Show linked database tables and schema models in workflow">
+          <input id="toggleDb" type="checkbox" checked>
+          <span>DB Nodes</span>
+        </label>
+
+        <label class="toggle-chip" title="Show external or unresolved calls">
+          <input id="toggleUnresolved" type="checkbox">
+          <span>External Calls</span>
+        </label>
+
+        <div class="search-wrap">
+          <input id="searchInput" class="search-input" type="search" placeholder="Search symbol, table, docstring… (/)" autocomplete="off">
+          <div id="searchResults" class="search-dropdown hidden"></div>
+        </div>
+
+        <button id="exportBtn" class="btn btn-primary" type="button" title="Download standalone offline HTML snapshot">
+          Export HTML
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- View 1: Interactive Zoomable GitHub-Workflow-Style DAG -->
+      <section id="view-workflow" class="view-panel active">
+        <div id="graphBanner" class="graph-banner hidden"></div>
+        <div id="viewport" class="canvas-viewport" tabindex="0">
+          <div id="stage" class="canvas-stage">
+            <svg id="edgeLayer" class="edge-layer"></svg>
+            <div id="nodeLayer" class="node-layer"></div>
+          </div>
+
+          <!-- Legend -->
+          <div class="legend-card">
+            <span class="legend-item"><i class="dot dot-entry"></i> Root / Route</span>
+            <span class="legend-item"><i class="dot dot-confirmed"></i> Confirmed Call</span>
+            <span class="legend-item"><i class="dot dot-inferred"></i> Inferred Call</span>
+            <span class="legend-item"><i class="dot dot-db"></i> DB Read / Write</span>
+            <span class="legend-item"><i class="dot dot-cycle"></i> Cycle Back-Edge</span>
+          </div>
+
+          <!-- Zoom Controls -->
+          <div class="zoom-toolbar" role="toolbar" aria-label="Canvas Zoom Controls">
+            <button id="zoomOutBtn" class="zoom-btn" type="button" title="Zoom Out (-)">−</button>
+            <span id="zoomReadout" class="zoom-readout">100%</span>
+            <button id="zoomInBtn" class="zoom-btn" type="button" title="Zoom In (+)">+</button>
+            <button id="zoomFitBtn" class="zoom-btn zoom-wide" type="button" title="Fit workflow to viewport (F)">Fit</button>
+            <button id="zoomResetBtn" class="zoom-btn zoom-wide" type="button" title="Reset zoom 100%">1:1</button>
+          </div>
+
+          <!-- Interactive Minimap -->
+          <div id="minimapWrap" class="minimap-wrap" title="Click or drag to pan viewport">
+            <canvas id="minimapCanvas" width="180" height="116"></canvas>
+            <div id="minimapViewport" class="minimap-viewport"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 2: Database Schemas, ORM Models & Pydantic Data Contracts -->
+      <section id="view-schemas" class="view-panel scrollable-view">
+        <div class="section-header">
+          <div>
+            <h2>Database Schemas, ORMs &amp; Data Contracts</h2>
+            <p class="muted">Extracted from SQLAlchemy, Django ORM, Pydantic models, SQL CREATE TABLE DDL, and Rust DB structs.</p>
+          </div>
+          <input id="schemaFilterInput" class="search-input" type="search" placeholder="Filter tables, models, or columns…">
+        </div>
+        <div id="schemaGrid" class="schema-grid"></div>
+      </section>
+
+      <!-- View 3: Entrypoints & Routes -->
+      <section id="view-entrypoints" class="view-panel scrollable-view">
+        <div class="section-header">
+          <div>
+            <h2>Detected Entrypoints, HTTP Routes &amp; CLI Commands</h2>
+            <p class="muted">Click any entrypoint to open its live call workflow from Layer 0.</p>
+          </div>
+        </div>
+        <div id="entrypointList" class="entrypoint-list"></div>
+      </section>
+
+      <!-- Slide-Over Developer Function / DB Schema Inspector Drawer -->
+      <aside id="inspectorDrawer" class="inspector-drawer hidden" aria-label="Developer Inspector">
+        <div class="drawer-header">
+          <div class="drawer-title-wrap">
+            <div id="drawerKindBadge" class="kind-pill">FUNCTION</div>
+            <h3 id="drawerTitle">Symbol</h3>
+            <div id="drawerSubtitle" class="drawer-subtitle"></div>
+          </div>
+          <div class="drawer-actions">
+            <button id="setAsRootBtn" class="btn btn-subtle" type="button" title="Re-root workflow starting from this function">
+              Set as Root
+            </button>
+            <button id="closeDrawerBtn" class="icon-close-btn" type="button" title="Close (Esc)">✕</button>
+          </div>
+        </div>
+
+        <div id="drawerTabs" class="drawer-tabs">
+          <button class="dtab active" data-dtab="overview" type="button">Overview &amp; Params</button>
+          <button class="dtab" data-dtab="conditions" type="button">Conditions &amp; Flow</button>
+          <button class="dtab" data-dtab="database" type="button">Database &amp; Expected</button>
+          <button class="dtab" data-dtab="source" type="button">Source &amp; Impact</button>
+        </div>
+
+        <div id="drawerBody" class="drawer-body"></div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
+

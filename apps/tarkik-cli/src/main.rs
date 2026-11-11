@@ -1,8 +1,11 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
+use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder};
 use tarkik_impact::ImpactAnalyzer;
 use tarkik_language::LanguageRegistry;
@@ -18,14 +21,125 @@ enum CliAction {
         impact_target: Option<String>,
         persist: bool,
     },
+    Ui {
+        target_dir: Option<PathBuf>,
+        root_file: Option<String>,
+        port: u16,
+        depth: usize,
+        no_open: bool,
+        export_html: Option<PathBuf>,
+    },
+}
+
+fn take_flag_value<I>(flag: &str, inline: Option<&str>, iter: &mut I) -> Result<String>
+where
+    I: Iterator<Item = String>,
+{
+    if let Some(val) = inline {
+        if val.is_empty() {
+            bail!("Missing value for option '{flag}'. Run 'tarkik --help' for usage.");
+        }
+        return Ok(val.to_string());
+    }
+    iter.next()
+        .ok_or_else(|| anyhow::anyhow!("Missing value for option '{flag}'. Run 'tarkik --help' for usage."))
 }
 
 fn parse_args<I>(args: I) -> Result<CliAction>
 where
     I: IntoIterator<Item = String>,
 {
-    let mut iter = args.into_iter();
+    let mut iter = args.into_iter().peekable();
     let _program = iter.next();
+
+    if iter.peek().map(String::as_str) == Some("ui") {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut root_file: Option<String> = None;
+        let mut port: u16 = 0;
+        let mut depth: usize = 8;
+        let mut no_open = false;
+        let mut export_html: Option<PathBuf> = None;
+
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--no-open" {
+                no_open = true;
+                continue;
+            }
+            if arg == "--root-file" || arg == "--main-file" {
+                root_file = Some(take_flag_value(&arg, None, &mut iter)?);
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--root-file=").or_else(|| arg.strip_prefix("--main-file=")) {
+                root_file = Some(take_flag_value("--root-file", Some(val), &mut iter)?);
+                continue;
+            }
+            if arg == "--port" {
+                let raw = take_flag_value("--port", None, &mut iter)?;
+                port = raw
+                    .parse::<u16>()
+                    .with_context(|| format!("Invalid port '{raw}'. Expected integer 0..=65535"))?;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--port=") {
+                let raw = take_flag_value("--port", Some(val), &mut iter)?;
+                port = raw
+                    .parse::<u16>()
+                    .with_context(|| format!("Invalid port '{raw}'. Expected integer 0..=65535"))?;
+                continue;
+            }
+            if arg == "--depth" {
+                let raw = take_flag_value("--depth", None, &mut iter)?;
+                depth = raw
+                    .parse::<usize>()
+                    .with_context(|| format!("Invalid depth '{raw}'. Expected positive integer"))?;
+                if depth == 0 {
+                    bail!("Depth must be at least 1.");
+                }
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--depth=") {
+                let raw = take_flag_value("--depth", Some(val), &mut iter)?;
+                depth = raw
+                    .parse::<usize>()
+                    .with_context(|| format!("Invalid depth '{raw}'. Expected positive integer"))?;
+                if depth == 0 {
+                    bail!("Depth must be at least 1.");
+                }
+                continue;
+            }
+            if arg == "--export-html" {
+                export_html = Some(PathBuf::from(take_flag_value("--export-html", None, &mut iter)?));
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--export-html=") {
+                export_html = Some(PathBuf::from(take_flag_value("--export-html", Some(val), &mut iter)?));
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            if target_dir.is_some() {
+                bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            target_dir = Some(PathBuf::from(arg));
+        }
+
+        return Ok(CliAction::Ui {
+            target_dir,
+            root_file,
+            port,
+            depth,
+            no_open,
+            export_html,
+        });
+    }
 
     let mut persist = false;
     let mut positionals: Vec<String> = Vec::new();
@@ -84,15 +198,22 @@ Tarkik Engine v{} - Repository Intelligence & Call Graph CLI
 USAGE:
   tarkik [TARGET_DIRECTORY] [--persist]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
+  tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--export-html <PATH>]
   tarkik --help | -h
   tarkik --version | -V
 
 ARGS:
   [TARGET_DIRECTORY]        Repository root to analyze (defaults to current directory)
   impact <SYMBOL_OR_FILE>   Analyze blast radius and affected tests for a symbol or file
+  ui                        Launch interactive browser Workflow & Database Explorer
 
 OPTIONS:
   --persist                 Persist graph, symbols, and Zstd snapshots to .tarkik/tarkik.db
+  --root-file <PATH>        Set initial root file for Workflow Explorer (alias: --main-file)
+  --port <PORT>             Bind HTTP UI server to loopback port (default: auto)
+  --depth <N>               Default/export call traversal depth (default: 8)
+  --no-open                 Start server without opening default web browser
+  --export-html <PATH>      Export self-contained offline HTML workflow snapshot and exit
   -h, --help                Print help information
   -V, --version             Print version information",
         env!("CARGO_PKG_VERSION")
@@ -110,6 +231,16 @@ fn main() -> Result<()> {
         CliAction::Version => {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
+        }
+        CliAction::Ui {
+            target_dir,
+            root_file,
+            port,
+            depth,
+            no_open,
+            export_html,
+        } => {
+            return run_ui(target_dir, root_file, port, depth, no_open, export_html);
         }
         CliAction::Run {
             target_dir,
@@ -301,6 +432,131 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn resolve_target_dir(target_dir_opt: Option<PathBuf>) -> Result<PathBuf> {
+    let target_dir = match target_dir_opt {
+        Some(dir) => dir,
+        None => env::current_dir().context("failed to determine current directory")?,
+    };
+    if !target_dir.is_dir() {
+        bail!(
+            "Target directory does not exist or is not a directory: {}",
+            target_dir.display()
+        );
+    }
+    Ok(target_dir)
+}
+
+fn validate_loopback_url(url: &str) -> Result<()> {
+    if !url.starts_with("http://127.0.0.1:") {
+        bail!("Refusing to open non-loopback URL '{url}'");
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("Refusing to open malformed URL");
+    }
+    Ok(())
+}
+
+fn open_in_browser(url: &str) -> Result<()> {
+    validate_loopback_url(url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .context("failed to launch browser via rundll32.exe")?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .context("failed to launch browser via open")?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .context("failed to launch browser via xdg-open")?;
+    }
+    Ok(())
+}
+
+fn write_export_html(export_path: &Path, html: &str) -> Result<()> {
+    if let Some(parent) = export_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create export parent directory {}", parent.display())
+            })?;
+        }
+    }
+    fs::write(export_path, html.as_bytes())
+        .with_context(|| format!("failed to write HTML snapshot to {}", export_path.display()))
+}
+
+fn run_ui(
+    target_dir_opt: Option<PathBuf>,
+    root_file: Option<String>,
+    port: u16,
+    depth: usize,
+    no_open: bool,
+    export_html: Option<PathBuf>,
+) -> Result<()> {
+    tracing_subscriber::fmt::init();
+
+    let target_dir = resolve_target_dir(target_dir_opt)?;
+    let started = Instant::now();
+    let engine = ExplorerEngine::open(&target_dir, root_file.as_deref())
+        .with_context(|| format!("failed to initialize Tarkik Explorer for {}", target_dir.display()))?;
+    let overview = engine.get_overview();
+    let active_root = overview.active_root_file.as_deref().unwrap_or("(auto)");
+
+    if let Some(export_path) = export_html {
+        let html = engine
+            .export_standalone_html(root_file.as_deref(), depth)
+            .context("failed to export standalone HTML workflow snapshot")?;
+        write_export_html(&export_path, &html)?;
+
+        println!("============================================================");
+        println!(" Tarkik Explorer v{} - Offline Workflow Snapshot", env!("CARGO_PKG_VERSION"));
+        println!(" Repository:    {} ({})", overview.repo_name, target_dir.display());
+        println!(" Active Root:   {}", active_root);
+        println!(" Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops", overview.total_files, overview.total_symbols, overview.total_edges, overview.total_schemas, overview.total_db_operations);
+        println!(" Exported HTML: {} ({:.1} KB in {:.2?})", export_path.display(), html.len() as f64 / 1024.0, started.elapsed());
+        println!("============================================================");
+        return Ok(());
+    }
+
+    let server = ExplorerServer::start(Arc::clone(&engine), port)
+        .context("failed to start Tarkik Explorer loopback HTTP server")?;
+    let url = server.url();
+
+    println!("============================================================");
+    println!(" Tarkik Explorer v{} - Interactive Workflow & DB UI", env!("CARGO_PKG_VERSION"));
+    println!(" Repository:    {} ({})", overview.repo_name, target_dir.display());
+    println!(" Active Root:   {}", active_root);
+    println!(" Root Matches:  {} detected entrypoints", overview.root_candidates.len());
+    println!(" Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops", overview.total_files, overview.total_symbols, overview.total_edges, overview.total_schemas, overview.total_db_operations);
+    println!(" Explorer URL:  {}", url);
+    println!(" Startup Time:  {:.2?}", started.elapsed());
+    println!(" Live Reload:   Enabled (file edits refresh browser automatically)");
+    println!("------------------------------------------------------------");
+    println!(" Press Ctrl+C to stop the Tarkik Explorer server.");
+    println!("============================================================");
+
+    if !no_open {
+        if let Err(err) = open_in_browser(&url) {
+            eprintln!("Warning: could not auto-open browser ({err}). Open {url} manually.");
+        }
+    }
+
+    let _keep_server_alive = server;
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +571,7 @@ mod tests {
         assert_eq!(parse_args(to_args(&["tarkik", "-h"])).unwrap(), CliAction::Help);
         assert_eq!(parse_args(to_args(&["tarkik", "--version"])).unwrap(), CliAction::Version);
         assert_eq!(parse_args(to_args(&["tarkik", "-V"])).unwrap(), CliAction::Version);
+        assert_eq!(parse_args(to_args(&["tarkik", "ui", "--help"])).unwrap(), CliAction::Help);
     }
 
     #[test]
@@ -341,5 +598,76 @@ mod tests {
         );
         assert!(parse_args(to_args(&["tarkik", "impact"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn test_cli_ui_subcommand_flags_and_validation() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "ui"])).unwrap(),
+            CliAction::Ui {
+                target_dir: None,
+                root_file: None,
+                port: 0,
+                depth: 8,
+                no_open: false,
+                export_html: None,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "ui",
+                "D:\\proj",
+                "--root-file",
+                "src/main.py",
+                "--port=7432",
+                "--depth",
+                "12",
+                "--no-open",
+                "--export-html",
+                "out/workflow.html",
+            ]))
+            .unwrap(),
+            CliAction::Ui {
+                target_dir: Some(PathBuf::from("D:\\proj")),
+                root_file: Some("src/main.py".to_string()),
+                port: 7432,
+                depth: 12,
+                no_open: true,
+                export_html: Some(PathBuf::from("out/workflow.html")),
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "ui",
+                "--main-file=app/entry.py",
+                ".",
+            ]))
+            .unwrap(),
+            CliAction::Ui {
+                target_dir: Some(PathBuf::from(".")),
+                root_file: Some("app/entry.py".to_string()),
+                port: 0,
+                depth: 8,
+                no_open: false,
+                export_html: None,
+            }
+        );
+
+        assert!(parse_args(to_args(&["tarkik", "ui", "--root-file"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "ui", "--port", "not-a-number"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "ui", "--depth", "0"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "ui", "--unknown"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "ui", "a", "b"])).is_err());
+    }
+
+    #[test]
+    fn test_validate_loopback_url_security() {
+        assert!(validate_loopback_url("http://127.0.0.1:7432/").is_ok());
+        assert!(validate_loopback_url("https://evil.example/").is_err());
+        assert!(validate_loopback_url("http://127.0.0.1:7432/ & calc.exe").is_err());
     }
 }
