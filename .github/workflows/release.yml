@@ -42,7 +42,7 @@ jobs:
             rustflags: ""
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -74,7 +74,7 @@ jobs:
           fi
           rm -rf "release-assets/${PKG_DIR}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.target }}
           path: |
@@ -102,7 +102,7 @@ jobs:
             target: x86_64-apple-darwin
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -112,7 +112,7 @@ jobs:
 
       # Linux: explicitly build CPython 3.10-3.13 inside manylinux container
       # (avoids --find-interpreter picking up unsupported Python 3.14/3.15 for PyO3 0.22).
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: matrix.os == 'ubuntu-22.04'
         with:
           python-version: "3.13"
@@ -126,7 +126,7 @@ jobs:
 
       # Windows & macOS: explicitly target setup-python paths for 3.10-3.13 sequentially
       # so Cargo reuses compiled dependency artifacts while avoiding Python 3.14/3.15.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: py310
         if: matrix.os != 'ubuntu-22.04'
         with:
@@ -138,7 +138,7 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out dist -i ${{ steps.py310.outputs.python-path }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: py311
         if: matrix.os != 'ubuntu-22.04'
         with:
@@ -150,7 +150,7 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out dist -i ${{ steps.py311.outputs.python-path }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: py312
         if: matrix.os != 'ubuntu-22.04'
         with:
@@ -162,7 +162,7 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out dist -i ${{ steps.py312.outputs.python-path }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: py313
         if: matrix.os != 'ubuntu-22.04'
         with:
@@ -183,7 +183,7 @@ jobs:
           cd "${RUNNER_TEMP:-/tmp}"
           REPO_DIR="$REPO_DIR" python -c "import os, tarkik; e = tarkik.TarkikEngine.open(os.environ['REPO_DIR']); print('Overview:', e.get_project_overview().source_files_analyzed)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.target }}
           path: dist/*.whl
@@ -192,14 +192,14 @@ jobs:
     name: Build Source Distribution (sdist)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: --out dist
           manylinux: off
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: python-sdist
           path: dist/*.tar.gz
@@ -210,7 +210,7 @@ jobs:
     runs-on: ubuntu-22.04
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -222,7 +222,7 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           generate_release_notes: true
