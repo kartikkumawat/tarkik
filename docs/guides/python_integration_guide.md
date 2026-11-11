@@ -19,31 +19,31 @@ The `tarkik` Python package provides zero-overhead native bindings to the Tarkik
 
 ---
 
-## 2. Installation & Building with Maturin
+## 2. Installation & Packaging
 
-### Prerequisites
-- Python 3.10 or higher (including Python 3.13+ nogil / free-threaded)
-- Rust 1.80+
-- `maturin` build tool
+### Option A: Pre-Built Binary Wheel (Recommended — No Cargo / Rust Required)
+Install the pre-compiled `.whl` package directly into any Python 3.10–3.13 environment without installing Cargo or a Rust compiler:
 
 ```bash
-# Install maturin build tool
-pip install maturin
+# Install from GitHub Releases or local dist/ bundle
+pip install dist/tarkik-0.1.0-cp313-cp313-win_amd64.whl
 ```
 
-### Development Build (Editable In-Place)
-From the repository root:
+### Option B: Building from Source (Maintainers / Contributors)
+**Prerequisites:** Python 3.10+, Rust 1.80+, and optionally `maturin` (`pip install maturin`).
+
+From the **repository root** (configured via root `pyproject.toml`):
 
 ```bash
-# Builds and installs the extension directly into your active virtualenv
-maturin develop -p tarkik-python
-```
+# Direct install via pip
+pip install .
 
-### Production Release Wheel Build
-```bash
-# Build optimized release wheel (.whl) in target/wheels/
-maturin build --release -p tarkik-python
-pip install target/wheels/tarkik*.whl
+# Or build a wheel via maturin (if installed)
+maturin develop --release
+maturin build --release --out dist
+
+# Or build standalone wheel cleanly on Windows without installing maturin
+.\scripts\build_release.ps1 -SkipBinaries
 ```
 
 ---

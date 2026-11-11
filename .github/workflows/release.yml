@@ -1,0 +1,169 @@
+name: Release Packages & Executables
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build Standalone Binaries (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            ext: .exe
+            rustflags: "-C target-feature=+crt-static"
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            ext: ""
+            rustflags: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            ext: ""
+            rustflags: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            ext: ""
+            rustflags: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release CLI & MCP binaries
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p tarkik-cli -p tarkik-mcp
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME:-v0.1.0}"
+          PKG_DIR="tarkik-${TAG_NAME}-${{ matrix.target }}"
+          mkdir -p "release-assets/${PKG_DIR}"
+          cp "target/${{ matrix.target }}/release/tarkik${{ matrix.ext }}" "release-assets/${PKG_DIR}/"
+          cp "target/${{ matrix.target }}/release/tarkik-mcp${{ matrix.ext }}" "release-assets/${PKG_DIR}/"
+          cp LICENSE NOTICE README.md "release-assets/${PKG_DIR}/"
+
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            powershell -Command "Compress-Archive -Path 'release-assets/${PKG_DIR}/*' -DestinationPath 'release-assets/${PKG_DIR}.zip' -CompressionLevel Optimal"
+          else
+            tar -C release-assets -czf "release-assets/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          fi
+          rm -rf "release-assets/${PKG_DIR}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          path: |
+            release-assets/*.zip
+            release-assets/*.tar.gz
+
+  build-python-wheels:
+    name: Build Python Wheels (${{ matrix.os }} / ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            arch: arm64
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            arch: x86_64
+            target: x86_64-apple-darwin
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.10
+            3.11
+            3.12
+            3.13
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --find-interpreter
+          manylinux: auto
+
+      - name: Smoke test built wheel (3.13)
+        shell: bash
+        run: |
+          python -m pip install --no-index --find-links dist tarkik
+          python -c "import tarkik; e = tarkik.TarkikEngine.open('.'); print('Overview:', e.get_project_overview().source_files_analyzed)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.target }}
+          path: dist/*.whl
+
+  build-sdist:
+    name: Build Source Distribution (sdist)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+          manylinux: off
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdist
+          path: dist/*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-binaries, build-python-wheels, build-sdist]
+    runs-on: ubuntu-22.04
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
