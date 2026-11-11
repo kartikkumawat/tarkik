@@ -102,8 +102,9 @@ try {
 
         $MaturinCmd = Get-Command maturin -ErrorAction SilentlyContinue
         if ($MaturinCmd) {
-            Write-Host "  Using maturin at $($MaturinCmd.Source)"
-            maturin build --release --out $DistRoot
+            $PyExe = (Get-Command python).Source
+            Write-Host "  Using maturin at $($MaturinCmd.Source) with $PyExe"
+            maturin build --release --out $DistRoot -i $PyExe
             if ($LASTEXITCODE -ne 0) {
                 throw "maturin build failed with exit code $LASTEXITCODE"
             }

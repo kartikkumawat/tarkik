@@ -52,6 +52,11 @@ To regenerate all local release artifacts (`dist\*.zip`, `dist\*.whl`, `dist\SHA
 .\scripts\build_release.ps1
 ```
 
+To install the standalone executables onto your User `PATH` (`%LOCALAPPDATA%\Programs\tarkik\bin`) and install the wheel into local Python directly:
+```powershell
+.\scripts\install_local.ps1
+```
+
 ---
 
 ## Technical Documentation & Integration Guides

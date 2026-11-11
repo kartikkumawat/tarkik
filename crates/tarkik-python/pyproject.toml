@@ -9,7 +9,7 @@ description = "High-performance code intelligence and knowledge graph engine for
 readme = "README.md"
 license = "Apache-2.0"
 authors = [{ name = "Kartik Kumawat", email = "kartikkumawat6931@gmail.com" }]
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.14"
 classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Rust",

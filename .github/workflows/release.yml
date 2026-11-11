@@ -108,21 +108,71 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: |
-            3.10
-            3.11
-            3.12
-            3.13
-
       - uses: Swatinem/rust-cache@v2
 
+      # Linux: explicitly build CPython 3.10-3.13 inside manylinux container
+      # (avoids --find-interpreter picking up unsupported Python 3.14/3.15 for PyO3 0.22).
+      - uses: actions/setup-python@v5
+        if: matrix.os == 'ubuntu-22.04'
+        with:
+          python-version: "3.13"
+
       - uses: PyO3/maturin-action@v1
+        if: matrix.os == 'ubuntu-22.04'
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist -i /opt/python/cp310-cp310/bin/python /opt/python/cp311-cp311/bin/python /opt/python/cp312-cp312/bin/python /opt/python/cp313-cp313/bin/python
           manylinux: auto
+
+      # Windows & macOS: explicitly target setup-python paths for 3.10-3.13 sequentially
+      # so Cargo reuses compiled dependency artifacts while avoiding Python 3.14/3.15.
+      - uses: actions/setup-python@v5
+        id: py310
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          python-version: "3.10"
+
+      - uses: PyO3/maturin-action@v1
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist -i ${{ steps.py310.outputs.python-path }}
+
+      - uses: actions/setup-python@v5
+        id: py311
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          python-version: "3.11"
+
+      - uses: PyO3/maturin-action@v1
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist -i ${{ steps.py311.outputs.python-path }}
+
+      - uses: actions/setup-python@v5
+        id: py312
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          python-version: "3.12"
+
+      - uses: PyO3/maturin-action@v1
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist -i ${{ steps.py312.outputs.python-path }}
+
+      - uses: actions/setup-python@v5
+        id: py313
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          python-version: "3.13"
+
+      - uses: PyO3/maturin-action@v1
+        if: matrix.os != 'ubuntu-22.04'
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist -i ${{ steps.py313.outputs.python-path }}
 
       - name: Smoke test built wheel (3.13)
         if: matrix.target != 'x86_64-apple-darwin'
