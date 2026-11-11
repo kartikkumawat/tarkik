@@ -26,6 +26,34 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 
 ---
 
+## Quick Start: Direct Pre-Built Packages & Executables (No Cargo / Rust Required)
+
+End users and AI assistants can run **Tarkik** directly using pre-compiled standalone binaries and Python wheels with zero Rust toolchain dependencies:
+
+1. **Standalone Windows CLI & MCP Executables** (`x86_64-pc-windows-msvc`, statically linked CRT — no VCRUNTIME or Rust needed):
+   Download and extract `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases (or build once into `dist\` with `.\scripts\build_release.ps1`):
+   ```powershell
+   # Run repository scan directly
+   .\tarkik.exe "D:\path\to\repo" --persist
+
+   # Run change impact analysis
+   .\tarkik.exe impact save_snapshot "D:\path\to\repo"
+
+   # Point Cursor / Claude Desktop MCP config directly to tarkik-mcp.exe
+   .\tarkik-mcp.exe "D:\path\to\repo" --persist
+   ```
+2. **Pre-Compiled Python Wheel (`.whl`):**
+   ```powershell
+   pip install dist\tarkik-0.1.0-cp313-cp313-win_amd64.whl
+   ```
+
+To regenerate all local release artifacts (`dist\*.zip`, `dist\*.whl`, `dist\SHA256SUMS.txt`), run:
+```powershell
+.\scripts\build_release.ps1
+```
+
+---
+
 ## Technical Documentation & Integration Guides
 
 Comprehensive documentation is available in [`docs/`](docs/):

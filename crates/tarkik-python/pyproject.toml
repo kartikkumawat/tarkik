@@ -27,7 +27,11 @@ Homepage = "https://github.com/kartikkumawat/tarkik"
 Repository = "https://github.com/kartikkumawat/tarkik"
 
 [tool.maturin]
-module-name = "tarkik"
+module-name = "tarkik.tarkik"
 features = ["pyo3/extension-module"]
-python-source = "python"
+python-source = "../../python"
+include = [
+    { path = "../../LICENSE", format = ["sdist", "wheel"] },
+    { path = "../../NOTICE", format = ["sdist", "wheel"] },
+]
 

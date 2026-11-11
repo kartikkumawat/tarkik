@@ -21,22 +21,27 @@ The CLI provides immediate structural feedback on code health, dependency coupli
 
 ---
 
-## 2. Installation & Building
+## 2. Installation & Standalone Usage
 
-### Prerequisites
-- **Rust Toolchain:** Rust 1.80+ (stable)
-- **C Compiler (Windows):** MSVC Build Tools (`cl.exe`, `link.exe`) or `rust-lld`
+### Option A: Pre-Built Standalone Executable (No Cargo or Rust Required)
+Download and extract `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases (or generate it locally with `.\scripts\build_release.ps1`). The Windows release executables statically embed the C runtime (`+crt-static`) and require zero external DLLs or Rust installation:
 
-### Building the Release Binary
-Run from the root of the `tarkik` workspace:
+```powershell
+# Verify checksum and run directly from anywhere
+.\tarkik.exe --version
+.\tarkik.exe --help
+.\tarkik.exe "C:\projects\my-repo" --persist
+```
+
+### Option B: Building from Source (Developers)
+**Prerequisites:** Rust 1.80+ (stable) and MSVC Build Tools (`cl.exe`, `link.exe`) or `rust-lld` on Windows.
 
 ```bash
 # Build optimized release binary
 cargo build --release -p tarkik-cli
 
-# Binary will be located at:
-# Windows: target/release/tarkik.exe
-# Linux/macOS: target/release/tarkik
+# Or generate full standalone CRT-static bundle + checksums into dist/
+.\scripts\build_release.ps1
 ```
 
 ### Fast Development Run
@@ -52,6 +57,8 @@ cargo run -p tarkik-cli -- [OPTIONS] [TARGET_PATH]
 Usage:
   tarkik [TARGET_DIRECTORY] [--persist]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
+  tarkik --help | -h
+  tarkik --version | -V
 ```
 
 ### Arguments & Options
@@ -61,7 +68,8 @@ Usage:
 | `TARGET_DIRECTORY` | Positional | `.` (Current Directory) | Absolute or relative path to the repository root to be analyzed. |
 | `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/tarkik-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
 | `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.tarkik/tarkik.db`. |
-| `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
+| `-h`, `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
+| `-V`, `--version` | Flag | N/A | Displays the CLI binary version (`tarkik 0.1.0`). |
 
 ---
 

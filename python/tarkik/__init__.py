@@ -3,40 +3,31 @@
 from __future__ import annotations
 
 try:
-    # Native PyO3 extension module
+    # Native PyO3 extension module compiled inside the tarkik package
     from .tarkik import (
-        TarkikEngine,
-        SymbolRecord,
+        AffectedTest,
+        BudgetReport,
         CallEdge,
         CallGraph,
-        ProjectOverview,
-        BudgetReport,
-        EvidenceExcerpt,
         ContextBundle,
-        SourceExcerpt,
+        DownstreamFile,
+        EvidenceExcerpt,
         FileContext,
+        FileImpactReport,
+        ImpactReport,
+        ImpactedCaller,
         IncrementalReport,
+        ProjectOverview,
+        SourceExcerpt,
+        SymbolRecord,
+        TarkikEngine,
     )
-except ImportError:
-    try:
-        from tarkik import (
-            TarkikEngine,
-            SymbolRecord,
-            CallEdge,
-            CallGraph,
-            ProjectOverview,
-            BudgetReport,
-            EvidenceExcerpt,
-            ContextBundle,
-            SourceExcerpt,
-            FileContext,
-            IncrementalReport,
-        )
-    except ImportError as e:
-        raise ImportError(
-            "Failed to load native 'tarkik' Rust extension module. "
-            "Ensure the extension is built via `maturin develop` or `pip install .`."
-        ) from e
+except ImportError as e:
+    raise ImportError(
+        "Failed to load native 'tarkik' Rust extension module. "
+        "Install a pre-built release wheel (`pip install tarkik-*.whl`) "
+        "or build from source (`pip install .` or `maturin develop`)."
+    ) from e
 
 __all__ = [
     "TarkikEngine",
@@ -50,6 +41,11 @@ __all__ = [
     "SourceExcerpt",
     "FileContext",
     "IncrementalReport",
+    "ImpactedCaller",
+    "AffectedTest",
+    "DownstreamFile",
+    "ImpactReport",
+    "FileImpactReport",
 ]
 
 __version__ = "0.1.0"

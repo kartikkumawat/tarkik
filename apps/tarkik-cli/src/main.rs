@@ -2,38 +2,135 @@ use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use tarkik_graph::{detect_cycles, GraphBuilder};
 use tarkik_impact::ImpactAnalyzer;
 use tarkik_language::LanguageRegistry;
 use tarkik_semantic::SemanticPipeline;
 use tarkik_storage::StorageEngine;
 
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Version,
+    Run {
+        target_dir: Option<PathBuf>,
+        impact_target: Option<String>,
+        persist: bool,
+    },
+}
+
+fn parse_args<I>(args: I) -> Result<CliAction>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut iter = args.into_iter();
+    let _program = iter.next();
+
+    let mut persist = false;
+    let mut positionals: Vec<String> = Vec::new();
+
+    for arg in iter {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "--persist" => persist = true,
+            _ if arg.starts_with('-') => {
+                bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            _ => positionals.push(arg),
+        }
+    }
+
+    if positionals.first().map(String::as_str) == Some("impact") {
+        let impact_target = positionals.get(1).cloned().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Missing <SYMBOL_OR_FILE> after 'impact'. Run 'tarkik --help' for usage."
+            )
+        })?;
+        if positionals.len() > 3 {
+            bail!(
+                "Unexpected argument '{}'. Run 'tarkik --help' for usage.",
+                positionals[3]
+            );
+        }
+        let target_dir = positionals.get(2).map(PathBuf::from);
+        Ok(CliAction::Run {
+            target_dir,
+            impact_target: Some(impact_target),
+            persist,
+        })
+    } else {
+        if positionals.len() > 1 {
+            bail!(
+                "Unexpected argument '{}'. Run 'tarkik --help' for usage.",
+                positionals[1]
+            );
+        }
+        let target_dir = positionals.into_iter().next().map(PathBuf::from);
+        Ok(CliAction::Run {
+            target_dir,
+            impact_target: None,
+            persist,
+        })
+    }
+}
+
+fn print_help() {
+    println!(
+        "\
+Tarkik Engine v{} - Repository Intelligence & Call Graph CLI
+
+USAGE:
+  tarkik [TARGET_DIRECTORY] [--persist]
+  tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
+  tarkik --help | -h
+  tarkik --version | -V
+
+ARGS:
+  [TARGET_DIRECTORY]        Repository root to analyze (defaults to current directory)
+  impact <SYMBOL_OR_FILE>   Analyze blast radius and affected tests for a symbol or file
+
+OPTIONS:
+  --persist                 Persist graph, symbols, and Zstd snapshots to .tarkik/tarkik.db
+  -h, --help                Print help information
+  -V, --version             Print version information",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn main() -> Result<()> {
+    let action = parse_args(env::args())?;
+
+    let (target_dir_opt, impact_target, persist_flag) = match action {
+        CliAction::Help => {
+            print_help();
+            return Ok(());
+        }
+        CliAction::Version => {
+            println!("tarkik {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        CliAction::Run {
+            target_dir,
+            impact_target,
+            persist,
+        } => (target_dir, impact_target, persist),
+    };
+
     tracing_subscriber::fmt::init();
 
-    let args: Vec<String> = env::args().collect();
-
-    // Check if impact subcommand was requested: `tarkik impact <target> [repo_path]`
-    let impact_target = if args.len() > 1 && args[1] == "impact" {
-        args.get(2).cloned()
-    } else {
-        None
+    let target_dir = match target_dir_opt {
+        Some(dir) => dir,
+        None => env::current_dir().context("failed to determine current directory")?,
     };
+    if !target_dir.is_dir() {
+        bail!(
+            "Target directory does not exist or is not a directory: {}",
+            target_dir.display()
+        );
+    }
 
-    let target_dir = if impact_target.is_some() {
-        if args.len() > 3 && !args[3].starts_with("--") {
-            PathBuf::from(&args[3])
-        } else {
-            env::current_dir().context("failed to determine current directory")?
-        }
-    } else if args.len() > 1 && !args[1].starts_with("--") {
-        PathBuf::from(&args[1])
-    } else {
-        env::current_dir().context("failed to determine current directory")?
-    };
-
-    let persist_flag = args.iter().any(|a| a == "--persist");
     let db_path = if persist_flag {
         let default_db = target_dir.join(".tarkik").join("tarkik.db");
         Some(default_db)
@@ -202,4 +299,47 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to_args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn test_cli_help_and_version_flags() {
+        assert_eq!(parse_args(to_args(&["tarkik", "--help"])).unwrap(), CliAction::Help);
+        assert_eq!(parse_args(to_args(&["tarkik", "-h"])).unwrap(), CliAction::Help);
+        assert_eq!(parse_args(to_args(&["tarkik", "--version"])).unwrap(), CliAction::Version);
+        assert_eq!(parse_args(to_args(&["tarkik", "-V"])).unwrap(), CliAction::Version);
+    }
+
+    #[test]
+    fn test_cli_default_and_persist_any_position() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "--persist", "D:\\repo"])).unwrap(),
+            CliAction::Run {
+                target_dir: Some(PathBuf::from("D:\\repo")),
+                impact_target: None,
+                persist: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_cli_impact_and_errors() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "impact", "save_snapshot", "."])).unwrap(),
+            CliAction::Run {
+                target_dir: Some(PathBuf::from(".")),
+                impact_target: Some("save_snapshot".to_string()),
+                persist: false,
+            }
+        );
+        assert!(parse_args(to_args(&["tarkik", "impact"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "--bogus"])).is_err());
+    }
 }

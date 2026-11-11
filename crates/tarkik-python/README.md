@@ -1,6 +1,6 @@
 # tarkik: High-Performance Python Code Intelligence SDK
 
-`tarkik` is the official Python SDK and native native binding for **Tarkik Engine**, built in Rust with PyO3.
+`tarkik` is the official Python SDK and native binding for **Tarkik Engine**, built in Rust with PyO3.
 It provides ultra-low latency incremental AST parsing, semantic symbol indexing, directed call graphs, Tantivy BM25 lexical search, and token-budgeted progressive context generation for AI coding agents.
 
 ## Features

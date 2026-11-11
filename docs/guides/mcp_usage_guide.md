@@ -29,10 +29,14 @@
 
 ## 3. Client Configuration (Cursor, Claude Desktop, Windsurf)
 
-### Building the Server Binary
+### Option A: Pre-Built Standalone Binary (No Cargo / Rust Required)
+Download and extract `tarkik-mcp.exe` (Windows, statically linked CRT — no VCRUNTIME or Cargo/Rust needed) from GitHub Releases or `dist\tarkik-v0.1.0-x86_64-pc-windows-msvc\tarkik-mcp.exe` after running `.\scripts\build_release.ps1`. Point your MCP client config directly to the extracted `tarkik-mcp.exe`.
+
+### Option B: Building from Source
 ```bash
 cargo build --release -p tarkik-mcp
 # Binary located at: target/release/tarkik-mcp.exe (Windows) or target/release/tarkik-mcp (Linux/macOS)
+# Or build standalone CRT-static release package into dist/: .\scripts\build_release.ps1
 ```
 
 ### 3.1 Claude Desktop Configuration

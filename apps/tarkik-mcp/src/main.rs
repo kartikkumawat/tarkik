@@ -2,12 +2,92 @@ use std::env;
 use std::io::{self, BufReader, BufWriter};
 use std::path::PathBuf;
 use std::sync::Arc;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use tracing::info;
 
 use tarkik_mcp::{McpServer, McpState};
 
+#[derive(Debug, PartialEq, Eq)]
+enum McpCliAction {
+    Help,
+    Version,
+    Serve {
+        target_dir: Option<PathBuf>,
+        persist: bool,
+    },
+}
+
+fn parse_args<I>(args: I) -> Result<McpCliAction>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut iter = args.into_iter();
+    let _program = iter.next();
+
+    let mut persist = false;
+    let mut target_dir: Option<PathBuf> = None;
+
+    for arg in iter {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(McpCliAction::Help),
+            "-V" | "--version" => return Ok(McpCliAction::Version),
+            "--persist" => persist = true,
+            _ if arg.starts_with('-') => {
+                bail!("Unknown option '{arg}'. Run 'tarkik-mcp --help' for usage.");
+            }
+            _ => {
+                if target_dir.is_some() {
+                    bail!("Unexpected argument '{arg}'. Run 'tarkik-mcp --help' for usage.");
+                }
+                target_dir = Some(PathBuf::from(arg));
+            }
+        }
+    }
+
+    Ok(McpCliAction::Serve {
+        target_dir,
+        persist,
+    })
+}
+
+fn print_help() {
+    println!(
+        "\
+Tarkik MCP v{} - Model Context Protocol JSON-RPC 2.0 Stdio Server
+
+USAGE:
+  tarkik-mcp [TARGET_DIRECTORY] [--persist]
+  tarkik-mcp --help | -h
+  tarkik-mcp --version | -V
+
+ARGS:
+  [TARGET_DIRECTORY]   Repository root to index and serve (defaults to current directory)
+
+OPTIONS:
+  --persist            Persist graph and symbols to .tarkik/tarkik.db
+  -h, --help           Print help information
+  -V, --version        Print version information",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn main() -> Result<()> {
+    let action = parse_args(env::args())?;
+    let (target_dir_opt, persist_flag) = match action {
+        McpCliAction::Help => {
+            print_help();
+            return Ok(());
+        }
+        McpCliAction::Version => {
+            println!("tarkik-mcp {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        McpCliAction::Serve {
+            target_dir,
+            persist,
+        } => (target_dir, persist),
+    };
+
     // Direct all diagnostic logging to stderr so stdout is reserved for JSON-RPC 2.0 messages
     tracing_subscriber::fmt()
         .with_writer(io::stderr)
@@ -17,14 +97,17 @@ fn main() -> Result<()> {
         )
         .init();
 
-    let args: Vec<String> = env::args().collect();
-    let target_dir = if args.len() > 1 && !args[1].starts_with("--") {
-        PathBuf::from(&args[1])
-    } else {
-        env::current_dir().context("Failed to determine current directory")?
+    let target_dir = match target_dir_opt {
+        Some(dir) => dir,
+        None => env::current_dir().context("Failed to determine current directory")?,
     };
+    if !target_dir.is_dir() {
+        bail!(
+            "Target directory does not exist or is not a directory: {}",
+            target_dir.display()
+        );
+    }
 
-    let persist_flag = args.iter().any(|a| a == "--persist");
     let persist_path = if persist_flag {
         let db_file = target_dir.join(".tarkik").join("tarkik.db");
         Some(db_file)
@@ -57,5 +140,32 @@ fn main() -> Result<()> {
     server.run(reader, writer)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to_args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn test_mcp_cli_help_and_version() {
+        assert_eq!(parse_args(to_args(&["tarkik-mcp", "--help"])).unwrap(), McpCliAction::Help);
+        assert_eq!(parse_args(to_args(&["tarkik-mcp", "-V"])).unwrap(), McpCliAction::Version);
+    }
+
+    #[test]
+    fn test_mcp_cli_serve_and_errors() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik-mcp", "--persist", "."])).unwrap(),
+            McpCliAction::Serve {
+                target_dir: Some(PathBuf::from(".")),
+                persist: true,
+            }
+        );
+        assert!(parse_args(to_args(&["tarkik-mcp", "--unknown"])).is_err());
+    }
 }
 
