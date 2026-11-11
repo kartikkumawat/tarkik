@@ -1,6 +1,6 @@
 # Rust Systems Programming Standards & Best Techniques
 
-These engineering standards govern all Rust development in `codegraph-engine`.
+These engineering standards govern all Rust development in `tarkik`.
 
 ---
 
@@ -41,7 +41,7 @@ These engineering standards govern all Rust development in `codegraph-engine`.
    - Each crate must define its own domain error enum using `thiserror`.
    - Implement clear, actionable error messages with source causality (`#[source]`).
 2. **Application & Boundary Errors (CLI / MCP):**
-   - Use `anyhow::Result` or `miette` only at application entry points (`apps/codegraph-cli`, `apps/codegraph-mcp`) and top-level MCP request handlers.
+   - Use `anyhow::Result` or `miette` only at application entry points (`apps/tarkik-cli`, `apps/tarkik-mcp`) and top-level MCP request handlers.
 3. **Prohibited in Production:**
    - **Never** call `.unwrap()` or `.expect()` in non-test code paths.
    - Use `?` propagation, `ok_or_else()`, or explicit match arms.

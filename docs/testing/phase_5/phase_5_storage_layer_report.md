@@ -1,16 +1,16 @@
-# CodeGraph Engine - Phase 5: Storage & History Layer Engineering & Audit Report
+# Tarkik Engine - Phase 5: Storage & History Layer Engineering & Audit Report
 
 **Date:** 2026-11-09  
 **Version:** v5.0  
 **Phase Under Audit:** Phase 5 (Storage & History Layer — `TASK-027`, `TASK-028`, `TASK-029`, `TASK-030`)  
-**Workspace Crate:** [`codegraph-storage`](file:///d:/work/codegraph-engine/crates/codegraph-storage)  
+**Workspace Crate:** [`tarkik-storage`](crates/tarkik-storage)  
 **Status:** **PASSED (7/7 Integration Tests, Zero Compiler Warnings, 0 False Relations)**
 
 ---
 
 ## 1. Executive Summary & Architectural Overview
 
-Phase 5 introduces the durable persistence, revision history, and content-addressed storage subsystem for the CodeGraph Engine. Built to satisfy the 6 Core Architecture Principles, `codegraph-storage` replaces ephemeral in-memory structures with an enterprise-grade SQLite Write-Ahead Logging (WAL) relational store, high-density Zstandard delta and checkpoint compression, and BLAKE3-backed deduplicated Content-Addressed Storage (CAS).
+Phase 5 introduces the durable persistence, revision history, and content-addressed storage subsystem for the Tarkik Engine. Built to satisfy the 6 Core Architecture Principles, `tarkik-storage` replaces ephemeral in-memory structures with an enterprise-grade SQLite Write-Ahead Logging (WAL) relational store, high-density Zstandard delta and checkpoint compression, and BLAKE3-backed deduplicated Content-Addressed Storage (CAS).
 
 ```
 +-----------------------------------------------------------------------------------------------+
@@ -18,7 +18,7 @@ Phase 5 introduces the durable persistence, revision history, and content-addres
 +-----------------------------------------------------------------------------------------------+
 |                                                                                               |
 |   +-------------------+        +---------------------+        +---------------------------+   |
-|   | CodeGraph (Graph) |        | SymbolTable (Sem.)  |        | Source Files (Filesystem) |   |
+|   | Tarkik (Graph) |        | SymbolTable (Sem.)  |        | Source Files (Filesystem) |   |
 |   +---------+---------+        +----------+----------+        +-------------+-------------+   |
 |             |                             |                                 |                 |
 |             v                             v                                 v                 |
@@ -52,7 +52,7 @@ Phase 5 introduces the durable persistence, revision history, and content-addres
 
 ## 2. Core Subsystems & Technical Implementation
 
-### 2.1 SQLite WAL Relational Schema & Performance Pragmas ([`schema.rs`](file:///d:/work/codegraph-engine/crates/codegraph-storage/src/schema.rs))
+### 2.1 SQLite WAL Relational Schema & Performance Pragmas ([`schema.rs`](crates/tarkik-storage/src/schema.rs))
 The relational schema provides atomic, ACID-compliant indexing across all repository entities:
 - **`revisions`**: Tracks durability checkpoints, parent revision lineages, Git commit hashes, authors, and timestamps.
 - **`files`**: Authoritative file records tracked with BLAKE3 cryptographic hashes, line counts, sizes, and language classifications.
@@ -74,27 +74,27 @@ PRAGMA temp_store = MEMORY;
 PRAGMA mmap_size = 268435456;       -- 256 Megabytes memory map
 ```
 
-### 2.2 Zstandard Compression Engine ([`compression.rs`](file:///d:/work/codegraph-engine/crates/codegraph-storage/src/compression.rs))
+### 2.2 Zstandard Compression Engine ([`compression.rs`](crates/tarkik-storage/src/compression.rs))
 - **Operational Deltas (`DEFAULT_COMPRESSION_LEVEL = 3`)**: Ultra-fast compression/decompression suited for real-time incremental code edits.
 - **Durable Checkpoints (`CHECKPOINT_COMPRESSION_LEVEL = 7`)**: High-density compression maximizing disk space savings for repository checkpoints (achieving **10.2% - 10.3% compression ratio**, ~90% space reduction).
 
-### 2.3 Incremental Graph Deltas ([`delta.rs`](file:///d:/work/codegraph-engine/crates/codegraph-storage/src/delta.rs))
+### 2.3 Incremental Graph Deltas ([`delta.rs`](crates/tarkik-storage/src/delta.rs))
 Tracks minimal differential changes between consecutive revisions:
 - Added/removed nodes.
 - Added/removed directed edges.
 - High-performance forward replay (`delta.apply_to_graph(&mut graph)`) allowing immediate reconstitution of past or future graph states without full rescans.
 
-### 2.4 Content-Addressed Storage ([`cas.rs`](file:///d:/work/codegraph-engine/crates/codegraph-storage/src/cas.rs))
+### 2.4 Content-Addressed Storage ([`cas.rs`](crates/tarkik-storage/src/cas.rs))
 - Source files and AST artifacts are indexed by their authoritative 256-bit BLAKE3 hexadecimal hash.
 - Multi-commit and cross-branch deduplication: Identical source buffers increment reference counters (`ref_count`) rather than allocating duplicate disk space.
 - Zero-leak deletion: Releasing content decrements references and purges the blob when `ref_count <= 0`.
 
-### 2.5 Storage Quota Management & Compaction ([`quota.rs`](file:///d:/work/codegraph-engine/crates/codegraph-storage/src/quota.rs))
+### 2.5 Storage Quota Management & Compaction ([`quota.rs`](crates/tarkik-storage/src/quota.rs))
 - Configurable per-project disk quotas (default: 5 GB, 90% eviction threshold).
 - Real-time disk accounting measuring database bytes, WAL bytes, snapshot bytes, delta bytes, and CAS blob bytes.
 - Automatic eviction engine: When thresholds are breached, oldest non-checkpoint deltas and unreferenced blobs are purged, followed by `PRAGMA wal_checkpoint(TRUNCATE)`.
 
-### 2.6 Multi-Threaded Concurrency (PEP 703 Safety) ([`db.rs`](file:///d:/work/codegraph-engine/crates/codegraph-storage/src/db.rs))
+### 2.6 Multi-Threaded Concurrency (PEP 703 Safety) ([`db.rs`](crates/tarkik-storage/src/db.rs))
 - `StorageEngine` wraps the SQLite connection in an `Arc<parking_lot::Mutex<Connection>>`.
 - Conforms to Python 3.13+ Free-Threaded (PEP 703) requirements: thread-safe, non-blocking across parallel readers in WAL mode, and dead-lock free under high concurrency.
 
@@ -116,15 +116,15 @@ The test suite executed with **7/7 tests passing** in **0.17 seconds**:
 
 ---
 
-## 4. End-to-End Real-World Benchmark (Local CodeGraph Engine Codebase)
+## 4. End-to-End Real-World Benchmark (Local Tarkik Engine Codebase)
 
-A production benchmark was executed directly against the local CodeGraph Engine repository using `cargo run -p codegraph-cli -- . --persist`:
+A production benchmark was executed directly against the local Tarkik Engine repository using `cargo run -p tarkik-cli -- . --persist`:
 
 ```
 ============================================================
- CodeGraph Engine v0.1.0 - Full-Stack 5-Phase Pipeline
+ Tarkik Engine v0.1.0 - Full-Stack 5-Phase Pipeline
  Target Repository: .
- Storage Mode:      Persistent WAL SQLite -> .\.codegraph\codegraph.db
+ Storage Mode:      Persistent WAL SQLite -> .\.tarkik\tarkik.db
 ============================================================
 Phase 1 (Filesystem):  95 files discovered in 156.26ms
 Phase 2 (AST Parser):  67 source files parsed in 156.21ms
@@ -187,7 +187,7 @@ Total elapsed time:    302.63ms
 ## 6. Next Phase Readiness: Phase 6 (Search & Indexing Layer)
 
 With Phase 5 (Storage & History Layer) completed and verified, the foundation is prepared for **Phase 6: Search & Indexing Layer**:
-- **Crate:** `crates/codegraph-search`
+- **Crate:** `crates/tarkik-search`
 - **Core Technology:** Tantivy 0.22 full-text search engine.
 - **Capabilities to Implement:**
   - Tokenized fuzzy symbol search (Trigrams, edit distance).

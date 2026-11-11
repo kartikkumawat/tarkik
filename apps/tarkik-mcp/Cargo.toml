@@ -1,0 +1,40 @@
+[package]
+name = "tarkik-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Model Context Protocol (MCP) server for Tarkik Engine AI pair-programming integration"
+
+[dependencies]
+tarkik-core.workspace = true
+tarkik-filesystem.workspace = true
+tarkik-language.workspace = true
+tarkik-parser.workspace = true
+tarkik-semantic.workspace = true
+tarkik-graph.workspace = true
+tarkik-storage.workspace = true
+tarkik-context.workspace = true
+tarkik-impact.workspace = true
+blake3.workspace = true
+regex.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "tarkik-mcp"
+path = "src/main.rs"
+
+[lib]
+name = "tarkik_mcp"
+path = "src/lib.rs"

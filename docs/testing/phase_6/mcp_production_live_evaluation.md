@@ -1,24 +1,24 @@
-# CodeGraph Engine - Phase 6: Live Production MCP Verification & AI Usability Audit
+# Tarkik Engine - Phase 6: Live Production MCP Verification & AI Usability Audit
 
 **Date:** 2026-11-09  
-**Target:** Live Production Stdio Transport (`target/debug/codegraph-mcp.exe .`)  
+**Target:** Live Production Stdio Transport (`target/debug/tarkik-mcp.exe .`)  
 **Auditor:** Principal Systems Architect & AI Coding Assistant  
 **Methodology:** End-to-end stdin/stdout piping without mocks or synthetic test wrappers  
-**Analyzed Repository:** `d:\work\codegraph-engine` (75 source files, 12,825 lines, 537 symbols, 1,445 graph edges)
+**Analyzed Repository:** `D:\work\tarkik` (75 source files, 12,825 lines, 537 symbols, 1,445 graph edges)
 
 ---
 
 ## 1. Test Methodology & Real-World Flow
 
 Unlike synthetic unit tests, this audit executed the **exact production transport flow** used by AI coding clients (such as Google Antigravity, Claude Desktop, and Cursor):
-1. Spawn `codegraph-mcp .` as a child process.
+1. Spawn `tarkik-mcp .` as a child process.
 2. Pipe line-delimited JSON-RPC 2.0 requests into process `stdin`.
 3. Capture raw responses on `stdout`.
 4. Isolate diagnostic logs on `stderr`.
 5. Measure latency, token consumption, structural clarity, and AI helpfulness.
 
 ### Real Developer Scenario Tested
-> *"Explain how CodeGraph Engine captures, compresses, and stores snapshot checkpoints, and trace where it is invoked across the codebase."*
+> *"Explain how Tarkik Engine captures, compresses, and stores snapshot checkpoints, and trace where it is invoked across the codebase."*
 
 ---
 
@@ -37,7 +37,7 @@ Unlike synthetic unit tests, this audit executed the **exact production transpor
   "result": {
     "capabilities": { "tools": { "listChanged": false } },
     "protocolVersion": "2024-11-05",
-    "serverInfo": { "name": "codegraph-mcp", "version": "0.1.0" }
+    "serverInfo": { "name": "tarkik-mcp", "version": "0.1.0" }
   }
 }
 ```
@@ -79,7 +79,7 @@ Returns declarations for all 10 tools:
   "graph_nodes": 537,
   "inferred_edges": 466,
   "recursive_cycles_count": 42,
-  "root_directory": "\\\\?\\D:\\work\\codegraph-engine",
+  "root_directory": "\\\\?\\D:\\\\work\\\\tarkik",
   "source_files_analyzed": 75,
   "storage_checkpoint": {
     "space_savings_percent": "89.8%",
@@ -119,14 +119,14 @@ Returns 8 matching symbols:
 ```json
 {
   "confidence": "Confirmed",
-  "docstring": "Serializes and densely compresses a complete `CodeGraph` into a snapshot payload.",
+  "docstring": "Serializes and densely compresses a complete `TarkikGraph` into a snapshot payload.",
   "file_id": 1,
   "is_async": false,
   "kind": "method",
   "line": 42,
   "name": "create_snapshot",
   "qualified_name": "SnapshotEngine::create_snapshot",
-  "signature": "create_snapshot(revision_id: impl Into<String>, graph: &CodeGraph) -> StorageResult<(Vec<u8>, SnapshotMetadata)>",
+  "signature": "create_snapshot(revision_id: impl Into<String>, graph: &TarkikGraph) -> StorageResult<(Vec<u8>, SnapshotMetadata)>",
   "symbol_id": 4,
   "visibility": "Public"
 }
@@ -156,12 +156,12 @@ Returns 8 matching symbols:
   ],
   "callers_count": 3,
   "confidence": "Confirmed",
-  "docstring": "Persists a full compressed checkpoint snapshot of the specified `CodeGraph`.",
+  "docstring": "Persists a full compressed checkpoint snapshot of the specified `TarkikGraph`.",
   "file_id": 12,
   "kind": "method",
   "name": "save_snapshot",
   "qualified_name": "StorageEngine::save_snapshot",
-  "signature": "save_snapshot(&self, revision_id: &str, graph: &CodeGraph) -> StorageResult<SnapshotMetadata>",
+  "signature": "save_snapshot(&self, revision_id: &str, graph: &TarkikGraph) -> StorageResult<SnapshotMetadata>",
   "span": { "start_line": 98, "end_line": 136 },
   "symbol_id": 54,
   "visibility": "Public"
@@ -169,7 +169,7 @@ Returns 8 matching symbols:
 ```
 * **AI Usability Evaluation:**
   - **Token footprint:** ~150 tokens.
-  - **Value to AI:** Massive. Instead of reading `crates/codegraph-storage/src/db.rs` (427 lines, ~2,500 tokens), the AI receives the exact callers, callees, line coordinates (98–136), and docstring. It immediately knows that `save_snapshot` is called by the CLI `main`, by the MCP server `initialize`, and by integration tests.
+  - **Value to AI:** Massive. Instead of reading `crates/tarkik-storage/src/db.rs` (427 lines, ~2,500 tokens), the AI receives the exact callers, callees, line coordinates (98–136), and docstring. It immediately knows that `save_snapshot` is called by the CLI `main`, by the MCP server `initialize`, and by integration tests.
 
 ---
 
@@ -191,14 +191,14 @@ Traces downstream execution:
 
 ---
 
-### 2.7 Request 8: Module Structure (`get_file_context` for `"crates/codegraph-storage/src/snapshot.rs"`)
+### 2.7 Request 8: Module Structure (`get_file_context` for `"crates/tarkik-storage/src/snapshot.rs"`)
 **Request (stdin):**
 ```json
-{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_file_context","arguments":{"file_path":"crates/codegraph-storage/src/snapshot.rs"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_file_context","arguments":{"file_path":"crates/tarkik-storage/src/snapshot.rs"}}}
 ```
 **Response (stdout):**
 Returns:
-- Discovered imports: `codegraph_graph::CodeGraph`, `serde::{Deserialize, Serialize}`, `crate::compression::{compress, decompress, CHECKPOINT_COMPRESSION_LEVEL}`, `crate::error::StorageResult`
+- Discovered imports: `tarkik_graph::Tarkik`, `serde::{Deserialize, Serialize}`, `crate::compression::{compress, decompress, CHECKPOINT_COMPRESSION_LEVEL}`, `crate::error::StorageResult`
 - Total lines: 75, syntax errors: 0
 - Declarations: `SnapshotMetadata`, `compression_ratio`, `SnapshotEngine`, `create_snapshot`, `restore_snapshot` with exact spans.
 
@@ -207,7 +207,7 @@ Returns:
 ### 2.8 Request 9: Authoritative Source Evidence (`get_source_code` lines 35 to 67)
 **Request (stdin):**
 ```json
-{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_source_code","arguments":{"file_path":"crates/codegraph-storage/src/snapshot.rs","start_line":35,"end_line":67}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_source_code","arguments":{"file_path":"crates/tarkik-storage/src/snapshot.rs","start_line":35,"end_line":67}}}
 ```
 **Response (stdout):**
 ```
@@ -217,10 +217,10 @@ Returns:
   38 | pub struct SnapshotEngine;
   39 | 
   40 | impl SnapshotEngine {
-  41 |     /// Serializes and densely compresses a complete `CodeGraph` into a snapshot payload.
+  41 |     /// Serializes and densely compresses a complete `TarkikGraph` into a snapshot payload.
   42 |     pub fn create_snapshot(
   43 |         revision_id: impl Into<String>,
-  44 |         graph: &CodeGraph,
+  44 |         graph: &TarkikGraph,
   45 |     ) -> StorageResult<(Vec<u8>, SnapshotMetadata)> {
   46 |         let revision = revision_id.into();
   47 |         let uncompressed = serde_json::to_vec(graph)?;
@@ -292,7 +292,7 @@ Returns:
       "kind": "method",
       "line": 98,
       "relevance_score": 100,
-      "signature": "save_snapshot(&self, revision_id: &str, graph: &CodeGraph) -> StorageResult<SnapshotMetadata>"
+      "signature": "save_snapshot(&self, revision_id: &str, graph: &TarkikGraph) -> StorageResult<SnapshotMetadata>"
     }
   ]
 }
@@ -343,18 +343,18 @@ Returns:
 **Scenario:** AI wants to find non-symbol text across the codebase (e.g. SQLite pragmas, configuration strings, raw SQL queries).
 **Request (stdin):**
 ```json
-{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"grep_source","arguments":{"pattern":"PRAGMA\\s+journal_mode","path_filter":"crates/codegraph-storage"}}}
+{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"grep_source","arguments":{"pattern":"PRAGMA\\s+journal_mode","path_filter":"crates/tarkik-storage"}}}
 ```
 **Response (stdout) [Executed in 6.01ms]:**
 ```json
 {
   "pattern": "PRAGMA\\s+journal_mode",
-  "path_filter": "crates/codegraph-storage",
+  "path_filter": "crates/tarkik-storage",
   "case_sensitive": false,
   "total_matches": 1,
   "matches": [
     {
-      "file_path": "crates/codegraph-storage/src/schema.rs",
+      "file_path": "crates/tarkik-storage/src/schema.rs",
       "line_number": 117,
       "line_content": "PRAGMA journal_mode = WAL;",
       "matched_text": "PRAGMA journal_mode"
@@ -382,9 +382,9 @@ Returns:
 
 ---
 
-## 3. Quantitative Comparison: Conventional Workflow vs CodeGraph MCP
+## 3. Quantitative Comparison: Conventional Workflow vs Tarkik MCP
 
-| Metric | Conventional AI Workflow (File Search & Read) | CodeGraph MCP Workflow | Improvement |
+| Metric | Conventional AI Workflow (File Search & Read) | Tarkik MCP Workflow | Improvement |
 |---|---|---|---|
 | **API Roundtrips Needed** | 8 – 14 search/read roundtrips | **1 – 2 targeted MCP tool calls** | **85% fewer roundtrips** |
 | **Context Tokens Consumed** | 18,000 – 35,000 tokens (reading full files) | **1,570 tokens** (`build_context`) | **91.3% token savings** |
@@ -396,9 +396,9 @@ Returns:
 
 ## 4. Conclusion & Audit Sign-Off
 
-The live production test confirms that `codegraph-mcp`:
+The live production test confirms that `tarkik-mcp`:
 1. Runs smoothly over native OS stdio pipes with standard JSON-RPC 2.0.
 2. Isolates stderr diagnostics so stdout remains 100% parseable by MCP clients.
 3. Serves all 5 levels of progressive context accurately without hallucinations.
-4. Delivers an **>90% reduction in AI token consumption**, directly solving the core mission of CodeGraph Engine.
+4. Delivers an **>90% reduction in AI token consumption**, directly solving the core mission of Tarkik Engine.
 

@@ -2,7 +2,7 @@
 
 **Evaluation Target:** `D:\work\salon\backend\app`  
 **Application Stack:** Python 3.12+, FastAPI, SQLAlchemy 2.0+, PostgreSQL, WebSockets, SSE, SlowAPI, Google libphonenumber  
-**Evaluator Tool:** CodeGraph Engine v0.1.0 (`codegraph-cli`, `codegraph-mcp`)  
+**Evaluator Tool:** Tarkik Engine v0.1.0 (`tarkik-cli`, `tarkik-mcp`)  
 **Audit Date:** 2026-11-10  
 **Status:** 100% Verified Production Ready  
 
@@ -10,7 +10,7 @@
 
 ## 1. Executive Summary
 
-CodeGraph Engine was evaluated against a real-world, production Python repository: `D:\work\salon\backend\app`, a multi-tenant salon booking and business operations platform. The entire analysis was executed strictly using CodeGraph Engine's Rust pipeline and Model Context Protocol (MCP) tool interface.
+Tarkik Engine was evaluated against a real-world, production Python repository: `D:\work\salon\backend\app`, a multi-tenant salon booking and business operations platform. The entire analysis was executed strictly using Tarkik Engine's Rust pipeline and Model Context Protocol (MCP) tool interface.
 
 The engine successfully:
 1. Discovered, parsed, resolved, and graph-indexed **26,131 lines of code across 123 Python files** in **814.83 ms** (**36,579.96 lines/sec**).
@@ -105,7 +105,7 @@ sequenceDiagram
 
 ## 5. Change Impact Analysis on Core Model (`User`)
 
-Using CodeGraph Engine's transitive blast radius analyzer (`analyze_change_impact`), we evaluated the impact of modifying `User` in `models/user.py`:
+Using Tarkik Engine's transitive blast radius analyzer (`analyze_change_impact`), we evaluated the impact of modifying `User` in `models/user.py`:
 
 - **Target Symbol:** `User` (class in `models/user.py`)
 - **Severity Classification:** **`Breaking`**
@@ -125,5 +125,5 @@ Using CodeGraph Engine's transitive blast radius analyzer (`analyze_change_impac
 
 ## 6. Audit Conclusion
 
-The live evaluation on `D:\work\salon\backend\app` proves that **CodeGraph Engine** operates with industrial performance, sub-second ingestion, extreme token efficiency, and precision code intelligence on production Python applications.
+The live evaluation on `D:\work\salon\backend\app` proves that **Tarkik Engine** operates with industrial performance, sub-second ingestion, extreme token efficiency, and precision code intelligence on production Python applications.
 

@@ -1,16 +1,16 @@
-# CodeGraph Engine: Phase 1 Workload & Ingestion Testing Report
+# Tarkik Engine: Phase 1 Workload & Ingestion Testing Report
 
 **Document Version:** 1.0  
 **Phase:** Phase 1 (Core Domain Types, Filesystem Discovery & BLAKE3 Hasher)  
 **Date:** 2026-11-07  
-**Test Suite:** `crates/codegraph-filesystem/tests/large_payload.rs`  
+**Test Suite:** `crates/tarkik-filesystem/tests/large_payload.rs`  
 **Status:** **PASSED** (100% Invariant Compliance)
 
 ---
 
 ## 1. Executive Summary
 
-Phase 1 established the authoritative filesystem discovery and cryptographic hashing foundations for CodeGraph Engine. The ingestion pipeline was subjected to a high-density filesystem payload to evaluate parallel walk performance, kernel memory mapping throughput, thread contention, and DoS prevention filters.
+Phase 1 established the authoritative filesystem discovery and cryptographic hashing foundations for Tarkik Engine. The ingestion pipeline was subjected to a high-density filesystem payload to evaluate parallel walk performance, kernel memory mapping throughput, thread contention, and DoS prevention filters.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐

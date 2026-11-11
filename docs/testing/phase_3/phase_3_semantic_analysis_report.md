@@ -1,21 +1,21 @@
-# CodeGraph Engine: Phase 3 Semantic Analysis & Symbol Tables Report
+# Tarkik Engine: Phase 3 Semantic Analysis & Symbol Tables Report
 
 **Document Version:** 1.0  
 **Phase:** Phase 3 (Scope Trees, Symbol Tables, Lexical Hierarchies, & Reference Resolution)  
 **Date:** 2026-11-08  
 **Crates Tested:**
-- `crates/codegraph-core` (9 tests)
-- `crates/codegraph-filesystem` (6 tests including 5,002-file stress payload)
-- `crates/codegraph-language` (6 tests)
-- `crates/codegraph-parser` (13 tests including 25k+ line monoliths & sandbox)
-- `crates/codegraph-semantic` (10 tests: 7 unit + 3 integration)  
+- `crates/tarkik-core` (9 tests)
+- `crates/tarkik-filesystem` (6 tests including 5,002-file stress payload)
+- `crates/tarkik-language` (6 tests)
+- `crates/tarkik-parser` (13 tests including 25k+ line monoliths & sandbox)
+- `crates/tarkik-semantic` (10 tests: 7 unit + 3 integration)  
 **Total Workspace Tests:** **44 PASSED**, 0 Failed, 0 Compiler Warnings
 
 ---
 
 ## 1. Executive Summary
 
-Phase 3 introduces authoritative semantic understanding to CodeGraph Engine. Where Phase 2 extracts syntactic declarations from ASTs, Phase 3 establishes:
+Phase 3 introduces authoritative semantic understanding to Tarkik Engine. Where Phase 2 extracts syntactic declarations from ASTs, Phase 3 establishes:
 1. **Lexical Scope Hierarchies (`ScopeTree`, `ScopeId`):** Models lexical nesting across Global, Module, Class/Struct, Function/Method, and Block boundaries.
 2. **Multi-Indexed Repository Symbol Table (`SymbolTable`):** Sharded, concurrent symbol registration indexed by `SymbolId`, `StringId`, `FileId`, and `(FileId, ScopeId)`.
 3. **Syntactic Reference Extraction (`Reference`, `ReferenceKind`):** Extracts call expressions, type annotations, variable accesses, imports, and inheritance links.
@@ -44,7 +44,7 @@ Phase 3 introduces authoritative semantic understanding to CodeGraph Engine. Whe
 
 ## 2. Key Architecture Components
 
-### 2.1 Lexical Scope Hierarchy (`crates/codegraph-semantic/src/scope.rs`)
+### 2.1 Lexical Scope Hierarchy (`crates/tarkik-semantic/src/scope.rs`)
 - **`ScopeId`**: Compact 32-bit integer identifier.
 - **`ScopeKind`**: `Global`, `Module`, `ClassOrStruct`, `FunctionOrMethod`, `Block`.
 - **`ScopeTree`**: Arena-backed tree with constant-time indexing:
@@ -52,7 +52,7 @@ Phase 3 introduces authoritative semantic understanding to CodeGraph Engine. Whe
   - `find_innermost_scope`: Spatial position lookup via `Span::contains_byte`.
   - `ancestor_chain`: Computes ascending lexical chain (`[Innermost, Parent, ..., Global]`).
 
-### 2.2 Authoritative Symbol Table (`crates/codegraph-semantic/src/symbol_table.rs`)
+### 2.2 Authoritative Symbol Table (`crates/tarkik-semantic/src/symbol_table.rs`)
 - **`SymbolRecord`**: Encapsulates `SymbolId`, interned `name` and `qualified_name`, `file_id`, `scope_id`, `span`, `confidence`, and `signature`.
 - **Multi-Index Storage (`parking_lot::RwLock`)**:
   - `by_name: HashMap<StringId, SmallVec<[SymbolId; 2]>>`
@@ -60,7 +60,7 @@ Phase 3 introduces authoritative semantic understanding to CodeGraph Engine. Whe
   - `by_file: HashMap<FileId, Vec<SymbolId>>`
   - `by_scope: HashMap<(FileId, ScopeId), SmallVec<[SymbolId; 4]>>`: Prevents cross-file scope collision.
 
-### 2.3 Reference Resolution Engine (`crates/codegraph-semantic/src/resolution.rs`)
+### 2.3 Reference Resolution Engine (`crates/tarkik-semantic/src/resolution.rs`)
 - **Resolution Pipeline:**
   1. **Lexical Ancestor Walk:** Ascends `ancestor_chain(reference.scope_id)` looking for declared symbols in `(reference.file_id, scope_id)`. Resolves with `Confidence::Confirmed`.
   2. **Explicit Import Check:** Checks if file imports explicitly match the symbol name or imported module/struct prefix. Resolves with `Confidence::Confirmed`.
@@ -71,7 +71,7 @@ Phase 3 introduces authoritative semantic understanding to CodeGraph Engine. Whe
 
 ## 3. Integration & Unit Test Verification
 
-### 3.1 Unit Tests (`codegraph-semantic`)
+### 3.1 Unit Tests (`tarkik-semantic`)
 1. `test_find_innermost_scope`: Validates spatial position resolution into nested method, class, and global scopes.
 2. `test_scope_tree_hierarchy`: Validates scope depth, ancestor chain traversal, and root exit guard.
 3. `test_symbol_table_insert_and_lookup`: Validates multi-index symbol insertion and retrieval.
@@ -99,7 +99,7 @@ Phase 3 introduces authoritative semantic understanding to CodeGraph Engine. Whe
 
 ## 4. Unified Full-Stack Semantic Ingestion Pipeline (`SemanticPipeline`)
 
-Implemented in [`crates/codegraph-semantic/src/pipeline.rs`](file:///d:/work/codegraph-engine/crates/codegraph-semantic/src/pipeline.rs), `SemanticPipeline` combines Phase 1, Phase 2, and Phase 3 into a cohesive streaming ingestion architecture:
+Implemented in [`crates/tarkik-semantic/src/pipeline.rs`](crates/tarkik-semantic/src/pipeline.rs), `SemanticPipeline` combines Phase 1, Phase 2, and Phase 3 into a cohesive streaming ingestion architecture:
 
 ### 4.1 Two-Stage Concurrency Flow
 1. **Stage 1 (Concurrent Streaming Discovery, Parse & Symbol Registration):**
@@ -119,11 +119,11 @@ Implemented in [`crates/codegraph-semantic/src/pipeline.rs`](file:///d:/work/cod
 
 ### 4.2 Live Workspace Ingestion Benchmark
 
-Executed live across the CodeGraph Engine workspace via `cargo run -p codegraph-cli -- .`:
+Executed live across the Tarkik Engine workspace via `cargo run -p tarkik-cli -- .`:
 
 ```
 ============================================================
- CodeGraph Engine v0.1.0 - Full-Stack Semantic Ingestion
+ Tarkik Engine v0.1.0 - Full-Stack Semantic Ingestion
  Target Repository: .
 ============================================================
 Phase 1 (Filesystem):  66 files discovered in 468.58ms
@@ -156,7 +156,7 @@ Total elapsed time:    648.33ms
 ## 5. Phase Completion Summary
 
 Phase 3 is **100% complete**:
-- [x] **`TASK-019`**: Create `crates/codegraph-semantic` crate for scope trees and symbol indexing.
+- [x] **`TASK-019`**: Create `crates/tarkik-semantic` crate for scope trees and symbol indexing.
 - [x] **`TASK-020`**: Implement string interner for zero-allocation identifier storage (`StringInterner`).
 - [x] **`TASK-021`**: Implement lexical scope hierarchy (file -> module -> class -> function -> block).
 - [x] **`TASK-022`**: Implement direct reference resolution (matching function call expressions to declarations).

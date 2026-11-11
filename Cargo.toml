@@ -1,42 +1,42 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/codegraph-core",
-    "crates/codegraph-filesystem",
-    "crates/codegraph-language",
-    "crates/codegraph-parser",
-    "crates/codegraph-semantic",
-    "crates/codegraph-graph",
-    "crates/codegraph-storage",
-    "crates/codegraph-incremental",
-    "crates/codegraph-context",
-    "crates/codegraph-impact",
-    "crates/codegraph-python",
-    "apps/codegraph-cli",
-    "apps/codegraph-mcp",
+    "crates/tarkik-core",
+    "crates/tarkik-filesystem",
+    "crates/tarkik-language",
+    "crates/tarkik-parser",
+    "crates/tarkik-semantic",
+    "crates/tarkik-graph",
+    "crates/tarkik-storage",
+    "crates/tarkik-incremental",
+    "crates/tarkik-context",
+    "crates/tarkik-impact",
+    "crates/tarkik-python",
+    "apps/tarkik-cli",
+    "apps/tarkik-mcp",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
-authors = ["CodeGraph Team"]
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/codegraph/codegraph-engine"
+authors = ["Kartik Kumawat <kartikkumawat6931@gmail.com>"]
+license = "Apache-2.0"
+repository = "https://github.com/kartikkumawat/tarkik"
 
 [workspace.dependencies]
 # Internal workspace crates
-codegraph-core = { path = "crates/codegraph-core" }
-codegraph-filesystem = { path = "crates/codegraph-filesystem" }
-codegraph-language = { path = "crates/codegraph-language" }
-codegraph-parser = { path = "crates/codegraph-parser" }
-codegraph-semantic = { path = "crates/codegraph-semantic" }
-codegraph-graph = { path = "crates/codegraph-graph" }
-codegraph-storage = { path = "crates/codegraph-storage" }
-codegraph-incremental = { path = "crates/codegraph-incremental" }
-codegraph-context = { path = "crates/codegraph-context" }
-codegraph-impact = { path = "crates/codegraph-impact" }
-codegraph-python = { path = "crates/codegraph-python" }
+tarkik-core = { path = "crates/tarkik-core" }
+tarkik-filesystem = { path = "crates/tarkik-filesystem" }
+tarkik-language = { path = "crates/tarkik-language" }
+tarkik-parser = { path = "crates/tarkik-parser" }
+tarkik-semantic = { path = "crates/tarkik-semantic" }
+tarkik-graph = { path = "crates/tarkik-graph" }
+tarkik-storage = { path = "crates/tarkik-storage" }
+tarkik-incremental = { path = "crates/tarkik-incremental" }
+tarkik-context = { path = "crates/tarkik-context" }
+tarkik-impact = { path = "crates/tarkik-impact" }
+tarkik-python = { path = "crates/tarkik-python" }
 
 # Syntax Parsing & AST
 tree-sitter = "0.24"

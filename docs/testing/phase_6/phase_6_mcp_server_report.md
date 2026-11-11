@@ -1,16 +1,16 @@
-# CodeGraph Engine - Phase 6: Model Context Protocol (MCP) Server Engineering & Audit Report
+# Tarkik Engine - Phase 6: Model Context Protocol (MCP) Server Engineering & Audit Report
 
 **Date:** 2026-11-09  
 **Version:** v6.0  
 **Phase Under Audit:** Phase 6 (Model Context Protocol Server & AI Assistant Interface — `TASK-031`, `TASK-032`)  
-**Workspace Crate / App:** [`apps/codegraph-mcp`](file:///d:/work/codegraph-engine/apps/codegraph-mcp)  
+**Workspace Crate / App:** [`apps/tarkik-mcp`](apps/tarkik-mcp)  
 **Status:** **PASSED (8/8 Integration Tests, 77/77 Total Workspace Tests, 0 Compiler Warnings)**
 
 ---
 
 ## 1. Executive Summary & Architectural Overview
 
-Phase 6 delivers the primary external AI integration interface for the CodeGraph Engine: an enterprise-grade, high-performance **Model Context Protocol (MCP)** server operating over standard input/output (stdio) with JSON-RPC 2.0.
+Phase 6 delivers the primary external AI integration interface for the Tarkik Engine: an enterprise-grade, high-performance **Model Context Protocol (MCP)** server operating over standard input/output (stdio) with JSON-RPC 2.0.
 
 The MCP server connects AI coding assistants (such as Google Antigravity, Claude Desktop, Cursor, and IDE extensions) directly to the authoritative static analysis, symbol tables, call graphs, and SQLite WAL storage developed in Phases 1–5.
 
@@ -43,7 +43,7 @@ The MCP server connects AI coding assistants (such as Google Antigravity, Claude
 |       | - LanguageRegistry                |       | 2. get_file_context    (Level 2) |       |
 |       | - SemanticPipeline                |       | 3. search_symbols      (Level 3) |       |
 |       | - SymbolTable & StringInterner    |       | 4. get_function_context(Level 3) |       |
-|       | - Petgraph CodeGraph              |       | 5. get_call_graph      (Level 4) |       |
+|       | - Petgraph Tarkik              |       | 5. get_call_graph      (Level 4) |       |
 |       | - SCC Recursive Cycles            |       | 6. get_dependencies   (Level 4) |       |
 |       | - WAL SQLite Storage Engine       |       | 7. get_source_code     (Level 5) |       |
 |       | - Zstandard Checkpoint Snapshot   |       | 8. get_analysis_status (Status)  |       |
@@ -59,11 +59,11 @@ The MCP server connects AI coding assistants (such as Google Antigravity, Claude
 
 ### 2.1 Clean Stdio Channel Isolation
 A major vulnerability in command-line MCP servers is diagnostic messages (logs, debug text, banners) polluting `stdout`, which breaks JSON-RPC parsers.
-In `codegraph-mcp`:
+In `tarkik-mcp`:
 - **`stdout`** is strictly and exclusively reserved for newline-delimited JSON-RPC 2.0 messages.
 - **`stderr`** receives all structured diagnostic events configured via `tracing_subscriber::fmt().with_writer(io::stderr)`.
 
-### 2.2 JSON-RPC 2.0 Conformance ([`protocol.rs`](file:///d:/work/codegraph-engine/apps/codegraph-mcp/src/protocol.rs))
+### 2.2 JSON-RPC 2.0 Conformance ([`protocol.rs`](apps/tarkik-mcp/src/protocol.rs))
 Complies with standard JSON-RPC 2.0 specification:
 - Protocol version: `"2.0"`.
 - Requests with an `id` return a matching `JsonRpcResponse` (`id`, `result` or `error`).
@@ -75,14 +75,14 @@ Complies with standard JSON-RPC 2.0 specification:
   - `-32602`: Invalid parameters
   - `-32603`: Internal error
 
-### 2.3 Handshake & Tool Discovery ([`server.rs`](file:///d:/work/codegraph-engine/apps/codegraph-mcp/src/server.rs), [`types.rs`](file:///d:/work/codegraph-engine/apps/codegraph-mcp/src/types.rs))
-- **`initialize`**: Negotiates protocol version (`2024-11-05`), server identity (`name: "codegraph-mcp"`, `version: "0.1.0"`), and announces `capabilities: { tools: { listChanged: false } }`.
+### 2.3 Handshake & Tool Discovery ([`server.rs`](apps/tarkik-mcp/src/server.rs), [`types.rs`](apps/tarkik-mcp/src/types.rs))
+- **`initialize`**: Negotiates protocol version (`2024-11-05`), server identity (`name: "tarkik-mcp"`, `version: "0.1.0"`), and announces `capabilities: { tools: { listChanged: false } }`.
 - **`tools/list`**: Returns the complete list of 9 tools with valid JSON Schema parameter specifications.
 - **`ping`**: Heartbeat verification returning an empty object.
 
 ---
 
-## 3. The 9 Core MCP Tools ([`tools.rs`](file:///d:/work/codegraph-engine/apps/codegraph-mcp/src/tools.rs))
+## 3. The 9 Core MCP Tools ([`tools.rs`](apps/tarkik-mcp/src/tools.rs))
 
 | Tool Name | Context Tier | Description & Parameters | Return Payload |
 |---|---|---|---|
@@ -133,13 +133,13 @@ The test suite executed with **8/8 tests passing** in **0.07 seconds**:
 ## 6. Full Workspace Regression Status
 
 Across all workspace crates and applications:
-- **`codegraph-core`**: 9 tests passed
-- **`codegraph-filesystem`**: 6 tests passed
-- **`codegraph-graph`**: 23 tests passed (including advanced real-world, stress, and refactor suites)
-- **`codegraph-language`**: 6 tests passed
-- **`codegraph-parser`**: 13 tests passed (including 25k-line stress tests)
-- **`codegraph-semantic`**: 11 tests passed
-- **`codegraph-storage`**: 8 tests passed
-- **`codegraph-mcp`**: 8 tests passed
+- **`tarkik-core`**: 9 tests passed
+- **`tarkik-filesystem`**: 6 tests passed
+- **`tarkik-graph`**: 23 tests passed (including advanced real-world, stress, and refactor suites)
+- **`tarkik-language`**: 6 tests passed
+- **`tarkik-parser`**: 13 tests passed (including 25k-line stress tests)
+- **`tarkik-semantic`**: 11 tests passed
+- **`tarkik-storage`**: 8 tests passed
+- **`tarkik-mcp`**: 8 tests passed
 - **Total:** **77 passed, 0 failed, 0 ignored, 0 compiler warnings.**
 

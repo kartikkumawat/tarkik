@@ -1,0 +1,20 @@
+[package]
+name = "tarkik-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fundamental data types, identifiers, context levels, and invariants for Tarkik Engine"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+smallvec.workspace = true
+blake3.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+

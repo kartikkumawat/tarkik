@@ -1,18 +1,18 @@
-# CodeGraph Engine: Memory, CPU, Disk, and Streaming Pipeline Optimization Report
+# Tarkik Engine: Memory, CPU, Disk, and Streaming Pipeline Optimization Report
 
 **Document Version:** 1.0  
 **Phase:** Phase 2 Deep Optimization & Phase 3 Architectural Readiness  
 **Date:** 2026-11-08  
 **Scope:** Memory Footprint, CPU Cycles, Disk I/O, Pipelining Concurrency, and Zero-Allocation Identifier Storage  
 **Test Suites:**
-- Core Domain & Interning: `crates/codegraph-core` (9 tests)
-- Filesystem & Hasher: `crates/codegraph-filesystem` (5 tests)
-- Large Payload Stress (5,002 files): `crates/codegraph-filesystem/tests/large_payload.rs` (1 test)
-- Language Grammar Adapters: `crates/codegraph-language` (6 tests)
-- Parser & Traversal Units: `crates/codegraph-parser` (6 tests)
-- Streaming Pipeline Integration: `crates/codegraph-parser/tests/pipeline_parse.rs` (3 tests)
-- Polyglot Sandbox & Error Recovery: `crates/codegraph-parser/tests/real_world_sandbox.rs` (2 tests)
-- 25,000+ Line Monolith Stress Tests: `crates/codegraph-parser/tests/stress_large_file.rs` (2 tests)  
+- Core Domain & Interning: `crates/tarkik-core` (9 tests)
+- Filesystem & Hasher: `crates/tarkik-filesystem` (5 tests)
+- Large Payload Stress (5,002 files): `crates/tarkik-filesystem/tests/large_payload.rs` (1 test)
+- Language Grammar Adapters: `crates/tarkik-language` (6 tests)
+- Parser & Traversal Units: `crates/tarkik-parser` (6 tests)
+- Streaming Pipeline Integration: `crates/tarkik-parser/tests/pipeline_parse.rs` (3 tests)
+- Polyglot Sandbox & Error Recovery: `crates/tarkik-parser/tests/real_world_sandbox.rs` (2 tests)
+- 25,000+ Line Monolith Stress Tests: `crates/tarkik-parser/tests/stress_large_file.rs` (2 tests)  
 **Status:** **PASSED** (34/34 Workspace Tests Passing, 0 Failures, 0 Compiler Warnings)
 
 ---
@@ -25,7 +25,7 @@ As a static analysis and code intelligence engine scales from hundreds of files 
 3. **AST traversal scope cloning:** In deeply nested classes and modules, cloning `Option<String>` for every child AST node results in hundreds of thousands of heap allocations per file.
 4. **UTF-8 line iteration overhead:** Iterating and decoding UTF-8 strings via `str::lines()` incurs high CPU costs compared to direct byte-level newline scanning.
 
-To ensure CodeGraph Engine operates with sub-millisecond latencies and a minimal memory footprint at any scale, six deep optimizations were architected and implemented.
+To ensure Tarkik Engine operates with sub-millisecond latencies and a minimal memory footprint at any scale, six deep optimizations were architected and implemented.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -78,7 +78,7 @@ To ensure CodeGraph Engine operates with sub-millisecond latencies and a minimal
 - **Result:** LLVM auto-vectorizes the loop with SIMD instructions, processing source code at memory bus speeds (15–30 GB/s).
 
 ### 2.6 Sharded Concurrent `StringInterner` (`TASK-020`)
-- **Implemented Architecture:** Created `crates/codegraph-core/src/interner.rs` featuring `StringInterner` and transparent 32-bit `StringId`:
+- **Implemented Architecture:** Created `crates/tarkik-core/src/interner.rs` featuring `StringInterner` and transparent 32-bit `StringId`:
   - **64 Independent Lock Shards:** Bitwise hash routing `hash & 63` eliminates lock contention across Rayon and Python 3.13+ Free-Threaded (PEP 703) worker threads.
   - **32-Bit `StringId`:** Upper 6 bits encode the shard index; lower 26 bits encode the local slot index (up to 67 million unique identifiers per shard, 4.2 billion total).
   - **O(1) Array Resolution:** String resolution by `StringId` accesses a pre-allocated vector by index without hash lookups.
@@ -106,7 +106,7 @@ To ensure CodeGraph Engine operates with sub-millisecond latencies and a minimal
 All 34 tests across the 5 workspace crates pass with 0 failures and 0 warnings:
 
 ```
-running 9 tests in codegraph-core...
+running 9 tests in tarkik-core...
 test confidence::tests::test_confidence_properties ... ok
 test context::tests::test_context_levels ... ok
 test id::tests::test_file_id_display_and_conversion ... ok
@@ -118,7 +118,7 @@ test relationship::tests::test_relationship_display ... ok
 test span::tests::test_span_byte_len_and_contains ... ok
 test result: ok. 9 passed; 0 failed
 
-running 5 tests in codegraph-filesystem...
+running 5 tests in tarkik-filesystem...
 test hasher::tests::test_hash_bytes_deterministic ... ok
 test hasher::tests::test_hash_file ... ok
 test path::tests::test_rejects_parent_dir_escape ... ok
@@ -130,7 +130,7 @@ running 1 test in large_payload integration...
 test test_large_payload_and_nested_structure (5,002 files) ... ok
 test result: ok. 1 passed; 0 failed
 
-running 6 tests in codegraph-language...
+running 6 tests in tarkik-language...
 test python::tests::test_python_function_and_class_extraction ... ok
 test registry::tests::test_language_registry_resolution ... ok
 test rust::tests::test_rust_async_function ... ok
@@ -139,7 +139,7 @@ test supported::tests::test_language_detection_from_extensions ... ok
 test supported::tests::test_language_detection_from_path ... ok
 test result: ok. 6 passed; 0 failed
 
-running 6 tests in codegraph-parser...
+running 6 tests in tarkik-parser...
 test pool::tests::test_parser_pool_reusability ... ok
 test parser::tests::test_parse_python_file ... ok
 test parser::tests::test_parse_rust_file ... ok

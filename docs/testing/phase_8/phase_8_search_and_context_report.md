@@ -1,8 +1,8 @@
-# CodeGraph Engine - Phase 8: Tantivy BM25 Full-Text Search & Context Budget Engine Report
+# Tarkik Engine - Phase 8: Tantivy BM25 Full-Text Search & Context Budget Engine Report
 
 **Date:** 2026-11-09  
 **Status:** COMPLETE, OPTIMIZED & EXHAUSTIVELY VERIFIED  
-**Crate:** [`crates/codegraph-context`](file:///d:/work/codegraph-engine/crates/codegraph-context)  
+**Crate:** [`crates/tarkik-context`](crates/tarkik-context)  
 **Lead Architect:** Principal Systems Architect & AI Pair-Programming Assistant  
 **Quality Standards:** `#![forbid(unsafe_code)]`, `#![warn(missing_docs)]`, 0 compiler warnings, 120 passing workspace tests  
 
@@ -10,11 +10,11 @@
 
 ## 1. Executive Summary
 
-Phase 8 implements the **Tantivy BM25 Search Index & Context Budget Engine** for the CodeGraph Engine, fulfilling:
+Phase 8 implements the **Tantivy BM25 Search Index & Context Budget Engine** for the Tarkik Engine, fulfilling:
 - **Principle 5: Unknown Information Stays Unknown:** Confidence-weighted ranking penalizes unresolved symbols and never fabricates relations.
 - **Principle 6: Progressive Context Retrieval:** Hierarchical 5-tier context bundles (Level 1 Project $\to$ Level 2 Module $\to$ Level 3 Symbol $\to$ Level 4 Graph $\to$ Level 5 Source Excerpt) strictly bounded by token budgets to prevent LLM context pollution and minimize inference token costs.
 
-By marrying Tantivy 0.22's BM25 search engine with graph topological ranking and syntax-aware BPE code token estimation, CodeGraph Engine achieves:
+By marrying Tantivy 0.22's BM25 search engine with graph topological ranking and syntax-aware BPE code token estimation, Tarkik Engine achieves:
 - **Ultra-low latency context generation:** **1.476 ms** end-to-end in a multi-file polyglot repository (Rust + Python + TypeScript + Go).
 - **Sub-millisecond BM25 search:** **< 100 µs** average search latency for multi-field queries.
 - **Accurate Code-Aware BPE Token Estimation:** Measures syntax punctuation (`::`, `->`, `{`, `}`, `[`, `]`, `;`), identifier sub-words (`camelCase`, `snake_case`), and indentation accurately without relying on coarse whitespace splitting.
@@ -40,7 +40,7 @@ By marrying Tantivy 0.22's BM25 search engine with graph topological ranking and
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
 │ 2. Multi-Signal Composite Context Ranker (ranking.rs)                                       │
 │    • Composite Score = 0.50 * BM25 + 0.20 * NameMatch + 0.20 * GraphProx + 0.10 * Centrality│
-│    • Graph Proximity: BFS shortest path from focus/target symbol in CodeGraph               │
+│    • Graph Proximity: BFS shortest path from focus/target symbol in Tarkik               │
 │    • In-Degree Centrality: Log-scaled count of callers referencing the symbol               │
 │    • Principle 5 Gating: Confirmed (1.0x), Inferred (0.7x), Unresolved (0.25x)               │
 └──────────────────────────────────────────────┬──────────────────────────────────────────────┘
@@ -80,7 +80,7 @@ By marrying Tantivy 0.22's BM25 search engine with graph topological ranking and
 ## 4. Key Architectural Achievements
 
 ### 4.1 Tantivy 0.22 Mutability & Multi-Threaded Read Patterns
-In Tantivy 0.22, search operations are performed via `Searcher` acquired from `IndexReader`, which is lock-free and thread-safe. `IndexWriter::add_document` and `delete_term` take `&self`. By wrapping `IndexWriter` in `Arc<Mutex<IndexWriter>>` and maintaining an independent `IndexReader`, CodeGraph Engine enables concurrent multi-threaded agent searches without blocking behind background indexing.
+In Tantivy 0.22, search operations are performed via `Searcher` acquired from `IndexReader`, which is lock-free and thread-safe. `IndexWriter::add_document` and `delete_term` take `&self`. By wrapping `IndexWriter` in `Arc<Mutex<IndexWriter>>` and maintaining an independent `IndexReader`, Tarkik Engine enables concurrent multi-threaded agent searches without blocking behind background indexing.
 
 ### 4.2 Multi-Signal Ranking Formula
 Pure lexical BM25 ranking is insufficient for code because utility functions often contain popular terms but have low topological relevance to a specific user focus. The composite ranking engine combines:

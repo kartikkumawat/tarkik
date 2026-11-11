@@ -1,4 +1,4 @@
-# CodeGraph Engine: Production Pipeline Optimization & Hidden Overhead Audit Report
+# Tarkik Engine: Production Pipeline Optimization & Hidden Overhead Audit Report
 
 **Document Version:** 1.0  
 **Generated:** 2026-11-08  
@@ -31,13 +31,13 @@ All optimizations have been verified against the actual local repository and lar
 | **2. Per-File Symbol Span Duplication** | `SemanticFileSummary.symbols: Vec<SymbolRecord>` | Cloned every single `SymbolRecord` per file solely so `GraphBuilder` could read `span` coordinates. Hundreds of thousands of string allocations. | Replaced with `SymbolSpan { id: SymbolId, span: Span }` (`Copy` struct, 32 bytes). | **Zero heap string allocations**, pure inline array. |
 | **3. Caller Identification in Graph Construction** | `find_innermost_enclosing_symbol` scanned all symbols linearly | $O(N \cdot R)$ operations where $N$ is symbol count and $R$ is reference count ($1.5 \times 10^7$ iterations per monolith). | Implemented $O(\log N)$ binary search interval partitioning (`partition_point`) with reverse candidate pruning. | **$O(\log N + K)$**, checks only 1–3 candidate parent scopes. |
 | **4. CST AST Reference Traversal** | Native recursion calling `node.child(i)` in a loop | $O(M^2)$ child lookup in Tree-sitter C CST blocks; risk of thread stack overflow on deep nests; ignored `::` path separators in Rust. | Replaced with iterative `TreeCursor` traversal (`goto_first_child`, `goto_next_sibling`, `goto_parent`). Stripped `::` and `.`. | **$O(M)$ linear C-speed traversal**, zero recursion, 100% macro and path recognition. |
-| **5. Graph Ingestion Heap Allocation** | `symbol_table.all_records()` cloned entire table into a `Vec` | Massive temporary vector allocation duplicating all records before ingestion into `CodeGraph`. | Added `symbol_table.for_each_record(|record| ...)` executing under a single read lock. | **Zero vector allocation**, streaming in-place graph node ingestion. |
+| **5. Graph Ingestion Heap Allocation** | `symbol_table.all_records()` cloned entire table into a `Vec` | Massive temporary vector allocation duplicating all records before ingestion into `TarkikGraph`. | Added `symbol_table.for_each_record(|record| ...)` executing under a single read lock. | **Zero vector allocation**, streaming in-place graph node ingestion. |
 
 ---
 
-## 3. Real-World Production Benchmarks (Local Codebase: `codegraph-engine`)
+## 3. Real-World Production Benchmarks (Local Codebase: `tarkik`)
 
-Testing was conducted directly on the active working repository (no synthetic or mock data) using `cargo run -p codegraph-cli -- .`:
+Testing was conducted directly on the active working repository (no synthetic or mock data) using `cargo run -p tarkik-cli -- .`:
 
 ### 3.1 Before vs. After Optimization Comparison
 
@@ -70,11 +70,11 @@ The workspace test suite has expanded to **54 passing automated tests**:
 
 | Test ID | Crate / Suite | Test Function | Purpose / Invariant Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
-| **`TC-SEM-11`** | `codegraph-semantic` | `test_production_pipeline_multi_index_accuracy_and_speed` | Validates multi-file inter-dependency resolution, $O(1)$ `find_in_file_by_name`, and zero-clone `SymbolSpan` fidelity. | **PASS** |
-| **`TC-GRAPH-09`** | `codegraph-graph` | `test_stress_graph_construction_and_traversal` | Validates 5,000 nodes, 9,999 edges at **417,146 edges/sec**, 5-hop recursive BFS in **184.6 µs**, and node deletion stability. | **PASS** |
-| **`TC-PARSE-07`** | `codegraph-parser` | `test_stress_25k_lines_rust_file` | Stress test: parses **25,118 lines** of Rust in sub-second time with 100% syntax health. | **PASS** |
-| **`TC-PARSE-08`** | `codegraph-parser` | `test_stress_25k_lines_python_file` | Stress test: parses **25,100 lines** of Python in sub-second time with 100% syntax health. | **PASS** |
-| **`TC-FS-06`** | `codegraph-fs` | `test_large_payload_and_nested_structure` | Stress test: 5,002 files across 10-level nested hierarchy with streaming channel bounds. | **PASS** |
+| **`TC-SEM-11`** | `tarkik-semantic` | `test_production_pipeline_multi_index_accuracy_and_speed` | Validates multi-file inter-dependency resolution, $O(1)$ `find_in_file_by_name`, and zero-clone `SymbolSpan` fidelity. | **PASS** |
+| **`TC-GRAPH-09`** | `tarkik-graph` | `test_stress_graph_construction_and_traversal` | Validates 5,000 nodes, 9,999 edges at **417,146 edges/sec**, 5-hop recursive BFS in **184.6 µs**, and node deletion stability. | **PASS** |
+| **`TC-PARSE-07`** | `tarkik-parser` | `test_stress_25k_lines_rust_file` | Stress test: parses **25,118 lines** of Rust in sub-second time with 100% syntax health. | **PASS** |
+| **`TC-PARSE-08`** | `tarkik-parser` | `test_stress_25k_lines_python_file` | Stress test: parses **25,100 lines** of Python in sub-second time with 100% syntax health. | **PASS** |
+| **`TC-FS-06`** | `tarkik-fs` | `test_large_payload_and_nested_structure` | Stress test: 5,002 files across 10-level nested hierarchy with streaming channel bounds. | **PASS** |
 
 ---
 
@@ -83,6 +83,6 @@ The workspace test suite has expanded to **54 passing automated tests**:
 With all hidden overheads eliminated:
 1. **Memory Bounds:** Tree-sitter CST pointers are immediately dropped post-extraction; `SymbolSpan` and `CompactEdge` buffers are tightly packed in cache-friendly structs without duplicate heap allocations.
 2. **Deterministic IDs:** `SymbolId`, `FileId`, and `RevisionId` provide consistent relational keys ready for SQLite tables.
-3. **Graph Invariants:** `CodeGraph` preserves node/edge index stability via Petgraph `StableGraph` and maintains dual $O(1)$ adjacency indexing for callers and callees.
+3. **Graph Invariants:** `TarkikGraph` preserves node/edge index stability via Petgraph `StableGraph` and maintains dual $O(1)$ adjacency indexing for callers and callees.
 4. **Principle 5:** No ambiguous or external references are fabricated into directed edges; the call graph strictly reflects verified relationships.
 

@@ -1,5 +1,5 @@
 # .ripgreprc - Ripgrep Configuration File
-# Sets intelligent defaults for ultra-fast code search in CodeGraph Engine
+# Sets intelligent defaults for ultra-fast code search in Tarkik Engine
 
 # Smart case: search case-insensitively if all lowercase, sensitively if uppercase present
 --smart-case

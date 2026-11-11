@@ -1,6 +1,6 @@
-# Security & Unsafe Code Rules - CodeGraph Engine
+# Security & Unsafe Code Rules - Tarkik Engine
 
-CodeGraph Engine parses arbitrary, potentially untrusted source repositories from external users and third-party dependencies. Security is a mandatory engineering constraint.
+Tarkik Engine parses arbitrary, potentially untrusted source repositories from external users and third-party dependencies. Security is a mandatory engineering constraint.
 
 ---
 

@@ -1,6 +1,6 @@
-I recommend treating this as a formal product and technical architecture specification, rather than just a description of JSON formats. The document below covers the complete CodeGraph context architecture, data representation, database design, storage optimization, real-world engineering problems, solutions, MCP integration, security, performance and implementation roadmap.
+I recommend treating this as a formal product and technical architecture specification, rather than just a description of JSON formats. The document below covers the complete Tarkik context architecture, data representation, database design, storage optimization, real-world engineering problems, solutions, MCP integration, security, performance and implementation roadmap.
 
-# CodeGraph Engine
+# Tarkik Engine
 
 ## Context Intelligence, Code Representation & Historical Analysis Architecture
 
@@ -14,13 +14,13 @@ I recommend treating this as a formal product and technical architecture specifi
 
 # 1. Executive Summary
 
-CodeGraph Engine is a software intelligence platform designed to analyze, understand, represent and track software systems over time.
+Tarkik Engine is a software intelligence platform designed to analyze, understand, represent and track software systems over time.
 
 Its primary objective is to transform large software repositories into structured, searchable and revision-aware knowledge graphs that AI assistants can understand without repeatedly reading entire source-code repositories.
 
 Traditional AI-assisted development relies heavily on searching files, reading source code and reconstructing relationships manually. This approach becomes inefficient when working with large applications containing thousands of functions, complex dependencies, asynchronous operations, database interactions and multiple execution paths.
 
-CodeGraph addresses this problem by maintaining a continuously updated representation of software.
+Tarkik addresses this problem by maintaining a continuously updated representation of software.
 
 The engine analyzes source code and produces structured information about:
 
@@ -133,7 +133,7 @@ The platform should be divided into independent processing layers.
                Change Event Processor
                         |
                         v
-              RUST CODEGRAPH ENGINE
+              RUST Tarkik Engine
                         |
        +----------------+----------------+
        |                |                |
@@ -929,7 +929,7 @@ Represents:
 
 Git should remain the authoritative source for committed source-code history.
 
-CodeGraph should maintain a corresponding history of derived code intelligence.
+Tarkik should maintain a corresponding history of derived code intelligence.
 
 ## 12.3 Revision Model
 
@@ -996,7 +996,7 @@ Every historical query must be pinned to the requested revision.
 
 # 13. Context Builder and AI Retrieval Engine
 
-The Context Builder is the central interface between CodeGraph and AI.
+The Context Builder is the central interface between Tarkik and AI.
 
 It must transform a natural-language question into a bounded, evidence-backed context bundle.
 
@@ -1328,7 +1328,7 @@ Implement:
 
 Never silently delete original source files or Git history.
 
-If historical derived data is pruned, clearly indicate which revisions can no longer be reconstructed from CodeGraph's own stored data.
+If historical derived data is pruned, clearly indicate which revisions can no longer be reconstructed from Tarkik's own stored data.
 
 ---
 
@@ -1786,7 +1786,7 @@ These questions form an initial validation suite.
 
 # 18. Real-Time Editor Synchronization
 
-CodeGraph must support unsaved editor changes.
+Tarkik must support unsaved editor changes.
 
 ## 18.1 Event Model
 
@@ -1859,7 +1859,7 @@ The AI context engine must report these statuses.
 
 # 19. Security and Privacy
 
-CodeGraph analyzes potentially sensitive proprietary source code.
+Tarkik analyzes potentially sensitive proprietary source code.
 
 Security must be part of the architecture.
 
@@ -1960,74 +1960,74 @@ Track:
 The Rust engine should be modular.
 
 ```
-codegraph/
+tarkik/
 │
 ├── crates/
 │   │
-│   ├── codegraph-core/
+│   ├── tarkik-core/
 │   │   ├── ids.rs
 │   │   ├── revisions.rs
 │   │   └── errors.rs
 │   │
-│   ├── codegraph-parser/
+│   ├── tarkik-parser/
 │   │   ├── parser.rs
 │   │   ├── incremental.rs
 │   │   └── language_registry.rs
 │   │
-│   ├── codegraph-semantic/
+│   ├── tarkik-semantic/
 │   │   ├── symbols.rs
 │   │   ├── scopes.rs
 │   │   ├── references.rs
 │   │   └── resolution.rs
 │   │
-│   ├── codegraph-control-flow/
+│   ├── tarkik-control-flow/
 │   │   ├── cfg.rs
 │   │   ├── branches.rs
 │   │   ├── loops.rs
 │   │   └── exceptions.rs
 │   │
-│   ├── codegraph-data-flow/
+│   ├── tarkik-data-flow/
 │   │   ├── dfg.rs
 │   │   ├── variables.rs
 │   │   └── propagation.rs
 │   │
-│   ├── codegraph-dependency/
+│   ├── tarkik-dependency/
 │   │   ├── calls.rs
 │   │   ├── imports.rs
 │   │   └── dependencies.rs
 │   │
-│   ├── codegraph-history/
+│   ├── tarkik-history/
 │   │   ├── revisions.rs
 │   │   ├── snapshots.rs
 │   │   └── graph_diff.rs
 │   │
-│   ├── codegraph-impact/
+│   ├── tarkik-impact/
 │   │   ├── impact.rs
 │   │   └── affected_tests.rs
 │   │
-│   ├── codegraph-storage/
+│   ├── tarkik-storage/
 │   │   ├── database.rs
 │   │   ├── source_cache.rs
 │   │   ├── compaction.rs
 │   │   └── quota.rs
 │   │
-│   ├── codegraph-context/
+│   ├── tarkik-context/
 │   │   ├── schema.rs
 │   │   ├── builder.rs
 │   │   ├── ranking.rs
 │   │   └── token_budget.rs
 │   │
-│   ├── codegraph-runtime/
+│   ├── tarkik-runtime/
 │   │   ├── file_watcher.rs
 │   │   ├── event_processor.rs
 │   │   └── scheduler.rs
 │   │
-│   └── codegraph-python/
+│   └── tarkik-python/
 │       └── bindings.rs
 │
 └── apps/
-    ├── codegraph-mcp/
-    └── codegraph-cli/
+    ├── tarkik-mcp/
+    └── tarkik-cli/
 ```
 
 The architecture should keep parsing, analysis, persistence and context generation independent.
@@ -2292,7 +2292,7 @@ For selected repository workflows, manually establish the correct:
 - Dependencies.
 - Historical changes.
 
-Compare CodeGraph output against that ground truth.
+Compare Tarkik output against that ground truth.
 
 Measure precision and recall for relationships, CFG correctness, DFG correctness, context retrieval relevance and source-evidence accuracy.
 
@@ -2309,7 +2309,7 @@ The following architecture is recommended for the initial product.
 | Internal representation | Typed Rust models                         |
 | Graph representation    | Typed nodes and edges                     |
 | Source authority        | User's original repository                |
-| History                 | Git history plus CodeGraph revisions      |
+| History                 | Git history plus Tarkik revisions      |
 | Local database          | SQLite                                    |
 | Source deduplication    | Content-addressed storage                 |
 | Historical storage      | Snapshots and deltas                      |
@@ -2326,7 +2326,7 @@ The following architecture is recommended for the initial product.
 
 # 26. Conclusion
 
-CodeGraph should not be designed as merely a source-code search engine or a function dependency visualizer.
+Tarkik should not be designed as merely a source-code search engine or a function dependency visualizer.
 
 Its actual purpose is to maintain a structured, revision-aware understanding of an evolving software system.
 

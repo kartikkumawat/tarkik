@@ -1,0 +1,34 @@
+[package]
+name = "tarkik-incremental"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Incremental computation, invalidation runtime, and live editor synchronization for Tarkik Engine."
+
+[dependencies]
+tarkik-core = { workspace = true }
+tarkik-filesystem = { workspace = true }
+tarkik-language = { workspace = true }
+tarkik-parser = { workspace = true }
+tarkik-semantic = { workspace = true }
+tarkik-graph = { workspace = true }
+tarkik-storage = { workspace = true }
+
+tree-sitter = { workspace = true }
+parking_lot = { workspace = true }
+blake3 = { workspace = true }
+smallvec = { workspace = true }
+tracing = { workspace = true }
+notify = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+crossbeam-channel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tree-sitter-rust = { workspace = true }
