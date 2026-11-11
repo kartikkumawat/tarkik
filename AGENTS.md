@@ -30,6 +30,7 @@ All specialized rules, roles, skills, and memory logs are centralized in [`.agen
   - [`rust_best_practices.md`](.agent/rules/rust_best_practices.md) — Idiomatic Rust, memory optimization, `SmallVec`, `Cow`, and Tokio/Rayon separation.
   - [`security_and_unsafe.md`](.agent/rules/security_and_unsafe.md) — Unsafe `// SAFETY:` rationale, threat models, path traversal defenses, secret exclusion.
   - [`fast_searching.md`](.agent/rules/fast_searching.md) — Rapid symbol search, ripgrep configurations, and index exploration.
+  - [`dogfooding_and_backlog.md`](.agent/rules/dogfooding_and_backlog.md) — Dogfood-first real-project testing and iterative backlog workflow.
 - **Subagents:**
   - [`rust_architect.md`](.agent/agents/rust_architect.md)
   - [`rust_perf_optimizer.md`](.agent/agents/rust_perf_optimizer.md)

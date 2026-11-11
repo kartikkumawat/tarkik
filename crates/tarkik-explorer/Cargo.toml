@@ -1,0 +1,35 @@
+[package]
+name = "tarkik-explorer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Real-time Rust-hosted browser workflow explorer, schema inspector, and HTTP/SSE server for Tarkik Engine"
+
+[dependencies]
+tarkik-core.workspace = true
+tarkik-filesystem.workspace = true
+tarkik-language.workspace = true
+tarkik-parser.workspace = true
+tarkik-semantic.workspace = true
+tarkik-graph.workspace = true
+tarkik-context.workspace = true
+tarkik-impact.workspace = true
+
+tree-sitter.workspace = true
+rayon.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+notify.workspace = true
+ignore.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
