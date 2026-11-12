@@ -56,7 +56,9 @@ cargo run -p tarkik-cli -- [OPTIONS] [TARGET_PATH]
 ```text
 Usage:
   tarkik [TARGET_DIRECTORY] [--persist]
+  tarkik audit [TARGET_DIRECTORY]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
+  tarkik ui [TARGET_DIRECTORY] [--root-file=PATH] [--port=PORT] [--depth=N] [--no-open] [--export-html=PATH]
   tarkik --help | -h
   tarkik --version | -V
 ```
@@ -66,7 +68,9 @@ Usage:
 | Parameter | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `TARGET_DIRECTORY` | Positional | `.` (Current Directory) | Absolute or relative path to the repository root to be analyzed. |
+| `audit [DIR]` | Positional | `.` (Current Directory) | Evaluates 12 static compiler optimization and safety rules, outputting category counts and a Code Health Score ($0.0 \dots 100.0$). |
 | `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/tarkik-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
+| `ui [DIR]` | Positional | `.` (Current Directory) | Starts the real-time interactive Rust web explorer with DAG visualization and live file watching. |
 | `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.tarkik/tarkik.db`. |
 | `-h`, `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
 | `-V`, `--version` | Flag | N/A | Displays the CLI binary version (`tarkik 0.1.0`). |
@@ -111,6 +115,54 @@ Calculates the transitive blast radius and recommended tests before modifying a 
 # Analyze impact on an entire source file
 .\target\release\tarkik.exe impact "crates/tarkik-storage/src/db.rs" "D:\work\tarkik"
 ```
+
+### Example 5: Deep Static Code & Memory Audit
+Runs the 12 static analysis rules across the repository to identify zero-cost abstraction bottlenecks:
+
+```bash
+# Audit current repository
+./target/release/tarkik audit .
+```
+
+Sample audit output:
+```text
+============================================================
+ Tarkik Engine v0.1.0 - Static Code & Memory Audit
+ Target Repository: .
+ Rules Active:      12 Optimization & Safety Detectors
+============================================================
+Analyzed 120 source files (31508 lines) in 423.04ms
+Code Health Score:   90.0 / 100.0
+------------------------------------------------------------
+Findings by Optimization Category:
+ - Excessive Cloning: 228
+ - Memory Allocation: 19
+ - Slow Functions: 11
+ - Excessive Synchronization: 9
+ - Dynamic Dispatch: 6
+ - Excessive Copying: 3
+ - Repeated Calculations: 2
+------------------------------------------------------------
+Optimization & Diagnostic Suggestions (Top 15):
+[1] [WARNING] OPT001-ALLOC-IN-LOOP (Line 193:30)
+    File:        crates/tarkik-explorer/src/engine.rs
+    Function:    open
+    Issue:       Repeated heap allocation via `Vec::new()` inside loop body.
+    Suggestion:  Hoist allocation outside the loop and call `.clear()` before each iteration to reuse existing buffer capacity.
+    Snippet:     Vec::new()
+...
+============================================================
+```
+
+### Example 6: Profile-Guided Optimization (PGO) Build
+Executes the automated 5-phase PGO build pipeline to compile an LLVM profile-optimized binary:
+
+```bash
+# Automated PGO pipeline with llvm-profdata and Fat LTO
+./scripts/pgo_build.sh
+```
+
+Achieves **214,709 lines/sec** pipeline throughput and **180 ms** total ingestion time.
 
 ---
 

@@ -3,9 +3,9 @@
 **High-Performance Code Intelligence, Knowledge Graph & Change Impact Engine**
 
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
-[![Python](https://img.shields.io/badge/Python-3.13%2B%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
+[![Python](https://img.shields.io/badge/Python-3.10--3.14%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-green.svg)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Tests-139%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
+[![Tests](https://img.shields.io/badge/Tests-158%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 Tarkik (from Sanskrit *Tārkik*, meaning *Logical / Analytical Reasoner*) is an industrial-grade code intelligence and knowledge graph engine designed for large-scale software repositories. Built in high-performance Rust by **Kartik Kumawat** with zero-overhead Python bindings and standard Model Context Protocol (MCP) server support, Tarkik transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
@@ -16,12 +16,14 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 
 ## Key Highlights & Performance
 
-- **Blazing Ingestion Throughput:** Scans, hashes (BLAKE3), parses (Tree-sitter), and semantically indexes repositories at **36,000+ lines/sec** (~180 files/sec). Verified on a real-world 26,131-line production backend in **814.83 ms**.
+- **C-Level Performance & PGO Pipeline:** Profile-Guided Optimization (PGO) paired with single-codegen-unit Fat LTO increases ingestion throughput to **214,709 lines/sec** (+79.9%) and reduces reference resolution latency to **11.80 ms** (3.8x speedup), all within a stripped **11.0 MB** executable.
+- **Deep Static Code & Memory Audit (`tarkik audit`):** 12 automated compiler rules detect buffer reallocations, excessive cloning, primitive heap boxing, bounds check overhead, and lock contention in **423 ms** across 31,500+ LOC with automated health scoring ($0.0 \dots 100.0$).
+- **Blazing Ingestion Throughput:** Scans, hashes (BLAKE3), parses (Tree-sitter), and semantically indexes repositories at **36,000+ lines/sec** (~180 files/sec) in baseline dev mode and **208,000+ lines/sec** in release mode. Verified on a real-world 26,131-line production backend in **814.83 ms**.
 - **98.5% LLM Token Reduction:** Replaces brute-force full-file reading with precision 5-tier progressive context retrieval (Levels 1–5), reducing typical agent context consumption from 75,000+ tokens to **under 1,200 tokens**.
 - **Sub-Millisecond Incremental Updates:** Salsa-inspired dependency tracking and Tree-sitter dirty-subtree re-parsing with **early-cutoff** (< 0.5 ms) prevents cascading invalidations during active editor typing.
 - **Tantivy BM25 Full-Text Search:** Sub-millisecond (< 1.0 ms) symbol and natural language docstring concept search with weighted field boosting (`name^4.0`, `signature^2.0`, `docstring^1.0`).
 - **Transitive Change Impact & Test Linkage:** Analyzes reverse call graphs in **7.5 ms** across 20,000+ lines of code, computing blast severity (`Local`, `Subsystem`, `Breaking`), calibrated risk scores ($0.0 \dots 100.0$), and the minimal set of tests to run.
-- **Python 3.13+ Free-Threaded (PEP 703):** True multi-core parallel execution with cooperative GIL release (`py.allow_threads`) and zero data races.
+- **Python 3.10–3.14 Free-Threaded (PEP 703):** True multi-core parallel execution with cooperative GIL release (`py.allow_threads`) and zero data races across Python 3.11, 3.13, and 3.14.
 - **Storage & History:** SQLite WAL mode with Zstandard L7 checkpoint snapshots achieving **88% to 90% storage savings** (compressed 708 KB graph to 85 KB).
 
 ---
@@ -104,13 +106,13 @@ Level 5: Evidence & Source Code
 
 ---
 
-## Workspace Architecture (13 Crates & Executables)
+## Workspace Architecture (15 Crates & Executables)
 
 ```
 tarkik/
 ├── Cargo.toml
 ├── apps/
-│   ├── tarkik-cli/         # Developer CLI interface (scanning & impact analysis)
+│   ├── tarkik-cli/         # Developer CLI interface (scanning, impact analysis, code audit)
 │   └── tarkik-mcp/         # Model Context Protocol (MCP) server for AI assistants (11 tools)
 ├── crates/
 │   ├── tarkik-core/        # Fundamental domain types (SymbolId, Span, Confidence, StringInterner)
@@ -123,6 +125,8 @@ tarkik/
 │   ├── tarkik-incremental/ # Salsa incremental runtime, dirty-subtree edits, early-cutoff engine
 │   ├── tarkik-context/     # Tantivy BM25 search index, multi-signal ranking, BPE token budget engine
 │   ├── tarkik-impact/      # Change impact analysis, transitive blast radius, polyglot test linkage
+│   ├── tarkik-analyzer/    # 12 static analysis rules (allocations, cloning, boxing, locks, cycles)
+│   ├── tarkik-explorer/    # Real-time web explorer with interactive DAG visualizer & SSE updates
 │   └── tarkik-python/      # Native PyO3 0.22+ SDK, PEP 703 Free-Threaded Python bindings
 └── python/
     └── tarkik/             # Python package with PEP 561 / PEP 695 type stubs (tarkik.pyi)
@@ -222,6 +226,12 @@ print(f"Blast Severity: {impact.severity.upper()} | Risk: {impact.risk_score:.1f
 print(f"Direct Callers: {len(impact.direct_callers)} | Transitive Callers: {len(impact.transitive_callers)}")
 print(f"Affected Tests: {len(impact.affected_tests)}")
 print(f"Minimal Test Command: {impact.recommended_test_command}")
+
+# 6. Deep Static Code & Memory Audit (12 Compiler Rules)
+report = engine.audit_code_quality()
+print(f"Code Health Score: {report.health_score:.1f} / 100.0 (Audited {report.lines_analyzed} lines in {report.elapsed_ms:.1f}ms)")
+for s in report.suggestions[:3]:
+    print(f"[{s.severity}] {s.rule_id} at {s.file_path}:{s.start_line} -> {s.recommended_fix}")
 ```
 
 ---
@@ -233,9 +243,22 @@ print(f"Minimal Test Command: {impact.recommended_test_command}")
 cargo run -p tarkik-cli -- <path_to_repo> [--persist]
 ```
 
+### Deep Static Code & Memory Audit (12 Optimization Rules)
+```bash
+cargo run -p tarkik-cli -- audit [path_to_repo]
+```
+
+Evaluates zero-cost Rust abstractions (loop allocations, excessive cloning, primitive heap boxing, bounds checks, dynamic dispatch, lock contention, memory leaks, and monomorphization overhead), outputting a calibrated Code Health Score ($0.0 \dots 100.0$) and line-accurate suggestions.
+
 ### Change Impact Analysis & Blast Radius
 ```bash
 cargo run -p tarkik-cli -- impact save_snapshot <path_to_repo>
+```
+
+### Profile-Guided Optimization (PGO) Build Pipeline
+```bash
+# Automated 5-phase PGO pipeline with llvm-profdata and Fat LTO
+./scripts/pgo_build.sh
 ```
 
 Sample output:
@@ -269,7 +292,7 @@ RECOMMENDED TEST COMMAND:
 - **CLI Developer & Operator Guide:** [docs/guides/cli_usage_guide.md](docs/guides/cli_usage_guide.md)
 - **MCP Server & AI Agent Integration Guide:** [docs/guides/mcp_usage_guide.md](docs/guides/mcp_usage_guide.md)
 - **Python SDK & PEP 703 Free-Threaded Guide:** [docs/guides/python_integration_guide.md](docs/guides/python_integration_guide.md)
-- **Master Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md) (139 passing tests)
+- **Master Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md) (158 passing tests)
 - **Architecture Specification:** [docs/code_flow.md](docs/code_flow.md)
 - **Technical Design & Library Integration:** [docs/code_flow_tech.md](docs/code_flow_tech.md)
 - **Systems & Operational Workflows:** [docs/workflow.md](docs/workflow.md)
@@ -285,6 +308,8 @@ RECOMMENDED TEST COMMAND:
   - **Phase 8 (Tantivy BM25 & Context Budget):** [docs/testing/phase_8/phase_8_search_and_context_report.md](docs/testing/phase_8/phase_8_search_and_context_report.md)
   - **Phase 9 (Python SDK & PEP 703 Free-Threaded):** [docs/testing/phase_9/phase_9_python_sdk_report.md](docs/testing/phase_9/phase_9_python_sdk_report.md)
   - **Phase 10 (Change Impact & Test Linkage):** [docs/testing/phase_10/phase_10_impact_analysis_report.md](docs/testing/phase_10/phase_10_impact_analysis_report.md)
+  - **Phase 11 (High-Performance Compiler, PGO & Static Analysis):** [docs/testing/phase_11/phase_11_compiler_and_analyzer_report.md](docs/testing/phase_11/phase_11_compiler_and_analyzer_report.md)
+  - **Linux Python 3.11 & 3.14 Concurrency Benchmark:** [docs/testing/phase_11/linux_python311_314_testing_report.md](docs/testing/phase_11/linux_python311_314_testing_report.md)
 
 ---
 
