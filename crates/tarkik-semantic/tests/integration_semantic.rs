@@ -62,15 +62,26 @@ pub fn checkout(service: &PaymentService, total: u64) -> bool {
         .iter()
         .find(|r| interner.resolve(r.name).as_deref() == Some("process_transaction"));
 
-    assert!(proc_ref.is_some(), "Must extract call to process_transaction");
+    assert!(
+        proc_ref.is_some(),
+        "Must extract call to process_transaction"
+    );
     let r = proc_ref.unwrap();
-    assert!(r.is_resolved(), "Reference to process_transaction must be resolved");
+    assert!(
+        r.is_resolved(),
+        "Reference to process_transaction must be resolved"
+    );
     assert_eq!(r.confidence, Confidence::Confirmed);
 
     // Verify resolved target matches method in File A
-    let target = symbol_table.get(r.resolved_symbol.unwrap()).expect("target symbol");
+    let target = symbol_table
+        .get(r.resolved_symbol.unwrap())
+        .expect("target symbol");
     assert_eq!(target.file_id, file_a_id);
-    assert_eq!(interner.resolve(target.name).as_deref(), Some("process_transaction"));
+    assert_eq!(
+        interner.resolve(target.name).as_deref(),
+        Some("process_transaction")
+    );
 }
 
 #[test]
@@ -115,7 +126,9 @@ class Worker:
     assert!(r.is_resolved());
     assert_eq!(r.confidence, Confidence::Confirmed);
 
-    let target = symbol_table.get(r.resolved_symbol.unwrap()).expect("target");
+    let target = symbol_table
+        .get(r.resolved_symbol.unwrap())
+        .expect("target");
     let qname = interner.resolve(target.qualified_name).expect("qname");
     assert_eq!(qname.as_ref(), "Worker.calculate");
 }
@@ -130,13 +143,21 @@ fn test_principle_5_ambiguity_stays_unknown() {
 
     // Module 1: Defines execute_job
     let mod1_code = "pub fn execute_job() -> bool { true }";
-    let p1 = pool.parse_source(SupportedLanguage::Rust, mod1_code).unwrap();
-    analyzer.analyze_file(FileId::new(1), &p1, mod1_code.as_bytes()).unwrap();
+    let p1 = pool
+        .parse_source(SupportedLanguage::Rust, mod1_code)
+        .unwrap();
+    analyzer
+        .analyze_file(FileId::new(1), &p1, mod1_code.as_bytes())
+        .unwrap();
 
     // Module 2: Also defines execute_job (duplicate name across project)
     let mod2_code = "pub fn execute_job() -> bool { false }";
-    let p2 = pool.parse_source(SupportedLanguage::Rust, mod2_code).unwrap();
-    analyzer.analyze_file(FileId::new(2), &p2, mod2_code.as_bytes()).unwrap();
+    let p2 = pool
+        .parse_source(SupportedLanguage::Rust, mod2_code)
+        .unwrap();
+    analyzer
+        .analyze_file(FileId::new(2), &p2, mod2_code.as_bytes())
+        .unwrap();
 
     // Module 3: Calls execute_job without explicit import
     let caller_code = r#"
@@ -144,7 +165,9 @@ pub fn run() {
     execute_job();
 }
 "#;
-    let p3 = pool.parse_source(SupportedLanguage::Rust, caller_code).unwrap();
+    let p3 = pool
+        .parse_source(SupportedLanguage::Rust, caller_code)
+        .unwrap();
     let summary3 = analyzer
         .analyze_file(FileId::new(3), &p3, caller_code.as_bytes())
         .unwrap();
@@ -156,7 +179,10 @@ pub fn run() {
         .expect("must find call");
 
     // Principle 5: Multiple candidates without explicit import MUST stay Unresolved!
-    assert!(!job_ref.is_resolved(), "Ambiguous call must not guess target");
+    assert!(
+        !job_ref.is_resolved(),
+        "Ambiguous call must not guess target"
+    );
     assert_eq!(job_ref.confidence, Confidence::Unresolved);
     assert_eq!(job_ref.resolved_symbol, None);
 }

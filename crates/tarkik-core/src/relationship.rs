@@ -1,5 +1,5 @@
-use std::fmt;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// Directed relationship types connecting entities in Tarkik.
 ///
@@ -66,4 +66,3 @@ mod tests {
         assert_eq!(RelationshipKind::ReadsFrom.as_str(), "READS_FROM");
     }
 }
-

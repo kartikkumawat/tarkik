@@ -3,8 +3,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::thread;
 use std::time::Instant;
-use tempfile::tempdir;
 use tarkik_filesystem::RepositoryScanner;
+use tempfile::tempdir;
 
 #[test]
 fn test_large_payload_and_nested_structure() {
@@ -20,8 +20,10 @@ fn test_large_payload_and_nested_structure() {
     let total_small_files = num_dirs * files_per_dir;
     let mut total_bytes_created: u64 = 0;
 
-    println!("📁 Generating {} directories with {} files each (total: {} files)...", 
-             num_dirs, files_per_dir, total_small_files);
+    println!(
+        "📁 Generating {} directories with {} files each (total: {} files)...",
+        num_dirs, files_per_dir, total_small_files
+    );
 
     let gen_start = Instant::now();
 
@@ -79,19 +81,32 @@ fn test_large_payload_and_nested_structure() {
     fs::create_dir_all(&ignored_git).expect("create .git");
 
     for i in 0..100 {
-        fs::write(ignored_node_modules.join(format!("junk_{i}.js")), b"module.exports = {};").expect("write junk");
-        fs::write(ignored_git.join(format!("pack_{i}.pack")), b"git binary pack data").expect("write git");
+        fs::write(
+            ignored_node_modules.join(format!("junk_{i}.js")),
+            b"module.exports = {};",
+        )
+        .expect("write junk");
+        fs::write(
+            ignored_git.join(format!("pack_{i}.pack")),
+            b"git binary pack data",
+        )
+        .expect("write git");
     }
 
     let gen_duration = gen_start.elapsed();
-    println!("✅ Dataset generation finished in {:.2?} (Total Payload: {:.2} MB)",
-             gen_duration, total_bytes_created as f64 / (1024.0 * 1024.0));
+    println!(
+        "✅ Dataset generation finished in {:.2?} (Total Payload: {:.2} MB)",
+        gen_duration,
+        total_bytes_created as f64 / (1024.0 * 1024.0)
+    );
 
     // RUN 1: BATCH INGESTION
     println!("\n⚡ [RUN 1: Batch Mode] Running scan_repository...");
     let scanner = RepositoryScanner::new();
     let scan_start = Instant::now();
-    let discovered = scanner.scan_repository(root).expect("scan_repository failed");
+    let discovered = scanner
+        .scan_repository(root)
+        .expect("scan_repository failed");
     let scan_duration = scan_start.elapsed();
 
     let total_files = discovered.len();
@@ -103,8 +118,14 @@ fn test_large_payload_and_nested_structure() {
     println!("   ⏱️  Total Latency:          {:.2?}", scan_duration);
     println!("   📁 Discovered Files:       {} files", total_files);
     println!("   📦 Processed Data:         {:.2} MB", mb_scanned);
-    println!("   🚀 Throughput (Files):     {:.0} files/sec", total_files as f64 / seconds);
-    println!("   ⚡ Throughput (Bandwidth): {:.2} MB/sec", mb_scanned / seconds);
+    println!(
+        "   🚀 Throughput (Files):     {:.0} files/sec",
+        total_files as f64 / seconds
+    );
+    println!(
+        "   ⚡ Throughput (Bandwidth): {:.2} MB/sec",
+        mb_scanned / seconds
+    );
 
     assert_eq!(total_files, total_small_files + 2);
 
@@ -116,7 +137,9 @@ fn test_large_payload_and_nested_structure() {
 
     let stream_start = Instant::now();
     let handle = thread::spawn(move || {
-        scanner_clone.scan_repository_streaming(&root_path, tx).expect("streaming scan")
+        scanner_clone
+            .scan_repository_streaming(&root_path, tx)
+            .expect("streaming scan")
     });
 
     let mut stream_count = 0;
@@ -133,10 +156,16 @@ fn test_large_payload_and_nested_structure() {
     let stream_duration = stream_start.elapsed();
 
     println!("📊 PIPELINED STREAMING METRICS:");
-    println!("   ⏱️  Time to First File (TTFF): {:.2?}", first_file_time.unwrap_or_default());
+    println!(
+        "   ⏱️  Time to First File (TTFF): {:.2?}",
+        first_file_time.unwrap_or_default()
+    );
     println!("   ⏱️  Total Stream Latency:      {:.2?}", stream_duration);
     println!("   📁 Streamed Files:             {} files", stream_count);
-    println!("   🚀 Streaming Rate:             {:.0} files/sec", stream_count as f64 / stream_duration.as_secs_f64());
+    println!(
+        "   🚀 Streaming Rate:             {:.0} files/sec",
+        stream_count as f64 / stream_duration.as_secs_f64()
+    );
 
     assert_eq!(stream_count, total_files);
     assert_eq!(stream_total_files, total_files);
@@ -153,6 +182,8 @@ fn write_zero_payload(path: &Path, size_bytes: usize) {
     }
     let remainder = size_bytes % chunk.len();
     if remainder > 0 {
-        writer.write_all(&chunk[..remainder]).expect("write remainder");
+        writer
+            .write_all(&chunk[..remainder])
+            .expect("write remainder");
     }
 }

@@ -14,35 +14,34 @@
 //! 5. Unknown information remains unknown (`Confirmed`, `Inferred`, `Unresolved`).
 //! 6. Context retrieval is progressive across 5 tiers.
 
+/// Semantic analyzer coordinating syntax trees, scopes, and symbols.
+pub mod analyzer;
+/// Database schema, ORM model, SQL query, and schema correlation engine.
+pub mod database;
+/// Rich developer details (parameters, defaults, call args, control flow, routes).
+pub mod details;
 /// Semantic analysis and scope error types.
 pub mod error;
-/// Hierarchical lexical scope trees and scope IDs.
-pub mod scope;
-/// Concurrent, multi-indexed repository symbol table.
-pub mod symbol_table;
+/// Unified, three-phase semantic ingestion pipeline.
+pub mod pipeline;
 /// Syntactic reference representations and classifications.
 pub mod reference;
 /// Scope-aware reference resolution engine.
 pub mod resolution;
-/// Semantic analyzer coordinating syntax trees, scopes, and symbols.
-pub mod analyzer;
-/// Unified, three-phase semantic ingestion pipeline.
-pub mod pipeline;
-/// Rich developer details (parameters, defaults, call args, control flow, routes).
-pub mod details;
-/// Database schema, ORM model, SQL query, and schema correlation engine.
-pub mod database;
+/// Hierarchical lexical scope trees and scope IDs.
+pub mod scope;
+/// Concurrent, multi-indexed repository symbol table.
+pub mod symbol_table;
 
 pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
 pub use database::{
-    correlate_db_operations, extract_file_database_artifacts, parse_sql_ddl_document,
-    DbOperation, DbOperationKind, ExpectedFieldShape, FileDatabaseExtraction, SchemaField,
-    SchemaKind, SchemaModel,
+    correlate_db_operations, extract_file_database_artifacts, parse_sql_ddl_document, DbOperation,
+    DbOperationKind, ExpectedFieldShape, FileDatabaseExtraction, SchemaField, SchemaKind,
+    SchemaModel,
 };
 pub use details::{
     extract_rich_file_details, sync_call_sites_with_references, BranchKind, CallSiteRecord,
-    ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding,
-    SymbolDetails,
+    ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding, SymbolDetails,
 };
 pub use error::{SemanticError, SemanticResult};
 pub use pipeline::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
@@ -98,7 +97,10 @@ impl PaymentGateway {
             .expect("analyze");
 
         // Verify scope tree
-        assert!(summary.scope_tree.len() >= 3, "Must have root + struct/impl + methods");
+        assert!(
+            summary.scope_tree.len() >= 3,
+            "Must have root + struct/impl + methods"
+        );
 
         // Verify extracted symbols
         assert_eq!(summary.symbols.len(), 4, "Struct + 3 methods");
@@ -110,7 +112,10 @@ impl PaymentGateway {
             .references
             .iter()
             .find(|r| interner.resolve(r.name).as_deref() == Some("validate"));
-        assert!(validate_ref.is_some(), "Must extract reference to 'validate'");
+        assert!(
+            validate_ref.is_some(),
+            "Must extract reference to 'validate'"
+        );
 
         let r = validate_ref.unwrap();
         assert!(r.is_resolved(), "Reference to validate must be resolved");
@@ -161,4 +166,3 @@ class OrderService:
         assert_eq!(r.confidence, tarkik_core::Confidence::Confirmed);
     }
 }
-

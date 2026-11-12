@@ -37,7 +37,10 @@ impl LanguageRegistry {
     }
 
     /// Retrieves the adapter for a specific supported language.
-    pub fn get(&self, language: SupportedLanguage) -> Option<Arc<dyn LanguageAdapter + Send + Sync>> {
+    pub fn get(
+        &self,
+        language: SupportedLanguage,
+    ) -> Option<Arc<dyn LanguageAdapter + Send + Sync>> {
         self.adapters.get(&language).cloned()
     }
 
@@ -92,4 +95,3 @@ mod tests {
         assert!(!registry.is_supported_extension("cpp"));
     }
 }
-

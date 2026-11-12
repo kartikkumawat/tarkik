@@ -20,9 +20,10 @@ pub mod runtime;
 pub mod status;
 pub mod watcher;
 
-pub use delta::{diff_symbols, diff_symbols_with_ranges, FileDelta, SymbolChangeKind, SymbolDeltaRecord};
+pub use delta::{
+    diff_symbols, diff_symbols_with_ranges, FileDelta, SymbolChangeKind, SymbolDeltaRecord,
+};
 pub use edit::{parse_incremental, DocumentEdit};
 pub use runtime::{CachedFile, IncrementalRuntime};
 pub use status::AnalysisFreshness;
 pub use watcher::RepoWatcher;
-

@@ -4,12 +4,12 @@
 //! symbol definitions, indexed by unique `SymbolId`, interned `StringId` identifiers,
 //! file containers, and hierarchical lexical scopes.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tarkik_core::{Confidence, FileId, Span, StringId, SymbolId, SymbolKind, Visibility};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tarkik_core::{Confidence, FileId, Span, StringId, SymbolId, SymbolKind, Visibility};
 
 use crate::scope::ScopeId;
 
@@ -102,19 +102,26 @@ impl SymbolTable {
         if let Some(old) = inner.records.insert(id, record) {
             // Clean up old index entries if metadata changed
             if old.name != name {
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(old.name) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_name.entry(old.name)
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
                     }
                 }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file_and_name.entry((old.file_id, old.name)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_file_and_name.entry((old.file_id, old.name))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
                     }
                 }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((old.file_id, old.scope_id), old.name)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner
+                    .by_scope_and_name
+                    .entry(((old.file_id, old.scope_id), old.name))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
@@ -125,13 +132,18 @@ impl SymbolTable {
                 inner.by_qualified_name.remove(&old.qualified_name);
             }
             if old.scope_id != scope_id {
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope.entry((old.file_id, old.scope_id)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_scope.entry((old.file_id, old.scope_id))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
                     }
                 }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((old.file_id, old.scope_id), old.name)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner
+                    .by_scope_and_name
+                    .entry(((old.file_id, old.scope_id), old.name))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
@@ -139,7 +151,9 @@ impl SymbolTable {
                 }
             }
             if old.file_id != file_id {
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file.entry(old.file_id) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_file.entry(old.file_id)
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
@@ -169,7 +183,10 @@ impl SymbolTable {
             file_name_entry.push(id);
         }
 
-        let scope_name_entry = inner.by_scope_and_name.entry(((file_id, scope_id), name)).or_default();
+        let scope_name_entry = inner
+            .by_scope_and_name
+            .entry(((file_id, scope_id), name))
+            .or_default();
         if !scope_name_entry.contains(&id) {
             scope_name_entry.push(id);
         }
@@ -205,7 +222,10 @@ impl SymbolTable {
     /// qualified name `StringId` under a single read lock.
     ///
     /// Eliminates multiple lock acquisitions during cross-file import resolution.
-    pub fn find_candidates_with_meta(&self, name: StringId) -> SmallVec<[(SymbolId, FileId, StringId); 2]> {
+    pub fn find_candidates_with_meta(
+        &self,
+        name: StringId,
+    ) -> SmallVec<[(SymbolId, FileId, StringId); 2]> {
         let inner = self.inner.read();
         let Some(ids) = inner.by_name.get(&name) else {
             return SmallVec::new();
@@ -223,7 +243,11 @@ impl SymbolTable {
     /// Finds all symbol IDs matching the given name declared in a specific file.
     pub fn find_in_file_by_name(&self, file_id: FileId, name: StringId) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
-        inner.by_file_and_name.get(&(file_id, name)).cloned().unwrap_or_default()
+        inner
+            .by_file_and_name
+            .get(&(file_id, name))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Finds all symbol IDs matching the given name declared in a specific lexical scope of a file.
@@ -234,7 +258,11 @@ impl SymbolTable {
         name: StringId,
     ) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
-        inner.by_scope_and_name.get(&((file_id, scope_id), name)).cloned().unwrap_or_default()
+        inner
+            .by_scope_and_name
+            .get(&((file_id, scope_id), name))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Iterates over all registered symbol records under a single read lock without allocating.
@@ -276,7 +304,11 @@ impl SymbolTable {
     /// Finds all symbol IDs declared in a specific lexical scope of a file.
     pub fn find_in_scope(&self, file_id: FileId, scope_id: ScopeId) -> SmallVec<[SymbolId; 4]> {
         let inner = self.inner.read();
-        inner.by_scope.get(&(file_id, scope_id)).cloned().unwrap_or_default()
+        inner
+            .by_scope
+            .get(&(file_id, scope_id))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Returns the total number of indexed symbols.
@@ -299,26 +331,35 @@ impl SymbolTable {
 
         for &id in &sym_ids {
             if let Some(record) = inner.records.remove(&id) {
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(record.name) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_name.entry(record.name)
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
                     }
                 }
                 inner.by_qualified_name.remove(&record.qualified_name);
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file_and_name.entry((file_id, record.name)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_file_and_name.entry((file_id, record.name))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
                     }
                 }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((file_id, record.scope_id), record.name)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) = inner
+                    .by_scope_and_name
+                    .entry(((file_id, record.scope_id), record.name))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
                     }
                 }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope.entry((file_id, record.scope_id)) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    inner.by_scope.entry((file_id, record.scope_id))
+                {
                     e.get_mut().retain(|x| *x != id);
                     if e.get().is_empty() {
                         e.remove_entry();
@@ -336,7 +377,8 @@ impl SymbolTable {
         let record = inner.records.remove(&id)?;
         let file_id = record.file_id;
 
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(record.name) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(record.name)
+        {
             e.get_mut().retain(|x| *x != id);
             if e.get().is_empty() {
                 e.remove_entry();
@@ -349,19 +391,26 @@ impl SymbolTable {
                 e.remove_entry();
             }
         }
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file_and_name.entry((file_id, record.name)) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) =
+            inner.by_file_and_name.entry((file_id, record.name))
+        {
             e.get_mut().retain(|x| *x != id);
             if e.get().is_empty() {
                 e.remove_entry();
             }
         }
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope_and_name.entry(((file_id, record.scope_id), record.name)) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) = inner
+            .by_scope_and_name
+            .entry(((file_id, record.scope_id), record.name))
+        {
             e.get_mut().retain(|x| *x != id);
             if e.get().is_empty() {
                 e.remove_entry();
             }
         }
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_scope.entry((file_id, record.scope_id)) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) =
+            inner.by_scope.entry((file_id, record.scope_id))
+        {
             e.get_mut().retain(|x| *x != id);
             if e.get().is_empty() {
                 e.remove_entry();

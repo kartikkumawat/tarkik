@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tarkik_core::Confidence;
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
-use tarkik_parser::{TarkikParser, ParserPool};
+use tarkik_parser::{ParserPool, TarkikParser};
 use tempfile::tempdir;
 
 /// Generates a valid Rust source file containing 25,000+ lines of realistic code.
@@ -111,7 +111,10 @@ fn test_stress_25k_lines_rust_file() {
     let line_count = code.lines().count();
     let file_size_bytes = code.len();
 
-    assert!(line_count >= 25_000, "Generated file must have >= 25,000 lines (got {line_count})");
+    assert!(
+        line_count >= 25_000,
+        "Generated file must have >= 25,000 lines (got {line_count})"
+    );
 
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("monolith_25k.rs");
@@ -123,7 +126,9 @@ fn test_stress_25k_lines_rust_file() {
 
     // 1. Benchmark full parsing and AST generation
     let parse_start = Instant::now();
-    let parsed = parser.parse(&code).expect("Failed to parse 25,000-line Rust file");
+    let parsed = parser
+        .parse(&code)
+        .expect("Failed to parse 25,000-line Rust file");
     let parse_duration = parse_start.elapsed();
 
     // 2. Validate extracted syntax tree and declarations
@@ -174,12 +179,21 @@ fn test_stress_25k_lines_rust_file() {
 
     println!("\n=== Rust 25,000-Line Stress Test Results ===");
     println!("Total Lines:              {}", line_count);
-    println!("File Payload Size:        {:.2} MB ({} bytes)", file_size_bytes as f64 / (1024.0 * 1024.0), file_size_bytes);
-    println!("Extracted Symbols:        {} ({} structs, {} functions/methods)", total_expected_symbols, expected_structs, expected_functions);
+    println!(
+        "File Payload Size:        {:.2} MB ({} bytes)",
+        file_size_bytes as f64 / (1024.0 * 1024.0),
+        file_size_bytes
+    );
+    println!(
+        "Extracted Symbols:        {} ({} structs, {} functions/methods)",
+        total_expected_symbols, expected_structs, expected_functions
+    );
     println!("Full Parse + Extract:     {:.2?}", parse_duration);
-    println!("Throughput:               {:.2} lines/sec ({:.2} MB/sec)", 
+    println!(
+        "Throughput:               {:.2} lines/sec ({:.2} MB/sec)",
         line_count as f64 / parse_duration.as_secs_f64(),
-        (file_size_bytes as f64 / (1024.0 * 1024.0)) / parse_duration.as_secs_f64());
+        (file_size_bytes as f64 / (1024.0 * 1024.0)) / parse_duration.as_secs_f64()
+    );
     println!("Incremental Re-Parse:     {:.3?}", incremental_duration);
     println!("============================================");
 
@@ -197,7 +211,10 @@ fn test_stress_25k_lines_python_file() {
     let line_count = code.lines().count();
     let file_size_bytes = code.len();
 
-    assert!(line_count >= 25_000, "Generated file must have >= 25,000 lines (got {line_count})");
+    assert!(
+        line_count >= 25_000,
+        "Generated file must have >= 25,000 lines (got {line_count})"
+    );
 
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("monolith_25k.py");
@@ -225,11 +242,20 @@ fn test_stress_25k_lines_python_file() {
 
     println!("\n=== Python 25,000-Line Stress Test Results ===");
     println!("Total Lines:              {}", line_count);
-    println!("File Payload Size:        {:.2} MB ({} bytes)", file_size_bytes as f64 / (1024.0 * 1024.0), file_size_bytes);
-    println!("Extracted Symbols:        {} ({} classes, {} functions/methods)", total_expected_symbols, expected_classes, expected_functions);
+    println!(
+        "File Payload Size:        {:.2} MB ({} bytes)",
+        file_size_bytes as f64 / (1024.0 * 1024.0),
+        file_size_bytes
+    );
+    println!(
+        "Extracted Symbols:        {} ({} classes, {} functions/methods)",
+        total_expected_symbols, expected_classes, expected_functions
+    );
     println!("Full Parse + Extract:     {:.2?}", parse_duration);
-    println!("Throughput:               {:.2} lines/sec ({:.2} MB/sec)", 
+    println!(
+        "Throughput:               {:.2} lines/sec ({:.2} MB/sec)",
         line_count as f64 / parse_duration.as_secs_f64(),
-        (file_size_bytes as f64 / (1024.0 * 1024.0)) / parse_duration.as_secs_f64());
+        (file_size_bytes as f64 / (1024.0 * 1024.0)) / parse_duration.as_secs_f64()
+    );
     println!("==============================================");
 }

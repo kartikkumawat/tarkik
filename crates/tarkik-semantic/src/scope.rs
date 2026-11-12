@@ -4,16 +4,18 @@
 //! (Global -> Module -> Class/Struct -> Function/Method -> Block) with efficient
 //! arena allocation and constant-time parent/child lookups.
 
-use std::fmt;
-use tarkik_core::{Position, Span, StringId, SymbolId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::fmt;
+use tarkik_core::{Position, Span, StringId, SymbolId};
 
 use crate::error::{SemanticError, SemanticResult};
 
 /// Compact, 32-bit unique identifier for a lexical scope within a file.
 #[repr(transparent)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct ScopeId(pub u32);
 
 impl ScopeId {
@@ -180,12 +182,7 @@ impl ScopeTree {
     }
 
     /// Enters a new nested scope, attaching it as a child of the current scope.
-    pub fn enter_scope(
-        &mut self,
-        kind: ScopeKind,
-        name: Option<StringId>,
-        span: Span,
-    ) -> ScopeId {
+    pub fn enter_scope(&mut self, kind: ScopeKind, name: Option<StringId>, span: Span) -> ScopeId {
         let new_id = ScopeId::new(self.scopes.len() as u32);
         let parent_id = self.current;
 
@@ -325,12 +322,19 @@ mod tests {
         assert_eq!(tree.depth(method_scope), 2);
 
         // Register Symbol in Method
-        tree.register_symbol(method_scope, SymbolId::new(42)).unwrap();
-        assert_eq!(tree.get(method_scope).unwrap().declared_symbols.as_slice(), &[SymbolId::new(42)]);
+        tree.register_symbol(method_scope, SymbolId::new(42))
+            .unwrap();
+        assert_eq!(
+            tree.get(method_scope).unwrap().declared_symbols.as_slice(),
+            &[SymbolId::new(42)]
+        );
 
         // Ancestor Chain
         let ancestors = tree.ancestor_chain(method_scope);
-        assert_eq!(ancestors.as_slice(), &[ScopeId::new(2), ScopeId::new(1), ScopeId::new(0)]);
+        assert_eq!(
+            ancestors.as_slice(),
+            &[ScopeId::new(2), ScopeId::new(1), ScopeId::new(0)]
+        );
 
         // Exit back to class
         let exited = tree.exit_scope().unwrap();

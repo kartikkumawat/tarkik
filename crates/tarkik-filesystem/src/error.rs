@@ -42,4 +42,3 @@ pub enum FilesystemError {
     #[error("directory traversal error: {0}")]
     Traversal(String),
 }
-

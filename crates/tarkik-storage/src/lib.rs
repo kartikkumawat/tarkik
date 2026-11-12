@@ -29,4 +29,3 @@ pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
 pub use snapshot::{SnapshotEngine, SnapshotMetadata};
-

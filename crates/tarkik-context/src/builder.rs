@@ -6,11 +6,11 @@
 //! - Strict adherence to token budget boundaries (`max_tokens`).
 //! - Truncation diagnostics and actionable context expansion suggestions.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tarkik_core::StringInterner;
 use tarkik_graph::TarkikGraph;
 use tarkik_semantic::SymbolTable;
-use serde::{Deserialize, Serialize};
 
 use crate::ranking::ContextRanker;
 use crate::search_index::{SearchIndex, SearchResult};
@@ -209,7 +209,8 @@ impl ContextBundleBuilder {
         }
 
         // 3. Multi-Signal Context Ranking
-        let ranked_candidates = ContextRanker::rank(&self.query, hits, Some(graph), Some(symbol_table), &[]);
+        let ranked_candidates =
+            ContextRanker::rank(&self.query, hits, Some(graph), Some(symbol_table), &[]);
 
         // 4. Level 3: Top-Ranked Symbols (~35% budget)
         let mut level3_symbols = Vec::new();
@@ -219,7 +220,10 @@ impl ContextBundleBuilder {
         for candidate in &ranked_candidates {
             let sig_str = candidate.signature.as_deref().unwrap_or("");
             let doc_str = candidate.docstring.as_deref().unwrap_or("");
-            let sym_repr = format!("{} {} {} {}", candidate.kind, candidate.qualified_name, sig_str, doc_str);
+            let sym_repr = format!(
+                "{} {} {} {}",
+                candidate.kind, candidate.qualified_name, sig_str, doc_str
+            );
             let cost = TokenBudgetEngine::estimate_tokens(&sym_repr);
 
             if budget.try_consume(3, cost) {

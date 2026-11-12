@@ -102,7 +102,11 @@ impl AuthService {
     }
 }
 "#;
-    fs::write(root.join("backend/src/services/auth_service.rs"), auth_service_rs).unwrap();
+    fs::write(
+        root.join("backend/src/services/auth_service.rs"),
+        auth_service_rs,
+    )
+    .unwrap();
 
     // 4. Rust Backend: utils/crypto.rs
     let crypto_rs = r#"
@@ -196,9 +200,17 @@ def background_ingest(source_url: str, retries: int = 3) -> bool:
     fs::write(root.join("services/workers/tasks.py"), py_tasks).unwrap();
 
     // 9. Ignored and Peripheral files
-    fs::write(root.join("node_modules/react/index.js"), "module.exports = {};").unwrap();
+    fs::write(
+        root.join("node_modules/react/index.js"),
+        "module.exports = {};",
+    )
+    .unwrap();
     fs::write(root.join(".git/objects/dummy"), "commit_data").unwrap();
-    fs::write(root.join("assets/banner.png"), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+    fs::write(
+        root.join("assets/banner.png"),
+        [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+    )
+    .unwrap();
     fs::write(root.join("README.md"), "# Project Sandbox").unwrap();
 }
 
@@ -237,12 +249,20 @@ fn test_real_world_polyglot_repository_sandbox() {
         .find(|f| f.relative_path.contains("user.rs"))
         .expect("user.rs not found");
     assert_eq!(user_file.language, tarkik_language::SupportedLanguage::Rust);
-    let user_struct = user_file.declarations.iter().find(|d| d.name == "User").unwrap();
+    let user_struct = user_file
+        .declarations
+        .iter()
+        .find(|d| d.name == "User")
+        .unwrap();
     assert_eq!(user_struct.kind, SymbolKind::Struct);
     assert_eq!(user_struct.visibility, Visibility::Public);
     assert_eq!(user_struct.confidence, Confidence::Confirmed);
 
-    let user_new = user_file.declarations.iter().find(|d| d.name == "new").unwrap();
+    let user_new = user_file
+        .declarations
+        .iter()
+        .find(|d| d.name == "new")
+        .unwrap();
     assert_eq!(user_new.kind, SymbolKind::Method);
     assert_eq!(user_new.qualified_name, "User::new");
 
@@ -271,7 +291,11 @@ fn test_real_world_polyglot_repository_sandbox() {
         .expect("authenticate_user not found");
     assert!(async_fn.is_async, "authenticate_user must be marked async");
     assert!(
-        async_fn.generics.as_deref().unwrap_or("").contains("Authenticable"),
+        async_fn
+            .generics
+            .as_deref()
+            .unwrap_or("")
+            .contains("Authenticable"),
         "Generic parameter must be extracted"
     );
 
@@ -281,18 +305,32 @@ fn test_real_world_polyglot_repository_sandbox() {
         .iter()
         .find(|f| f.relative_path.contains("models.py"))
         .expect("models.py not found");
-    let user_dto = py_models_file.declarations.iter().find(|d| d.name == "UserDTO").unwrap();
+    let user_dto = py_models_file
+        .declarations
+        .iter()
+        .find(|d| d.name == "UserDTO")
+        .unwrap();
     assert_eq!(user_dto.kind, SymbolKind::Class);
     assert!(
-        user_dto.decorators.iter().any(|dec| dec.contains("dataclass")),
+        user_dto
+            .decorators
+            .iter()
+            .any(|dec| dec.contains("dataclass")),
         "Class decorator must be extracted"
     );
 
-    let display_label = py_models_file.declarations.iter().find(|d| d.name == "display_label").unwrap();
+    let display_label = py_models_file
+        .declarations
+        .iter()
+        .find(|d| d.name == "display_label")
+        .unwrap();
     assert_eq!(display_label.kind, SymbolKind::Method);
     assert_eq!(display_label.qualified_name, "UserDTO.display_label");
     assert!(
-        display_label.decorators.iter().any(|dec| dec.contains("property")),
+        display_label
+            .decorators
+            .iter()
+            .any(|dec| dec.contains("property")),
         "Property decorator must be extracted"
     );
 
@@ -302,15 +340,28 @@ fn test_real_world_polyglot_repository_sandbox() {
         .iter()
         .find(|f| f.relative_path.contains("main.py"))
         .expect("main.py not found");
-    let list_users = py_main_file.declarations.iter().find(|d| d.name == "list_users").unwrap();
+    let list_users = py_main_file
+        .declarations
+        .iter()
+        .find(|d| d.name == "list_users")
+        .unwrap();
     assert!(list_users.is_async, "list_users must be marked async");
     assert!(
-        list_users.decorators.iter().any(|dec| dec.contains("app.get")),
+        list_users
+            .decorators
+            .iter()
+            .any(|dec| dec.contains("app.get")),
         "Route decorator must be extracted"
     );
 
-    let relative_import = py_main_file.imports.iter().find(|imp| imp.module_path.contains("models"));
-    assert!(relative_import.is_some(), "Relative import from .models must be extracted");
+    let relative_import = py_main_file
+        .imports
+        .iter()
+        .find(|imp| imp.module_path.contains("models"));
+    assert!(
+        relative_import.is_some(),
+        "Relative import from .models must be extracted"
+    );
 
     // 5. Performance and throughput verification
     println!("\n=== Polyglot Sandbox Ingestion Metrics ===");
@@ -322,13 +373,18 @@ fn test_real_world_polyglot_repository_sandbox() {
     println!("Scan Latency:       {:.2?}", summary.scan_duration);
     println!("Parse Latency:      {:.2?}", summary.parse_duration);
     println!("Total Latency:      {:.2?}", summary.total_duration);
-    println!("Throughput:         {:.2} lines/sec ({:.2} files/sec)", 
-        summary.lines_per_second(), 
+    println!(
+        "Throughput:         {:.2} lines/sec ({:.2} files/sec)",
+        summary.lines_per_second(),
         summary.files_per_second()
     );
     println!("===========================================");
 
-    assert!(summary.total_duration.as_millis() < 500, "Sandbox ingestion took too long: {:?}", summary.total_duration);
+    assert!(
+        summary.total_duration.as_millis() < 500,
+        "Sandbox ingestion took too long: {:?}",
+        summary.total_duration
+    );
 }
 
 #[test]
@@ -347,8 +403,9 @@ def healthy_fn():
 
 def malformed_fn(a, b,
     # unclosed parentheses and missing colon
-"#
-    ).unwrap();
+"#,
+    )
+    .unwrap();
 
     let registry = Arc::new(LanguageRegistry::new());
     let pipeline = IngestionPipeline::new(registry);
@@ -361,8 +418,11 @@ def malformed_fn(a, b,
     assert!(summary.total_syntax_errors >= 1);
 
     // Other healthy files must still be completely extracted without interruption
-    let user_file = summary.files.iter().find(|f| f.relative_path.contains("user.rs")).unwrap();
+    let user_file = summary
+        .files
+        .iter()
+        .find(|f| f.relative_path.contains("user.rs"))
+        .unwrap();
     assert_eq!(user_file.syntax_errors_count, 0);
     assert!(!user_file.declarations.is_empty());
 }
-

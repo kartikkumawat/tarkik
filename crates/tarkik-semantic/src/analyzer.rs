@@ -123,16 +123,16 @@ impl SemanticAnalyzer {
             let qname_id = self.interner.intern(&decl.qualified_name);
 
             // Match against existing symbols to preserve SymbolId identity
-            let sym_id = if let Some(existing) = existing_symbols
-                .iter()
-                .find(|s| s.qualified_name == qname_id && s.kind == decl.kind && !matched_existing_ids.contains(&s.id))
-            {
+            let sym_id = if let Some(existing) = existing_symbols.iter().find(|s| {
+                s.qualified_name == qname_id
+                    && s.kind == decl.kind
+                    && !matched_existing_ids.contains(&s.id)
+            }) {
                 matched_existing_ids.insert(existing.id);
                 existing.id
-            } else if let Some(existing) = existing_symbols
-                .iter()
-                .find(|s| s.name == name_id && s.kind == decl.kind && !matched_existing_ids.contains(&s.id))
-            {
+            } else if let Some(existing) = existing_symbols.iter().find(|s| {
+                s.name == name_id && s.kind == decl.kind && !matched_existing_ids.contains(&s.id)
+            }) {
                 matched_existing_ids.insert(existing.id);
                 existing.id
             } else {
@@ -146,8 +146,9 @@ impl SemanticAnalyzer {
                 | tarkik_core::SymbolKind::Trait
                 | tarkik_core::SymbolKind::Interface
                 | tarkik_core::SymbolKind::Enum => ScopeKind::ClassOrStruct,
-                tarkik_core::SymbolKind::Function
-                | tarkik_core::SymbolKind::Method => ScopeKind::FunctionOrMethod,
+                tarkik_core::SymbolKind::Function | tarkik_core::SymbolKind::Method => {
+                    ScopeKind::FunctionOrMethod
+                }
                 _ => ScopeKind::Block,
             };
 
@@ -181,7 +182,10 @@ impl SemanticAnalyzer {
 
             scope_tree.register_symbol(enclosing_scope, sym_id)?;
             self.symbol_table.insert(record);
-            symbols.push(SymbolSpan { id: sym_id, span: decl.span });
+            symbols.push(SymbolSpan {
+                id: sym_id,
+                span: decl.span,
+            });
         }
 
         // Clean up unmatched old symbols that were deleted in this edit
@@ -193,13 +197,7 @@ impl SemanticAnalyzer {
 
         // Phase 3.2: Extract Syntactic Identifier References from AST
         let mut references = Vec::new();
-        self.extract_ast_references(
-            &root_node,
-            source,
-            file_id,
-            &scope_tree,
-            &mut references,
-        );
+        self.extract_ast_references(&root_node, source, file_id, &scope_tree, &mut references);
 
         // Phase 3.3: Scope-Aware Reference Resolution
         let resolver = ReferenceResolver::new(&self.symbol_table);
@@ -254,7 +252,8 @@ impl SemanticAnalyzer {
                 let target_node = if kind == "macro_invocation" {
                     node.child_by_field_name("macro").or_else(|| node.child(0))
                 } else {
-                    node.child_by_field_name("function").or_else(|| node.child(0))
+                    node.child_by_field_name("function")
+                        .or_else(|| node.child(0))
                 };
 
                 if let Some(target) = target_node {

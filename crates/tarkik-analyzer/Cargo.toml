@@ -1,0 +1,29 @@
+[package]
+name = "tarkik-analyzer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Static Code Analysis, Memory & Performance Optimization Suggestion Subsystem for Tarkik Engine"
+
+[dependencies]
+tarkik-core.workspace = true
+tarkik-parser.workspace = true
+tarkik-semantic.workspace = true
+tarkik-graph.workspace = true
+tarkik-language.workspace = true
+tarkik-filesystem.workspace = true
+
+tree-sitter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+regex.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+

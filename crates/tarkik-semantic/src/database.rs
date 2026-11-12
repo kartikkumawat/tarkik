@@ -4,8 +4,8 @@
 //! and Rust (`CREATE TABLE` DDL, `rusqlite`/`sqlx` queries, typed DB structs).
 //! Strictly follows Principle 5: unknown tables/columns stay explicitly `Unresolved`.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tarkik_core::{Confidence, FileId, SymbolId};
 use tarkik_language::SupportedLanguage;
 use tarkik_parser::ParsedFile;
@@ -106,7 +106,13 @@ impl DbOperationKind {
     pub const fn is_write(self) -> bool {
         matches!(
             self,
-            Self::Insert | Self::Update | Self::Delete | Self::Ddl | Self::OrmCreate | Self::OrmUpdate | Self::OrmDelete
+            Self::Insert
+                | Self::Update
+                | Self::Delete
+                | Self::Ddl
+                | Self::OrmCreate
+                | Self::OrmUpdate
+                | Self::OrmDelete
         )
     }
 }
@@ -177,7 +183,10 @@ pub fn extract_file_database_artifacts(
     let mut span_to_symbol: HashMap<(usize, usize), SymbolId> =
         HashMap::with_capacity(semantic.symbols.len());
     for sym in &semantic.symbols {
-        span_to_symbol.insert((sym.span.start.byte_offset, sym.span.end.byte_offset), sym.id);
+        span_to_symbol.insert(
+            (sym.span.start.byte_offset, sym.span.end.byte_offset),
+            sym.id,
+        );
     }
 
     let mut fn_spans: Vec<(usize, usize, SymbolId)> = Vec::new();
@@ -186,7 +195,9 @@ pub fn extract_file_database_artifacts(
             decl.kind,
             tarkik_core::SymbolKind::Function | tarkik_core::SymbolKind::Method
         ) {
-            if let Some(&id) = span_to_symbol.get(&(decl.span.start.byte_offset, decl.span.end.byte_offset)) {
+            if let Some(&id) =
+                span_to_symbol.get(&(decl.span.start.byte_offset, decl.span.end.byte_offset))
+            {
                 fn_spans.push((decl.span.start.byte_offset, decl.span.end.byte_offset, id));
             }
         }
@@ -215,9 +226,7 @@ pub fn extract_file_database_artifacts(
                         schemas.push(model);
                     }
                 } else if kind == "call" {
-                    if let Some(orm_op) =
-                        parse_python_orm_call(file_id, &node, source, &fn_spans)
-                    {
+                    if let Some(orm_op) = parse_python_orm_call(file_id, &node, source, &fn_spans) {
                         operations.push(orm_op);
                     }
                 } else if kind == "string" || kind == "concatenated_string" {
@@ -303,9 +312,7 @@ pub fn correlate_db_operations(schemas: &mut [SchemaModel], operations: &mut [Db
 
     for op in operations.iter_mut() {
         let key = normalize_identifier(&op.table_or_model).to_ascii_lowercase();
-        let candidates = by_table_lower
-            .get(&key)
-            .or_else(|| by_name_lower.get(&key));
+        let candidates = by_table_lower.get(&key).or_else(|| by_name_lower.get(&key));
 
         let Some(indices) = candidates else {
             // Principle 5: unknown table stays unresolved; preserve column hints without guessing types
@@ -395,7 +402,10 @@ pub fn correlate_db_operations(schemas: &mut [SchemaModel], operations: &mut [Db
             }
 
             // On INSERT, surface required columns that weren't explicitly provided in column list
-            if matches!(op.kind, DbOperationKind::Insert | DbOperationKind::OrmCreate) {
+            if matches!(
+                op.kind,
+                DbOperationKind::Insert | DbOperationKind::OrmCreate
+            ) {
                 for field in &schema.fields {
                     if !field.nullable
                         && field.default_value.is_none()
@@ -568,7 +578,9 @@ fn parse_python_schema_class(
                 if let Some((f_name, f_type)) = txt.split_once(':') {
                     let fname = f_name.trim().to_string();
                     let ftype = collapse_ws(f_type);
-                    let nullable = ftype.contains("Optional") || ftype.contains("| None") || ftype.contains("None |");
+                    let nullable = ftype.contains("Optional")
+                        || ftype.contains("| None")
+                        || ftype.contains("None |");
                     fields.push(SchemaField {
                         column_name: fname.clone(),
                         name: fname,
@@ -588,7 +600,11 @@ fn parse_python_schema_class(
                 let line = collapse_ws(raw_stmt);
                 if let Some((left, right_part)) = line.split_once(':') {
                     let fname = left.trim();
-                    if !fname.is_empty() && !fname.contains(' ') && !fname.starts_with('#') && !fname.starts_with('"') {
+                    if !fname.is_empty()
+                        && !fname.contains(' ')
+                        && !fname.starts_with('#')
+                        && !fname.starts_with('"')
+                    {
                         let (ftype, fdef) = if let Some((t, d)) = right_part.split_once('=') {
                             (Some(collapse_ws(t)), Some(collapse_ws(d)))
                         } else {
@@ -647,7 +663,8 @@ fn build_python_field(
     // Skip pure class-level relationships unless needed? No, relationship metadata is helpful!
     let lower_rhs = rhs_str.to_ascii_lowercase();
 
-    let mut primary_key = lower_rhs.contains("primary_key=true") || lower_rhs.contains("primary_key = true");
+    let mut primary_key =
+        lower_rhs.contains("primary_key=true") || lower_rhs.contains("primary_key = true");
     let unique = lower_rhs.contains("unique=true") || lower_rhs.contains("unique = true");
     let mut nullable = lower_rhs.contains("nullable=true")
         || lower_rhs.contains("null=true")
@@ -661,20 +678,19 @@ fn build_python_field(
     }
 
     let foreign_key = extract_call_target_kwarg(rhs_str, "ForeignKey(");
-    let default_value = extract_default_kwarg(rhs_str)
-        .or_else(|| {
-            if !rhs_str.is_empty()
-                && !rhs_str.contains("Column(")
-                && !rhs_str.contains("mapped_column(")
-                && !rhs_str.contains("Field(")
-                && !rhs_str.contains("models.")
-                && !rhs_str.contains("relationship(")
-            {
-                Some(rhs_str.to_string())
-            } else {
-                None
-            }
-        });
+    let default_value = extract_default_kwarg(rhs_str).or_else(|| {
+        if !rhs_str.is_empty()
+            && !rhs_str.contains("Column(")
+            && !rhs_str.contains("mapped_column(")
+            && !rhs_str.contains("Field(")
+            && !rhs_str.contains("models.")
+            && !rhs_str.contains("relationship(")
+        {
+            Some(rhs_str.to_string())
+        } else {
+            None
+        }
+    });
 
     let sql_type = if rhs_str.contains("Column(") || rhs_str.contains("mapped_column(") {
         extract_sqlalchemy_col_type(rhs_str)
@@ -875,7 +891,8 @@ fn parse_python_orm_call(
         .trim_end_matches(')')
         .trim();
 
-    let caller_symbol = find_enclosing_symbol(fn_spans, call_node.start_byte(), call_node.end_byte());
+    let caller_symbol =
+        find_enclosing_symbol(fn_spans, call_node.start_byte(), call_node.end_byte());
     let line = (call_node.start_position().row + 1) as u32;
     let raw_call = truncate_str(&collapse_ws(call_node.utf8_text(source).ok()?), 160);
 
@@ -920,7 +937,14 @@ fn parse_python_orm_call(
     match tail_method {
         "query" | "select" if target_text.ends_with(".query") || target_text == "select" => {
             let first_arg = inner_args.split(',').next().unwrap_or("").trim();
-            let model_name = first_arg.split('(').next().unwrap_or("").split('.').next().unwrap_or("").trim();
+            let model_name = first_arg
+                .split('(')
+                .next()
+                .unwrap_or("")
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .trim();
             if is_pascal_case_model(model_name) {
                 return Some(DbOperation {
                     kind: DbOperationKind::OrmQuery,
@@ -1072,9 +1096,7 @@ fn parse_sql_column_defs(body: &str) -> Vec<SchemaField> {
             continue;
         }
 
-        let col_type = tokens
-            .next()
-            .map(|t| t.trim_end_matches(',').to_string());
+        let col_type = tokens.next().map(|t| t.trim_end_matches(',').to_string());
         let primary_key = lower.contains("primary key");
         let nullable = !lower.contains("not null") && !primary_key;
         let unique = lower.contains("unique");
@@ -1265,7 +1287,9 @@ fn extract_enclosing_call_bound_params(str_node: &Node<'_>, source: &[u8]) -> Ve
             let mut out = Vec::new();
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                if child.start_byte() <= str_node.start_byte() && child.end_byte() >= str_node.end_byte() {
+                if child.start_byte() <= str_node.start_byte()
+                    && child.end_byte() >= str_node.end_byte()
+                {
                     continue;
                 }
                 if matches!(child.kind(), "(" | ")" | "," | "comment") {
@@ -1312,7 +1336,11 @@ fn strip_string_literal(raw: &str) -> String {
     for _ in 0..2 {
         if let Some(first) = s.chars().next() {
             if matches!(first, 'f' | 'F' | 'r' | 'R' | 'b' | 'B' | 'u' | 'U')
-                && (s[1..].starts_with('"') || s[1..].starts_with('\'') || s[1..].starts_with('#') || s[1..].starts_with('r') || s[1..].starts_with('f'))
+                && (s[1..].starts_with('"')
+                    || s[1..].starts_with('\'')
+                    || s[1..].starts_with('#')
+                    || s[1..].starts_with('r')
+                    || s[1..].starts_with('f'))
             {
                 s = &s[1..];
             } else {
@@ -1335,7 +1363,10 @@ fn strip_string_literal(raw: &str) -> String {
     {
         s = &s[1..s.len() - 1];
     }
-    s.trim_end_matches('#').trim_start_matches('#').trim_matches('"').to_string()
+    s.trim_end_matches('#')
+        .trim_start_matches('#')
+        .trim_matches('"')
+        .to_string()
 }
 
 fn split_top_level_commas(input: &str) -> Vec<String> {
@@ -1396,7 +1427,12 @@ fn extract_call_target_kwarg(text: &str, marker: &str) -> Option<String> {
 
 fn extract_default_kwarg(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    for key in ["server_default=", "server_default =", "default=", "default ="] {
+    for key in [
+        "server_default=",
+        "server_default =",
+        "default=",
+        "default =",
+    ] {
         if let Some(pos) = lower.find(key) {
             let val_part = text[pos + key.len()..].trim_start();
             let first = split_top_level_commas(val_part).into_iter().next()?;
@@ -1427,11 +1463,17 @@ fn extract_sql_references(text: &str) -> Option<String> {
     let idx = lower.find(" references ")?;
     let rest = text[idx + " references ".len()..].trim_start();
     let tbl = rest.split(|c: char| c.is_whitespace() || c == '(').next()?;
-    let col = rest
-        .find('(')
-        .and_then(|o| rest[o + 1..].find(')').map(|c| rest[o + 1..o + 1 + c].trim()));
+    let col = rest.find('(').and_then(|o| {
+        rest[o + 1..]
+            .find(')')
+            .map(|c| rest[o + 1..o + 1 + c].trim())
+    });
     match col {
-        Some(c) if !c.is_empty() => Some(format!("{}.{}", normalize_identifier(tbl), normalize_identifier(c))),
+        Some(c) if !c.is_empty() => Some(format!(
+            "{}.{}",
+            normalize_identifier(tbl),
+            normalize_identifier(c)
+        )),
         _ => Some(normalize_identifier(tbl)),
     }
 }
@@ -1506,12 +1548,12 @@ fn is_pascal_case_model(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyzer::SemanticAnalyzer;
+    use crate::symbol_table::SymbolTable;
     use std::sync::Arc;
     use tarkik_core::StringInterner;
     use tarkik_language::LanguageRegistry;
     use tarkik_parser::ParserPool;
-    use crate::analyzer::SemanticAnalyzer;
-    use crate::symbol_table::SymbolTable;
 
     #[test]
     fn test_sqlalchemy_pydantic_and_sql_query_correlation() {
@@ -1541,7 +1583,9 @@ def get_user_orm(user_id: int):
 "#;
 
         let file_id = FileId::new(1);
-        let parsed = pool.parse_source(SupportedLanguage::Python, code).expect("parse");
+        let parsed = pool
+            .parse_source(SupportedLanguage::Python, code)
+            .expect("parse");
         let summary = analyzer
             .analyze_file(file_id, &parsed, code.as_bytes())
             .expect("analyze");
@@ -1561,7 +1605,10 @@ def get_user_orm(user_id: int):
         assert!(user_schema.fields[0].primary_key);
         assert!(!user_schema.fields[1].nullable);
         assert!(user_schema.fields[1].unique);
-        assert_eq!(user_schema.fields[2].default_value.as_deref(), Some("\"member\""));
+        assert_eq!(
+            user_schema.fields[2].default_value.as_deref(),
+            Some("\"member\"")
+        );
 
         let req_schema = ext
             .schemas
@@ -1579,9 +1626,15 @@ def get_user_orm(user_id: int):
         assert_eq!(select_op.confidence, Confidence::Confirmed);
         assert_eq!(select_op.expected_data.len(), 2);
         assert_eq!(select_op.expected_data[0].name, "email");
-        assert_eq!(select_op.expected_data[0].field_type.as_deref(), Some("String(255)"));
+        assert_eq!(
+            select_op.expected_data[0].field_type.as_deref(),
+            Some("String(255)")
+        );
         assert!(!select_op.expected_data[0].nullable);
-        assert_eq!(select_op.expected_data[1].default_value.as_deref(), Some("\"member\""));
+        assert_eq!(
+            select_op.expected_data[1].default_value.as_deref(),
+            Some("\"member\"")
+        );
 
         let orm_op = ext
             .operations
@@ -1629,7 +1682,7 @@ CREATE TABLE IF NOT EXISTS invoices (
         assert!(ops[0]
             .expected_data
             .iter()
-            .any(|f| f.name == "amount_cents" && f.constraint.as_deref() == Some("REQUIRED_BY_SCHEMA")));
+            .any(|f| f.name == "amount_cents"
+                && f.constraint.as_deref() == Some("REQUIRED_BY_SCHEMA")));
     }
 }
-

@@ -223,7 +223,13 @@ fn handle_client(
         return;
     }
     if request_line.len() > MAX_HEADER_LINE_BYTES {
-        let _ = write_response(&mut stream, "414 URI Too Long", "text/plain", b"Request URI too long", false);
+        let _ = write_response(
+            &mut stream,
+            "414 URI Too Long",
+            "text/plain",
+            b"Request URI too long",
+            false,
+        );
         return;
     }
 
@@ -260,10 +266,22 @@ fn handle_client(
 
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
-            let _ = write_response(&mut stream, "200 OK", "text/html; charset=utf-8", INDEX_HTML.as_bytes(), false);
+            let _ = write_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                INDEX_HTML.as_bytes(),
+                false,
+            );
         }
         ("GET", "/styles.css") => {
-            let _ = write_response(&mut stream, "200 OK", "text/css; charset=utf-8", STYLES_CSS.as_bytes(), false);
+            let _ = write_response(
+                &mut stream,
+                "200 OK",
+                "text/css; charset=utf-8",
+                STYLES_CSS.as_bytes(),
+                false,
+            );
         }
         ("GET", "/app.js") => {
             let _ = write_response(
@@ -280,9 +298,7 @@ fn handle_client(
         }
         ("GET", "/api/workflow") => {
             let root_file = query.get("root_file").map(String::as_str);
-            let root_symbol = query
-                .get("root_symbol")
-                .and_then(|s| s.parse::<u64>().ok());
+            let root_symbol = query.get("root_symbol").and_then(|s| s.parse::<u64>().ok());
             let depth = query
                 .get("depth")
                 .and_then(|s| s.parse::<usize>().ok())
@@ -320,12 +336,20 @@ fn handle_client(
         }
         ("GET" | "POST", "/api/set-root") => {
             let Some(file) = query.get("file").map(String::as_str) else {
-                write_error_json(&mut stream, "400 Bad Request", "Missing 'file' query parameter");
+                write_error_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    "Missing 'file' query parameter",
+                );
                 return;
             };
             match engine.set_root_file(file) {
                 Ok(resolved) => {
-                    write_json(&mut stream, "200 OK", &serde_json::json!({ "root_file": resolved }));
+                    write_json(
+                        &mut stream,
+                        "200 OK",
+                        &serde_json::json!({ "root_file": resolved }),
+                    );
                 }
                 Err(e) => write_error_json(&mut stream, "400 Bad Request", &e.to_string()),
             }
@@ -350,7 +374,9 @@ fn handle_client(
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.write_all(html.as_bytes());
                 }
-                Err(e) => write_error_json(&mut stream, "500 Internal Server Error", &e.to_string()),
+                Err(e) => {
+                    write_error_json(&mut stream, "500 Internal Server Error", &e.to_string())
+                }
             }
         }
         ("GET", "/api/events") => {
@@ -445,7 +471,13 @@ fn serve_sse(
 fn write_json<T: serde::Serialize>(stream: &mut TcpStream, status: &str, value: &T) {
     match serde_json::to_vec(value) {
         Ok(bytes) => {
-            let _ = write_response(stream, status, "application/json; charset=utf-8", &bytes, true);
+            let _ = write_response(
+                stream,
+                status,
+                "application/json; charset=utf-8",
+                &bytes,
+                true,
+            );
         }
         Err(e) => {
             write_error_json(stream, "500 Internal Server Error", &e.to_string());
@@ -456,7 +488,13 @@ fn write_json<T: serde::Serialize>(stream: &mut TcpStream, status: &str, value: 
 fn write_error_json(stream: &mut TcpStream, status: &str, msg: &str) {
     let body = serde_json::json!({ "error": msg });
     let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{\"error\":\"internal\"}".to_vec());
-    let _ = write_response(stream, status, "application/json; charset=utf-8", &bytes, true);
+    let _ = write_response(
+        stream,
+        status,
+        "application/json; charset=utf-8",
+        &bytes,
+        true,
+    );
 }
 
 fn write_response(
@@ -571,4 +609,3 @@ mod tests {
         server.stop();
     }
 }
-

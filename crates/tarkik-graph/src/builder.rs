@@ -21,10 +21,7 @@ pub struct GraphBuilder;
 
 impl GraphBuilder {
     /// Builds a unified `TarkikGraph` from a `SemanticIngestionSummary` and the repository `SymbolTable`.
-    pub fn build(
-        summary: &SemanticIngestionSummary,
-        symbol_table: &SymbolTable,
-    ) -> TarkikGraph {
+    pub fn build(summary: &SemanticIngestionSummary, symbol_table: &SymbolTable) -> TarkikGraph {
         let mut graph = TarkikGraph::with_capacity(
             summary.total_symbols_indexed,
             summary.confirmed_references + summary.inferred_references,
@@ -104,10 +101,7 @@ impl GraphBuilder {
 ///
 /// Uses $O(\log N)$ binary search partitioning followed by reverse candidate pruning
 /// to locate the innermost enclosing declaration without scanning entire symbol lists.
-fn find_innermost_enclosing_symbol(
-    symbols: &[SymbolSpan],
-    target_span: Span,
-) -> Option<SymbolId> {
+fn find_innermost_enclosing_symbol(symbols: &[SymbolSpan], target_span: Span) -> Option<SymbolId> {
     let target_start = target_span.start.byte_offset;
     let target_end = target_span.end.byte_offset;
 

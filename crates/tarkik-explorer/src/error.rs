@@ -28,4 +28,3 @@ pub enum ExplorerError {
 
 /// Result alias for `tarkik-explorer`.
 pub type ExplorerResult<T> = Result<T, ExplorerError>;
-

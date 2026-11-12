@@ -1,8 +1,10 @@
-use std::fmt;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// 1-indexed source code position with byte offset.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct Position {
     /// Line number, 1-indexed.
     pub line: u32,
@@ -25,12 +27,18 @@ impl Position {
 
 impl fmt::Display for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}[offset:{}]", self.line, self.column, self.byte_offset)
+        write!(
+            f,
+            "{}:{}[offset:{}]",
+            self.line, self.column, self.byte_offset
+        )
     }
 }
 
 /// A contiguous span within a source file.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct Span {
     /// Start position (inclusive).
     pub start: Position,
@@ -84,4 +92,3 @@ mod tests {
         assert_eq!(span.to_string(), "1:1-1:10");
     }
 }
-

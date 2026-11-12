@@ -4,10 +4,10 @@
 //! relationships in contiguous, cache-friendly `SmallVec<[CompactEdge; 8]>` buffers.
 //! For functions with 8 or fewer connections, operations require zero secondary heap allocations.
 
-use std::collections::HashMap;
-use tarkik_core::{Confidence, RelationshipKind, SymbolId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::collections::HashMap;
+use tarkik_core::{Confidence, RelationshipKind, SymbolId};
 
 use crate::edge::CompactEdge;
 

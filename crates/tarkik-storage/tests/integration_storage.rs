@@ -16,11 +16,9 @@ use tarkik_core::{
     Confidence, FileId, Position, RelationshipKind, Span, StringId, StringInterner, SymbolId,
     SymbolKind, Visibility,
 };
-use tarkik_graph::{TarkikGraph, GraphEdge, GraphNode};
+use tarkik_graph::{GraphEdge, GraphNode, TarkikGraph};
 use tarkik_semantic::{ScopeId, SymbolRecord, SymbolTable};
-use tarkik_storage::{
-    DeltaEdge, GraphDelta, StorageEngine, StorageQuotaConfig,
-};
+use tarkik_storage::{DeltaEdge, GraphDelta, StorageEngine, StorageQuotaConfig};
 
 fn dummy_span(start_line: usize, end_line: usize) -> Span {
     Span::new(
@@ -147,7 +145,9 @@ fn test_incremental_graph_delta_lifecycle() {
 
     // Create incremental delta: removes B and edge A->B, adds C and edge A->C
     let mut delta = GraphDelta::new("rev_v1", "rev_v2");
-    delta.removed_edges.push((node_a.id, node_b.id, RelationshipKind::Calls));
+    delta
+        .removed_edges
+        .push((node_a.id, node_b.id, RelationshipKind::Calls));
     delta.removed_nodes.push(node_b.id);
     delta.added_nodes.push(node_c.clone());
     delta.added_edges.push(DeltaEdge {
@@ -380,4 +380,3 @@ fn test_pep_703_concurrent_access() {
     let final_accounting = engine.get_storage_accounting().unwrap();
     assert!(final_accounting.blob_bytes > 0);
 }
-

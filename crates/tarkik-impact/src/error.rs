@@ -32,4 +32,3 @@ pub enum ImpactError {
     #[error("Impact analysis internal error: {0}")]
     Internal(String),
 }
-

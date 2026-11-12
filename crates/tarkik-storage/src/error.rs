@@ -49,4 +49,3 @@ pub enum StorageError {
 
 /// Convenience result alias for storage operations.
 pub type StorageResult<T> = Result<T, StorageError>;
-

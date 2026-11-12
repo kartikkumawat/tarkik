@@ -9,9 +9,9 @@ use std::sync::Arc;
 use tree_sitter::Tree;
 
 use tarkik_core::{FileId, RevisionId, StringInterner, SymbolId};
-use tarkik_graph::{TarkikGraph, GraphBuilder};
+use tarkik_graph::{GraphBuilder, TarkikGraph};
 use tarkik_language::LanguageRegistry;
-use tarkik_parser::{count_source_lines, TarkikParser, ParserPool};
+use tarkik_parser::{count_source_lines, ParserPool, TarkikParser};
 use tarkik_semantic::{
     ProcessedFileReport, Reference, SemanticAnalyzer, SymbolRecord, SymbolTable,
 };
@@ -215,9 +215,12 @@ impl IncrementalRuntime {
 
         let (path, old_content, mut old_tree, old_symbols) = {
             let files = self.files.read();
-            let entry = files
-                .get(&file_id)
-                .ok_or_else(|| anyhow!("File ID {} not found in incremental runtime", file_id.as_u32()))?;
+            let entry = files.get(&file_id).ok_or_else(|| {
+                anyhow!(
+                    "File ID {} not found in incremental runtime",
+                    file_id.as_u32()
+                )
+            })?;
             (
                 entry.path.clone(),
                 entry.content.clone(),
@@ -241,14 +244,20 @@ impl IncrementalRuntime {
         old_tree.edit(&input_edit);
 
         let parsed_file = code_parser.parse_incremental(&new_content, Some(&old_tree))?;
-        let changed_ranges: Vec<tree_sitter::Range> = old_tree.changed_ranges(&parsed_file.tree).collect();
+        let changed_ranges: Vec<tree_sitter::Range> =
+            old_tree.changed_ranges(&parsed_file.tree).collect();
         let new_tree = parsed_file.tree.clone();
 
         *self.freshness.write() = AnalysisFreshness::SyntaxUpdated;
 
         // 3. Analyze semantic symbols incrementally, preserving SymbolId identity
         let analyzer = SemanticAnalyzer::new(self.symbol_table.clone(), self.interner.clone());
-        let semantic_summary = analyzer.analyze_file_incremental(file_id, &parsed_file, new_content.as_bytes(), &old_symbols)?;
+        let semantic_summary = analyzer.analyze_file_incremental(
+            file_id,
+            &parsed_file,
+            new_content.as_bytes(),
+            &old_symbols,
+        )?;
 
         *self.freshness.write() = AnalysisFreshness::SemanticAnalysisPending;
 
@@ -260,7 +269,8 @@ impl IncrementalRuntime {
         }
 
         // 4. Diff symbols with changed ranges to determine early cutoff
-        let symbol_changes = diff_symbols_with_ranges(&old_symbols, &new_symbols, &self.interner, &changed_ranges);
+        let symbol_changes =
+            diff_symbols_with_ranges(&old_symbols, &new_symbols, &self.interner, &changed_ranges);
         let file_delta = FileDelta {
             file_id,
             changed_ranges,
@@ -391,7 +401,9 @@ impl IncrementalRuntime {
 
         let id = FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed));
         path_to_id.insert(normalized_path.to_string(), id);
-        self.id_to_path.write().insert(id, normalized_path.to_string());
+        self.id_to_path
+            .write()
+            .insert(id, normalized_path.to_string());
         id
     }
 }

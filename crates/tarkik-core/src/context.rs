@@ -1,11 +1,13 @@
-use std::fmt;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// The 5 progressive context retrieval levels specified in Tarkik architecture.
 ///
 /// Designed to conserve LLM token budgets by returning high-level structural
 /// context first, progressively drilling down to exact source evidence only when requested.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[repr(u8)]
 pub enum ContextLevel {
     /// Level 1: Project Overview (Frameworks, entry points, architecture, major workflows).
@@ -60,4 +62,3 @@ mod tests {
         );
     }
 }
-

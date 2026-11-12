@@ -1,14 +1,16 @@
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
-use serde::{Deserialize, Serialize};
 
 /// Compact, 64-bit unique identifier for symbols within the graph.
 ///
 /// Designed to fit in a register and avoid heap allocations during
 /// graph traversal and edge queries.
 #[repr(transparent)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct SymbolId(pub u64);
 
 impl SymbolId {
@@ -40,7 +42,9 @@ impl From<u64> for SymbolId {
 
 /// Compact 32-bit unique identifier for indexed source files.
 #[repr(transparent)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct FileId(pub u32);
 
 impl FileId {
@@ -144,4 +148,3 @@ mod tests {
         assert_eq!(rev.to_string(), hash.to_hex().as_str());
     }
 }
-

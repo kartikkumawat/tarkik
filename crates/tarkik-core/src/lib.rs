@@ -22,14 +22,14 @@ pub mod context;
 pub mod error;
 /// Unique identifiers (SymbolId, FileId, RevisionId).
 pub mod id;
+/// Concurrent, zero-allocation string interner for identifiers.
+pub mod interner;
 /// Directed graph relationship kinds.
 pub mod relationship;
 /// Source code position and span representations.
 pub mod span;
 /// Symbol classifications and visibility modifiers.
 pub mod symbol;
-/// Concurrent, zero-allocation string interner for identifiers.
-pub mod interner;
 
 // Re-exports for convenience
 pub use confidence::Confidence;
@@ -40,4 +40,3 @@ pub use interner::{StringId, StringInterner};
 pub use relationship::RelationshipKind;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
-

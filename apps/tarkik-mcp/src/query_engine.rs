@@ -35,13 +35,28 @@ impl SearchPredicate {
         }
 
         // 2. Boolean OR detection ("foo OR bar", "foo || bar", "foo | bar")
-        if trimmed.contains(" OR ") || trimmed.contains(" || ") || (trimmed.contains('|') && !trimmed.contains('\\')) {
+        if trimmed.contains(" OR ")
+            || trimmed.contains(" || ")
+            || (trimmed.contains('|') && !trimmed.contains('\\'))
+        {
             let terms: Vec<String> = if trimmed.contains(" OR ") {
-                trimmed.split(" OR ").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()
+                trimmed
+                    .split(" OR ")
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             } else if trimmed.contains(" || ") {
-                trimmed.split(" || ").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()
+                trimmed
+                    .split(" || ")
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             } else {
-                trimmed.split('|').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()
+                trimmed
+                    .split('|')
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             };
 
             if terms.len() > 1 {
@@ -52,9 +67,17 @@ impl SearchPredicate {
         // 3. Boolean AND detection ("foo AND bar", "foo && bar")
         if trimmed.contains(" AND ") || trimmed.contains(" && ") {
             let terms: Vec<String> = if trimmed.contains(" AND ") {
-                trimmed.split(" AND ").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()
+                trimmed
+                    .split(" AND ")
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             } else {
-                trimmed.split(" && ").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()
+                trimmed
+                    .split(" && ")
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
             };
 
             if terms.len() > 1 {
@@ -66,7 +89,10 @@ impl SearchPredicate {
         if trimmed.contains(' ') && !trimmed.starts_with('"') {
             let terms: Vec<String> = trimmed
                 .split_whitespace()
-                .map(|s| s.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_lowercase())
+                .map(|s| {
+                    s.trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+                        .to_lowercase()
+                })
                 .filter(|s| s.len() >= 2)
                 .collect();
             if terms.len() > 1 {
@@ -186,10 +212,12 @@ pub fn compute_levenshtein(a: &str, b: &str) -> usize {
     for i in 1..=m {
         curr[0] = i;
         for j in 1..=n {
-            let cost = if a_chars[i - 1] == b_chars[j - 1] { 0 } else { 1 };
-            curr[j] = (prev[j] + 1)
-                .min(curr[j - 1] + 1)
-                .min(prev[j - 1] + cost);
+            let cost = if a_chars[i - 1] == b_chars[j - 1] {
+                0
+            } else {
+                1
+            };
+            curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
         }
         prev.clone_from_slice(&curr);
     }

@@ -1,7 +1,7 @@
 //! Directed graph edge structures and compact adjacency records.
 
-use tarkik_core::{Confidence, RelationshipKind, RevisionId, Span, SymbolId};
 use serde::{Deserialize, Serialize};
+use tarkik_core::{Confidence, RelationshipKind, RevisionId, Span, SymbolId};
 
 /// Detailed edge weight connecting two nodes in the `TarkikGraph`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +56,11 @@ pub struct CompactEdge {
 
 impl CompactEdge {
     /// Creates a new `CompactEdge`.
-    pub const fn new(target: SymbolId, relationship: RelationshipKind, confidence: Confidence) -> Self {
+    pub const fn new(
+        target: SymbolId,
+        relationship: RelationshipKind,
+        confidence: Confidence,
+    ) -> Self {
         Self {
             target,
             relationship,
@@ -109,4 +113,3 @@ impl TraversalHop {
         }
     }
 }
-

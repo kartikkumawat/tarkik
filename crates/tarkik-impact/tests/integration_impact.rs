@@ -16,12 +16,12 @@ use tarkik_core::{
     Confidence, FileId, Position, RelationshipKind, RevisionId, Span, StringInterner, SymbolId,
     SymbolKind, Visibility,
 };
-use tarkik_graph::{detect_cycles, TarkikGraph, GraphEdge, GraphNode};
+use tarkik_graph::{detect_cycles, GraphEdge, GraphNode, TarkikGraph};
+use tarkik_impact::{ImpactAnalyzer, ImpactSeverity, TestFramework};
 use tarkik_language::SupportedLanguage;
 use tarkik_semantic::{
     ProcessedFileReport, ScopeId, ScopeTree, SemanticFileSummary, SymbolRecord, SymbolTable,
 };
-use tarkik_impact::{ImpactAnalyzer, ImpactSeverity, TestFramework};
 
 /// Helper to create a dummy `ProcessedFileReport`.
 fn create_file_report(
@@ -32,7 +32,9 @@ fn create_file_report(
     let dummy_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 500));
     ProcessedFileReport {
         relative_path: relative_path.to_string(),
-        revision: RevisionId::new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        revision: RevisionId::new(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ),
         language,
         size_bytes: 1024,
         line_count: 50,
@@ -125,12 +127,57 @@ fn test_imp_01_direct_caller_discovery_and_blast_radius() {
         create_file_report(3, "src/metrics.rs", SupportedLanguage::Rust),
     ];
 
-    let sym_calc = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "low_level_calc", "calc::low_level_calc", SymbolKind::Function, Visibility::Public, None);
-    let sym_proc = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "process_data", "processor::process_data", SymbolKind::Function, Visibility::Public, None);
-    let sym_metr = add_symbol(&interner, &symbol_table, &mut graph, 3, 3, "compute_metrics", "metrics::compute_metrics", SymbolKind::Function, Visibility::Public, None);
+    let sym_calc = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "low_level_calc",
+        "calc::low_level_calc",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_proc = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "process_data",
+        "processor::process_data",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_metr = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        3,
+        3,
+        "compute_metrics",
+        "metrics::compute_metrics",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
 
-    add_call(&mut graph, sym_proc, sym_calc, RelationshipKind::Calls, Confidence::Confirmed);
-    add_call(&mut graph, sym_metr, sym_calc, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_proc,
+        sym_calc,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
+    add_call(
+        &mut graph,
+        sym_metr,
+        sym_calc,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -158,15 +205,77 @@ fn test_imp_02_transitive_multi_hop_caller_reachability() {
         create_file_report(4, "src/db.rs", SupportedLanguage::Rust),
     ];
 
-    let sym_api = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "api_handler", "api::api_handler", SymbolKind::Function, Visibility::Public, None);
-    let sym_srv = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "service_layer", "service::service_layer", SymbolKind::Function, Visibility::Crate, None);
-    let sym_rep = add_symbol(&interner, &symbol_table, &mut graph, 3, 3, "repository", "repo::repository", SymbolKind::Function, Visibility::Crate, None);
-    let sym_db  = add_symbol(&interner, &symbol_table, &mut graph, 4, 4, "db_query", "db::db_query", SymbolKind::Function, Visibility::Crate, None);
+    let sym_api = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "api_handler",
+        "api::api_handler",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_srv = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "service_layer",
+        "service::service_layer",
+        SymbolKind::Function,
+        Visibility::Crate,
+        None,
+    );
+    let sym_rep = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        3,
+        3,
+        "repository",
+        "repo::repository",
+        SymbolKind::Function,
+        Visibility::Crate,
+        None,
+    );
+    let sym_db = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        4,
+        4,
+        "db_query",
+        "db::db_query",
+        SymbolKind::Function,
+        Visibility::Crate,
+        None,
+    );
 
     // Call chain: api -> service -> repo -> db
-    add_call(&mut graph, sym_api, sym_srv, RelationshipKind::Calls, Confidence::Confirmed);
-    add_call(&mut graph, sym_srv, sym_rep, RelationshipKind::Calls, Confidence::Confirmed);
-    add_call(&mut graph, sym_rep, sym_db,  RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_api,
+        sym_srv,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
+    add_call(
+        &mut graph,
+        sym_srv,
+        sym_rep,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
+    add_call(
+        &mut graph,
+        sym_rep,
+        sym_db,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -181,9 +290,17 @@ fn test_imp_02_transitive_multi_hop_caller_reachability() {
 
     // Transitive callers: service (depth 2), api (depth 3)
     assert_eq!(report.transitive_callers.len(), 2);
-    let srv_caller = report.transitive_callers.iter().find(|c| c.name == "service_layer").unwrap();
+    let srv_caller = report
+        .transitive_callers
+        .iter()
+        .find(|c| c.name == "service_layer")
+        .unwrap();
     assert_eq!(srv_caller.depth, 2);
-    let api_caller = report.transitive_callers.iter().find(|c| c.name == "api_handler").unwrap();
+    let api_caller = report
+        .transitive_callers
+        .iter()
+        .find(|c| c.name == "api_handler")
+        .unwrap();
     assert_eq!(api_caller.depth, 3);
 
     assert_eq!(report.downstream_files.len(), 3);
@@ -195,15 +312,45 @@ fn test_imp_03_local_severity_isolation() {
     let symbol_table = SymbolTable::new();
     let mut graph = TarkikGraph::new();
 
-    let files = vec![
-        create_file_report(1, "src/utils.rs", SupportedLanguage::Rust),
-    ];
+    let files = vec![create_file_report(
+        1,
+        "src/utils.rs",
+        SupportedLanguage::Rust,
+    )];
 
-    let sym_helper = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "format_error_msg", "utils::format_error_msg", SymbolKind::Function, Visibility::Private, None);
-    let sym_caller = add_symbol(&interner, &symbol_table, &mut graph, 2, 1, "render_error", "utils::render_error", SymbolKind::Function, Visibility::Private, None);
+    let sym_helper = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "format_error_msg",
+        "utils::format_error_msg",
+        SymbolKind::Function,
+        Visibility::Private,
+        None,
+    );
+    let sym_caller = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        1,
+        "render_error",
+        "utils::render_error",
+        SymbolKind::Function,
+        Visibility::Private,
+        None,
+    );
 
     // Internal caller within same file
-    add_call(&mut graph, sym_caller, sym_helper, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_caller,
+        sym_helper,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -213,7 +360,10 @@ fn test_imp_03_local_severity_isolation() {
     assert_eq!(report.target_name, "format_error_msg");
     assert_eq!(report.severity, ImpactSeverity::Local);
     assert_eq!(report.downstream_files.len(), 0); // No external downstream files
-    assert!(report.risk_score < 40.0, "Local impact risk score should be low");
+    assert!(
+        report.risk_score < 40.0,
+        "Local impact risk score should be low"
+    );
 }
 
 #[test]
@@ -228,10 +378,38 @@ fn test_imp_04_subsystem_severity() {
     ];
 
     // Crate-internal function
-    let sym_cache = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "sync_cache", "cache::sync_cache", SymbolKind::Function, Visibility::Crate, None);
-    let sym_work  = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "run_worker", "worker::run_worker", SymbolKind::Function, Visibility::Crate, None);
+    let sym_cache = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "sync_cache",
+        "cache::sync_cache",
+        SymbolKind::Function,
+        Visibility::Crate,
+        None,
+    );
+    let sym_work = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "run_worker",
+        "worker::run_worker",
+        SymbolKind::Function,
+        Visibility::Crate,
+        None,
+    );
 
-    add_call(&mut graph, sym_work, sym_cache, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_work,
+        sym_cache,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -254,10 +432,38 @@ fn test_imp_05_breaking_severity_on_public_api() {
         create_file_report(2, "src/routes.rs", SupportedLanguage::Rust),
     ];
 
-    let sym_auth = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "authenticate_token", "auth::authenticate_token", SymbolKind::Function, Visibility::Public, None);
-    let sym_route = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "login_route", "routes::login_route", SymbolKind::Function, Visibility::Public, None);
+    let sym_auth = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "authenticate_token",
+        "auth::authenticate_token",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_route = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "login_route",
+        "routes::login_route",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
 
-    add_call(&mut graph, sym_route, sym_auth, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_route,
+        sym_auth,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -279,10 +485,38 @@ fn test_imp_06_rust_test_linkage() {
         create_file_report(2, "tests/test_validator.rs", SupportedLanguage::Rust),
     ];
 
-    let sym_val = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "validate_email", "validator::validate_email", SymbolKind::Function, Visibility::Public, None);
-    let sym_test = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "test_validate_email_valid", "test_validator::test_validate_email_valid", SymbolKind::Function, Visibility::Private, Some("#[test] fn test_validate_email_valid()"));
+    let sym_val = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "validate_email",
+        "validator::validate_email",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_test = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "test_validate_email_valid",
+        "test_validator::test_validate_email_valid",
+        SymbolKind::Function,
+        Visibility::Private,
+        Some("#[test] fn test_validate_email_valid()"),
+    );
 
-    add_call(&mut graph, sym_test, sym_val, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_test,
+        sym_val,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -294,8 +528,13 @@ fn test_imp_06_rust_test_linkage() {
     assert_eq!(t.test_name, "test_validate_email_valid");
     assert_eq!(t.framework, TestFramework::CargoTest);
     assert_eq!(t.hop_distance, 1);
-    assert!(t.run_command.contains("cargo test --test test_validator test_validate_email_valid"));
-    assert_eq!(report.recommended_test_command.as_deref(), Some("cargo test test_validate_email_valid"));
+    assert!(t
+        .run_command
+        .contains("cargo test --test test_validator test_validate_email_valid"));
+    assert_eq!(
+        report.recommended_test_command.as_deref(),
+        Some("cargo test test_validate_email_valid")
+    );
 }
 
 #[test]
@@ -309,10 +548,38 @@ fn test_imp_07_python_test_linkage() {
         create_file_report(2, "tests/test_pricing.py", SupportedLanguage::Python),
     ];
 
-    let sym_calc = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "calculate_discount", "pricing.calculate_discount", SymbolKind::Function, Visibility::Public, None);
-    let sym_test = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "test_discount_zero", "tests.test_pricing.test_discount_zero", SymbolKind::Function, Visibility::Public, None);
+    let sym_calc = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "calculate_discount",
+        "pricing.calculate_discount",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_test = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "test_discount_zero",
+        "tests.test_pricing.test_discount_zero",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
 
-    add_call(&mut graph, sym_test, sym_calc, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_test,
+        sym_calc,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -323,8 +590,13 @@ fn test_imp_07_python_test_linkage() {
     let t = &report.affected_tests[0];
     assert_eq!(t.test_name, "test_discount_zero");
     assert_eq!(t.framework, TestFramework::PyTest);
-    assert!(t.run_command.contains("pytest tests/test_pricing.py::test_discount_zero"));
-    assert_eq!(report.recommended_test_command.as_deref(), Some("pytest tests/test_pricing.py::test_discount_zero"));
+    assert!(t
+        .run_command
+        .contains("pytest tests/test_pricing.py::test_discount_zero"));
+    assert_eq!(
+        report.recommended_test_command.as_deref(),
+        Some("pytest tests/test_pricing.py::test_discount_zero")
+    );
 }
 
 #[test]
@@ -333,16 +605,52 @@ fn test_imp_08_recursive_cycle_tolerance() {
     let symbol_table = SymbolTable::new();
     let mut graph = TarkikGraph::new();
 
-    let files = vec![
-        create_file_report(1, "src/mutual.rs", SupportedLanguage::Rust),
-    ];
+    let files = vec![create_file_report(
+        1,
+        "src/mutual.rs",
+        SupportedLanguage::Rust,
+    )];
 
-    let sym_a = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "is_even", "mutual::is_even", SymbolKind::Function, Visibility::Public, None);
-    let sym_b = add_symbol(&interner, &symbol_table, &mut graph, 2, 1, "is_odd", "mutual::is_odd", SymbolKind::Function, Visibility::Public, None);
+    let sym_a = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "is_even",
+        "mutual::is_even",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_b = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        1,
+        "is_odd",
+        "mutual::is_odd",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
 
     // Mutual cycle: a calls b, b calls a
-    add_call(&mut graph, sym_a, sym_b, RelationshipKind::Calls, Confidence::Confirmed);
-    add_call(&mut graph, sym_b, sym_a, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_a,
+        sym_b,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
+    add_call(
+        &mut graph,
+        sym_b,
+        sym_a,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     assert_eq!(cycles.len(), 1);
@@ -369,14 +677,59 @@ fn test_imp_09_confidence_propagation() {
         create_file_report(3, "src/leaf.rs", SupportedLanguage::Rust),
     ];
 
-    let sym_leaf = add_symbol(&interner, &symbol_table, &mut graph, 1, 3, "leaf_fn", "leaf::leaf_fn", SymbolKind::Function, Visibility::Public, None);
-    let sym_mid  = add_symbol(&interner, &symbol_table, &mut graph, 2, 2, "mid_fn", "middle::mid_fn", SymbolKind::Function, Visibility::Public, None);
-    let sym_ent  = add_symbol(&interner, &symbol_table, &mut graph, 3, 1, "ent_fn", "entry::ent_fn", SymbolKind::Function, Visibility::Public, None);
+    let sym_leaf = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        3,
+        "leaf_fn",
+        "leaf::leaf_fn",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_mid = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        2,
+        "mid_fn",
+        "middle::mid_fn",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let sym_ent = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        3,
+        1,
+        "ent_fn",
+        "entry::ent_fn",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
 
     // Confirmed edge: mid_fn -> leaf_fn
-    add_call(&mut graph, sym_mid, sym_leaf, RelationshipKind::Calls, Confidence::Confirmed);
+    add_call(
+        &mut graph,
+        sym_mid,
+        sym_leaf,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
     // Inferred edge: ent_fn -> mid_fn (e.g. dynamic resolution or heuristic)
-    add_call(&mut graph, sym_ent, sym_mid, RelationshipKind::Calls, Confidence::Inferred);
+    add_call(
+        &mut graph,
+        sym_ent,
+        sym_mid,
+        RelationshipKind::Calls,
+        Confidence::Inferred,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);
@@ -384,7 +737,10 @@ fn test_imp_09_confidence_propagation() {
     let report = analyzer.analyze_symbol(sym_leaf, 5).unwrap();
 
     assert_eq!(report.direct_callers[0].confidence, Confidence::Confirmed);
-    assert_eq!(report.transitive_callers[0].confidence, Confidence::Inferred);
+    assert_eq!(
+        report.transitive_callers[0].confidence,
+        Confidence::Inferred
+    );
     // Overall confidence downgraded due to inferred path (Principle 5)
     assert_eq!(report.confidence, Confidence::Inferred);
 }
@@ -403,20 +759,93 @@ fn test_imp_10_file_level_aggregated_impact_and_batch_tests() {
     ];
 
     // Symbols in billing.rs
-    let sym_charge = add_symbol(&interner, &symbol_table, &mut graph, 1, 1, "charge_card", "billing::charge_card", SymbolKind::Function, Visibility::Public, None);
-    let _sym_refund = add_symbol(&interner, &symbol_table, &mut graph, 2, 1, "refund_payment", "billing::refund_payment", SymbolKind::Function, Visibility::Public, None);
+    let sym_charge = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        1,
+        1,
+        "charge_card",
+        "billing::charge_card",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    let _sym_refund = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        2,
+        1,
+        "refund_payment",
+        "billing::refund_payment",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
 
     // Callers in checkout.rs
-    let sym_chk = add_symbol(&interner, &symbol_table, &mut graph, 3, 2, "process_checkout", "checkout::process_checkout", SymbolKind::Function, Visibility::Public, None);
-    add_call(&mut graph, sym_chk, sym_charge, RelationshipKind::Calls, Confidence::Confirmed);
+    let sym_chk = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        3,
+        2,
+        "process_checkout",
+        "checkout::process_checkout",
+        SymbolKind::Function,
+        Visibility::Public,
+        None,
+    );
+    add_call(
+        &mut graph,
+        sym_chk,
+        sym_charge,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     // Tests in test_billing.rs
-    let sym_t_charge = add_symbol(&interner, &symbol_table, &mut graph, 4, 3, "test_charge_success", "test_billing::test_charge_success", SymbolKind::Function, Visibility::Private, Some("#[test] fn test_charge_success()"));
-    add_call(&mut graph, sym_t_charge, sym_charge, RelationshipKind::Calls, Confidence::Confirmed);
+    let sym_t_charge = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        4,
+        3,
+        "test_charge_success",
+        "test_billing::test_charge_success",
+        SymbolKind::Function,
+        Visibility::Private,
+        Some("#[test] fn test_charge_success()"),
+    );
+    add_call(
+        &mut graph,
+        sym_t_charge,
+        sym_charge,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     // Tests in test_checkout.rs
-    let sym_t_chk = add_symbol(&interner, &symbol_table, &mut graph, 5, 4, "test_checkout_flow", "test_checkout::test_checkout_flow", SymbolKind::Function, Visibility::Private, Some("#[test] fn test_checkout_flow()"));
-    add_call(&mut graph, sym_t_chk, sym_chk, RelationshipKind::Calls, Confidence::Confirmed);
+    let sym_t_chk = add_symbol(
+        &interner,
+        &symbol_table,
+        &mut graph,
+        5,
+        4,
+        "test_checkout_flow",
+        "test_checkout::test_checkout_flow",
+        SymbolKind::Function,
+        Visibility::Private,
+        Some("#[test] fn test_checkout_flow()"),
+    );
+    add_call(
+        &mut graph,
+        sym_t_chk,
+        sym_chk,
+        RelationshipKind::Calls,
+        Confidence::Confirmed,
+    );
 
     let cycles = detect_cycles(&graph);
     let analyzer = ImpactAnalyzer::new(&graph, &symbol_table, &interner, &files, &cycles);

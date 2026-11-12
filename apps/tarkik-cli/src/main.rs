@@ -1,10 +1,11 @@
+use anyhow::{bail, Context, Result};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use anyhow::{bail, Context, Result};
+use tarkik_analyzer::StaticAnalyzer;
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder};
 use tarkik_impact::ImpactAnalyzer;
@@ -16,6 +17,9 @@ use tarkik_storage::StorageEngine;
 enum CliAction {
     Help,
     Version,
+    Audit {
+        target_dir: Option<PathBuf>,
+    },
     Run {
         target_dir: Option<PathBuf>,
         impact_target: Option<String>,
@@ -41,8 +45,9 @@ where
         }
         return Ok(val.to_string());
     }
-    iter.next()
-        .ok_or_else(|| anyhow::anyhow!("Missing value for option '{flag}'. Run 'tarkik --help' for usage."))
+    iter.next().ok_or_else(|| {
+        anyhow::anyhow!("Missing value for option '{flag}'. Run 'tarkik --help' for usage.")
+    })
 }
 
 fn parse_args<I>(args: I) -> Result<CliAction>
@@ -76,7 +81,10 @@ where
                 root_file = Some(take_flag_value(&arg, None, &mut iter)?);
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("--root-file=").or_else(|| arg.strip_prefix("--main-file=")) {
+            if let Some(val) = arg
+                .strip_prefix("--root-file=")
+                .or_else(|| arg.strip_prefix("--main-file="))
+            {
                 root_file = Some(take_flag_value("--root-file", Some(val), &mut iter)?);
                 continue;
             }
@@ -115,11 +123,19 @@ where
                 continue;
             }
             if arg == "--export-html" {
-                export_html = Some(PathBuf::from(take_flag_value("--export-html", None, &mut iter)?));
+                export_html = Some(PathBuf::from(take_flag_value(
+                    "--export-html",
+                    None,
+                    &mut iter,
+                )?));
                 continue;
             }
             if let Some(val) = arg.strip_prefix("--export-html=") {
-                export_html = Some(PathBuf::from(take_flag_value("--export-html", Some(val), &mut iter)?));
+                export_html = Some(PathBuf::from(take_flag_value(
+                    "--export-html",
+                    Some(val),
+                    &mut iter,
+                )?));
                 continue;
             }
             if arg.starts_with('-') {
@@ -154,6 +170,19 @@ where
             }
             _ => positionals.push(arg),
         }
+    }
+
+    if positionals.first().map(String::as_str) == Some("audit")
+        || positionals.first().map(String::as_str) == Some("analyze")
+    {
+        if positionals.len() > 2 {
+            bail!(
+                "Unexpected argument '{}'. Run 'tarkik --help' for usage.",
+                positionals[2]
+            );
+        }
+        let target_dir = positionals.get(1).map(PathBuf::from);
+        return Ok(CliAction::Audit { target_dir });
     }
 
     if positionals.first().map(String::as_str) == Some("impact") {
@@ -197,6 +226,7 @@ Tarkik Engine v{} - Repository Intelligence & Call Graph CLI
 
 USAGE:
   tarkik [TARGET_DIRECTORY] [--persist]
+  tarkik audit [TARGET_DIRECTORY]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--export-html <PATH>]
   tarkik --help | -h
@@ -204,6 +234,7 @@ USAGE:
 
 ARGS:
   [TARGET_DIRECTORY]        Repository root to analyze (defaults to current directory)
+  audit [TARGET_DIRECTORY]  Run 12-rule static memory & performance optimization audit
   impact <SYMBOL_OR_FILE>   Analyze blast radius and affected tests for a symbol or file
   ui                        Launch interactive browser Workflow & Database Explorer
 
@@ -220,6 +251,79 @@ OPTIONS:
     );
 }
 
+fn run_audit(target_dir_opt: Option<PathBuf>) -> Result<()> {
+    let target_dir = match target_dir_opt {
+        Some(dir) => dir,
+        None => env::current_dir().context("failed to determine current directory")?,
+    };
+    if !target_dir.is_dir() {
+        bail!(
+            "Target directory does not exist or is not a directory: {}",
+            target_dir.display()
+        );
+    }
+
+    println!("============================================================");
+    println!(
+        " Tarkik Engine v{} - Static Code & Memory Audit",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!(" Target Repository: {}", target_dir.display());
+    println!(" Rules Active:      12 Optimization & Safety Detectors");
+    println!("============================================================");
+
+    let analyzer = StaticAnalyzer::new();
+    let report = analyzer.analyze_repository(&target_dir)?;
+
+    println!(
+        "Analyzed {} source files ({} lines) in {:.2}ms",
+        report.files_analyzed, report.lines_analyzed, report.elapsed_ms
+    );
+    println!("Code Health Score:   {:.1} / 100.0", report.health_score);
+    println!("------------------------------------------------------------");
+    println!("Findings by Optimization Category:");
+    let mut sorted_cats: Vec<_> = report.category_counts.into_iter().collect();
+    sorted_cats.sort_by_key(|item| std::cmp::Reverse(item.1));
+    for (cat, count) in sorted_cats {
+        println!(" - {cat}: {count}");
+    }
+    println!("------------------------------------------------------------");
+
+    if report.suggestions.is_empty() {
+        println!("No optimization issues detected. Code adheres to C/C++ zero-cost standards!");
+    } else {
+        let display_count = report.suggestions.len().min(15);
+        println!("Optimization & Diagnostic Suggestions (Top {display_count}):");
+        for (i, s) in report.suggestions.iter().take(display_count).enumerate() {
+            println!(
+                "\n[{}] [{}] {} (Line {}:{})",
+                i + 1,
+                s.severity,
+                s.rule_id,
+                s.start_line,
+                s.start_col
+            );
+            println!("    File:        {}", s.file_path);
+            if let Some(ref sym) = s.enclosing_symbol {
+                println!("    Function:    {sym}");
+            }
+            println!("    Issue:       {}", s.message);
+            println!("    Suggestion:  {}", s.recommended_fix);
+            if let Some(ref snip) = s.snippet {
+                println!("    Snippet:     {snip}");
+            }
+        }
+        if report.suggestions.len() > display_count {
+            println!(
+                "\n... and {} more suggestions across the codebase.",
+                report.suggestions.len() - display_count
+            );
+        }
+    }
+    println!("============================================================");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let action = parse_args(env::args())?;
 
@@ -231,6 +335,9 @@ fn main() -> Result<()> {
         CliAction::Version => {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
+        }
+        CliAction::Audit { target_dir } => {
+            return run_audit(target_dir);
         }
         CliAction::Ui {
             target_dir,
@@ -270,10 +377,16 @@ fn main() -> Result<()> {
     };
 
     println!("============================================================");
-    println!(" Tarkik Engine v{} - Full-Stack 5-Phase Pipeline", env!("CARGO_PKG_VERSION"));
+    println!(
+        " Tarkik Engine v{} - Full-Stack 5-Phase Pipeline",
+        env!("CARGO_PKG_VERSION")
+    );
     println!(" Target Repository: {}", target_dir.display());
     if let Some(ref path) = db_path {
-        println!(" Storage Mode:      Persistent WAL SQLite -> {}", path.display());
+        println!(
+            " Storage Mode:      Persistent WAL SQLite -> {}",
+            path.display()
+        );
     } else {
         println!(" Storage Mode:      In-Memory WAL Checkpoints (Zero Disk I/O)");
     }
@@ -304,16 +417,18 @@ fn main() -> Result<()> {
     };
 
     // Upsert discovered files in a single transaction
-    storage.upsert_files_batch(summary.files.iter().map(|f| {
-        (
-            f.semantic.file_id,
-            f.relative_path.as_str(),
-            f.revision.as_str(),
-            f.size_bytes as usize,
-            f.line_count,
-            f.language.as_str(),
-        )
-    })).context("failed to batch upsert files")?;
+    storage
+        .upsert_files_batch(summary.files.iter().map(|f| {
+            (
+                f.semantic.file_id,
+                f.relative_path.as_str(),
+                f.revision.as_str(),
+                f.size_bytes as usize,
+                f.line_count,
+                f.language.as_str(),
+            )
+        }))
+        .context("failed to batch upsert files")?;
 
     // Sync relational symbols and graph edges
     let synced_symbols = storage
@@ -330,34 +445,102 @@ fn main() -> Result<()> {
 
     let storage_duration = storage_start.elapsed();
 
-    println!("Phase 1 (Filesystem):  {} files discovered in {:.2?}", summary.total_scanned_files, summary.scan_duration);
-    println!("Phase 2 (AST Parser):  {} source files parsed in {:.2?}", summary.source_files_analyzed, summary.parse_duration);
-    println!("Phase 3 (Semantics):   references resolved in {:.2?}", summary.resolution_duration);
-    println!("Phase 4 (Graph Engine):call graph built in {:.2?}", graph_duration);
-    println!("Phase 5 (Storage/WAL): persisted in {:.2?}", storage_duration);
+    println!(
+        "Phase 1 (Filesystem):  {} files discovered in {:.2?}",
+        summary.total_scanned_files, summary.scan_duration
+    );
+    println!(
+        "Phase 2 (AST Parser):  {} source files parsed in {:.2?}",
+        summary.source_files_analyzed, summary.parse_duration
+    );
+    println!(
+        "Phase 3 (Semantics):   references resolved in {:.2?}",
+        summary.resolution_duration
+    );
+    println!(
+        "Phase 4 (Graph Engine):call graph built in {:.2?}",
+        graph_duration
+    );
+    println!(
+        "Phase 5 (Storage/WAL): persisted in {:.2?}",
+        storage_duration
+    );
     println!("------------------------------------------------------------");
-    println!("Total lines analyzed:  {} ({:.2} MB)", summary.total_source_lines, summary.total_source_bytes as f64 / 1_048_576.0);
-    println!("Symbols indexed:       {} authoritative symbols", summary.total_symbols_indexed);
-    println!("Lexical scopes:        {} scopes across {} trees", summary.total_scopes_created, summary.source_files_analyzed);
-    println!("Syntactic references:  {} total extracted", summary.total_references);
-    println!(" - Confirmed:          {} (unambiguous lexical/import match)", summary.confirmed_references);
-    println!(" - Inferred:           {} (single project candidate)", summary.inferred_references);
-    println!(" - Unresolved:         {} (external/unknown, Principle 5)", summary.unresolved_references);
-    println!("Resolution rate:       {:.2}%", summary.resolution_rate() * 100.0);
+    println!(
+        "Total lines analyzed:  {} ({:.2} MB)",
+        summary.total_source_lines,
+        summary.total_source_bytes as f64 / 1_048_576.0
+    );
+    println!(
+        "Symbols indexed:       {} authoritative symbols",
+        summary.total_symbols_indexed
+    );
+    println!(
+        "Lexical scopes:        {} scopes across {} trees",
+        summary.total_scopes_created, summary.source_files_analyzed
+    );
+    println!(
+        "Syntactic references:  {} total extracted",
+        summary.total_references
+    );
+    println!(
+        " - Confirmed:          {} (unambiguous lexical/import match)",
+        summary.confirmed_references
+    );
+    println!(
+        " - Inferred:           {} (single project candidate)",
+        summary.inferred_references
+    );
+    println!(
+        " - Unresolved:         {} (external/unknown, Principle 5)",
+        summary.unresolved_references
+    );
+    println!(
+        "Resolution rate:       {:.2}%",
+        summary.resolution_rate() * 100.0
+    );
     println!("Syntax errors:         {}", summary.total_syntax_errors);
     println!("------------------------------------------------------------");
     println!("Graph Nodes:           {}", graph.node_count());
-    println!("Graph Directed Edges:  {} total connections", graph.edge_count());
+    println!(
+        "Graph Directed Edges:  {} total connections",
+        graph.edge_count()
+    );
     println!(" - Confirmed Edges:    {}", graph.confirmed_edge_count());
     println!(" - Inferred Edges:     {}", graph.inferred_edge_count());
-    println!("Recursive Cycles:      {} strongly connected components", cycles.len());
+    println!(
+        "Recursive Cycles:      {} strongly connected components",
+        cycles.len()
+    );
     println!("------------------------------------------------------------");
-    println!("Storage Checkpoint:    {} nodes, {} edges", snapshot_meta.node_count, snapshot_meta.edge_count);
-    println!(" - Uncompressed Graph: {:.2} KB", snapshot_meta.uncompressed_size as f64 / 1024.0);
-    println!(" - Zstd Compressed L7: {:.2} KB ({:.1}% compression ratio)", snapshot_meta.compressed_size as f64 / 1024.0, snapshot_meta.compression_ratio() * 100.0);
-    println!(" - Relational Entities:{} files, {} symbols, {} edges", summary.files.len(), synced_symbols, synced_edges);
-    println!("Pipeline throughput:   {:.2} lines/sec ({:.2} files/sec)", summary.lines_per_second(), summary.files_per_second());
-    println!("Total elapsed time:    {:.2?}", summary.total_duration + graph_duration + storage_duration);
+    println!(
+        "Storage Checkpoint:    {} nodes, {} edges",
+        snapshot_meta.node_count, snapshot_meta.edge_count
+    );
+    println!(
+        " - Uncompressed Graph: {:.2} KB",
+        snapshot_meta.uncompressed_size as f64 / 1024.0
+    );
+    println!(
+        " - Zstd Compressed L7: {:.2} KB ({:.1}% compression ratio)",
+        snapshot_meta.compressed_size as f64 / 1024.0,
+        snapshot_meta.compression_ratio() * 100.0
+    );
+    println!(
+        " - Relational Entities:{} files, {} symbols, {} edges",
+        summary.files.len(),
+        synced_symbols,
+        synced_edges
+    );
+    println!(
+        "Pipeline throughput:   {:.2} lines/sec ({:.2} files/sec)",
+        summary.lines_per_second(),
+        summary.files_per_second()
+    );
+    println!(
+        "Total elapsed time:    {:.2?}",
+        summary.total_duration + graph_duration + storage_duration
+    );
     println!("============================================================");
 
     if let Some(target) = impact_target {
@@ -374,21 +557,40 @@ fn main() -> Result<()> {
             &cycles,
         );
 
-        if target.contains('/') || target.contains('\\') || target.ends_with(".rs") || target.ends_with(".py") {
+        if target.contains('/')
+            || target.contains('\\')
+            || target.ends_with(".rs")
+            || target.ends_with(".py")
+        {
             match analyzer.analyze_file(&target, 5) {
                 Ok(file_report) => {
                     println!("File Analyzed:         {}", file_report.file_path);
                     println!("Symbols Analyzed:      {}", file_report.symbols_analyzed);
                     println!("Blast Severity:        {}", file_report.severity);
-                    println!("Risk Score:            {:.1} / 100.0", file_report.risk_score);
+                    println!(
+                        "Risk Score:            {:.1} / 100.0",
+                        file_report.risk_score
+                    );
                     println!("Impacted Callers:      {}", file_report.all_callers.len());
-                    println!("Downstream Files:      {}", file_report.downstream_files.len());
+                    println!(
+                        "Downstream Files:      {}",
+                        file_report.downstream_files.len()
+                    );
                     for df in &file_report.downstream_files {
-                        println!(" - {} ({} symbol(s) affected)", df.file_path, df.impacted_symbols_count);
+                        println!(
+                            " - {} ({} symbol(s) affected)",
+                            df.file_path, df.impacted_symbols_count
+                        );
                     }
-                    println!("Affected Tests:        {}", file_report.affected_tests.len());
+                    println!(
+                        "Affected Tests:        {}",
+                        file_report.affected_tests.len()
+                    );
                     for t in &file_report.affected_tests {
-                        println!(" * [{}] {} (hop: {})", t.framework, t.test_name, t.hop_distance);
+                        println!(
+                            " * [{}] {} (hop: {})",
+                            t.framework, t.test_name, t.hop_distance
+                        );
                     }
                     if let Some(cmd) = file_report.recommended_test_command {
                         println!("------------------------------------------------------------");
@@ -400,7 +602,10 @@ fn main() -> Result<()> {
         } else {
             match analyzer.analyze_symbol_by_name(&target, 5) {
                 Ok(report) => {
-                    println!("Target Symbol:         {} ({})", report.target_name, report.target_kind);
+                    println!(
+                        "Target Symbol:         {} ({})",
+                        report.target_name, report.target_kind
+                    );
                     println!("Qualified Name:        {}", report.target_qualified_name);
                     println!("Enclosing File:        {}", report.target_file);
                     println!("Declared Visibility:   {:?}", report.target_visibility);
@@ -416,7 +621,10 @@ fn main() -> Result<()> {
                     }
                     println!("Affected Tests:        {}", report.affected_tests.len());
                     for t in &report.affected_tests {
-                        println!(" * [{}] {} (command: {})", t.framework, t.test_name, t.run_command);
+                        println!(
+                            " * [{}] {} (command: {})",
+                            t.framework, t.test_name, t.run_command
+                        );
                     }
                     if let Some(cmd) = report.recommended_test_command {
                         println!("------------------------------------------------------------");
@@ -487,7 +695,10 @@ fn write_export_html(export_path: &Path, html: &str) -> Result<()> {
     if let Some(parent) = export_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create export parent directory {}", parent.display())
+                format!(
+                    "failed to create export parent directory {}",
+                    parent.display()
+                )
             })?;
         }
     }
@@ -507,8 +718,12 @@ fn run_ui(
 
     let target_dir = resolve_target_dir(target_dir_opt)?;
     let started = Instant::now();
-    let engine = ExplorerEngine::open(&target_dir, root_file.as_deref())
-        .with_context(|| format!("failed to initialize Tarkik Explorer for {}", target_dir.display()))?;
+    let engine = ExplorerEngine::open(&target_dir, root_file.as_deref()).with_context(|| {
+        format!(
+            "failed to initialize Tarkik Explorer for {}",
+            target_dir.display()
+        )
+    })?;
     let overview = engine.get_overview();
     let active_root = overview.active_root_file.as_deref().unwrap_or("(auto)");
 
@@ -519,11 +734,30 @@ fn run_ui(
         write_export_html(&export_path, &html)?;
 
         println!("============================================================");
-        println!(" Tarkik Explorer v{} - Offline Workflow Snapshot", env!("CARGO_PKG_VERSION"));
-        println!(" Repository:    {} ({})", overview.repo_name, target_dir.display());
+        println!(
+            " Tarkik Explorer v{} - Offline Workflow Snapshot",
+            env!("CARGO_PKG_VERSION")
+        );
+        println!(
+            " Repository:    {} ({})",
+            overview.repo_name,
+            target_dir.display()
+        );
         println!(" Active Root:   {}", active_root);
-        println!(" Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops", overview.total_files, overview.total_symbols, overview.total_edges, overview.total_schemas, overview.total_db_operations);
-        println!(" Exported HTML: {} ({:.1} KB in {:.2?})", export_path.display(), html.len() as f64 / 1024.0, started.elapsed());
+        println!(
+            " Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops",
+            overview.total_files,
+            overview.total_symbols,
+            overview.total_edges,
+            overview.total_schemas,
+            overview.total_db_operations
+        );
+        println!(
+            " Exported HTML: {} ({:.1} KB in {:.2?})",
+            export_path.display(),
+            html.len() as f64 / 1024.0,
+            started.elapsed()
+        );
         println!("============================================================");
         return Ok(());
     }
@@ -533,11 +767,28 @@ fn run_ui(
     let url = server.url();
 
     println!("============================================================");
-    println!(" Tarkik Explorer v{} - Interactive Workflow & DB UI", env!("CARGO_PKG_VERSION"));
-    println!(" Repository:    {} ({})", overview.repo_name, target_dir.display());
+    println!(
+        " Tarkik Explorer v{} - Interactive Workflow & DB UI",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!(
+        " Repository:    {} ({})",
+        overview.repo_name,
+        target_dir.display()
+    );
     println!(" Active Root:   {}", active_root);
-    println!(" Root Matches:  {} detected entrypoints", overview.root_candidates.len());
-    println!(" Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops", overview.total_files, overview.total_symbols, overview.total_edges, overview.total_schemas, overview.total_db_operations);
+    println!(
+        " Root Matches:  {} detected entrypoints",
+        overview.root_candidates.len()
+    );
+    println!(
+        " Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops",
+        overview.total_files,
+        overview.total_symbols,
+        overview.total_edges,
+        overview.total_schemas,
+        overview.total_db_operations
+    );
     println!(" Explorer URL:  {}", url);
     println!(" Startup Time:  {:.2?}", started.elapsed());
     println!(" Live Reload:   Enabled (file edits refresh browser automatically)");
@@ -567,11 +818,26 @@ mod tests {
 
     #[test]
     fn test_cli_help_and_version_flags() {
-        assert_eq!(parse_args(to_args(&["tarkik", "--help"])).unwrap(), CliAction::Help);
-        assert_eq!(parse_args(to_args(&["tarkik", "-h"])).unwrap(), CliAction::Help);
-        assert_eq!(parse_args(to_args(&["tarkik", "--version"])).unwrap(), CliAction::Version);
-        assert_eq!(parse_args(to_args(&["tarkik", "-V"])).unwrap(), CliAction::Version);
-        assert_eq!(parse_args(to_args(&["tarkik", "ui", "--help"])).unwrap(), CliAction::Help);
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "--help"])).unwrap(),
+            CliAction::Help
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "-h"])).unwrap(),
+            CliAction::Help
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "--version"])).unwrap(),
+            CliAction::Version
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "-V"])).unwrap(),
+            CliAction::Version
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "ui", "--help"])).unwrap(),
+            CliAction::Help
+        );
     }
 
     #[test]
@@ -640,13 +906,7 @@ mod tests {
         );
 
         assert_eq!(
-            parse_args(to_args(&[
-                "tarkik",
-                "ui",
-                "--main-file=app/entry.py",
-                ".",
-            ]))
-            .unwrap(),
+            parse_args(to_args(&["tarkik", "ui", "--main-file=app/entry.py", ".",])).unwrap(),
             CliAction::Ui {
                 target_dir: Some(PathBuf::from(".")),
                 root_file: Some("app/entry.py".to_string()),
@@ -662,6 +922,21 @@ mod tests {
         assert!(parse_args(to_args(&["tarkik", "ui", "--depth", "0"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "ui", "--unknown"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "ui", "a", "b"])).is_err());
+    }
+
+    #[test]
+    fn test_cli_audit_subcommand() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "audit"])).unwrap(),
+            CliAction::Audit { target_dir: None }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "audit", "crates/tarkik-core"])).unwrap(),
+            CliAction::Audit {
+                target_dir: Some(PathBuf::from("crates/tarkik-core"))
+            }
+        );
+        assert!(parse_args(to_args(&["tarkik", "audit", "a", "b"])).is_err());
     }
 
     #[test]

@@ -81,7 +81,9 @@ impl ContextRanker {
             // 1. Exact & Prefix Name Matching Bonus
             let exact_match_score = if hit_name_lower == query_lower {
                 1.0
-            } else if hit_name_lower.starts_with(&query_lower) || query_lower.starts_with(&hit_name_lower) {
+            } else if hit_name_lower.starts_with(&query_lower)
+                || query_lower.starts_with(&hit_name_lower)
+            {
                 0.7
             } else if hit_qname_lower.contains(&query_lower) {
                 0.5

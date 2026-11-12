@@ -1,8 +1,8 @@
 //! Extracted syntactic declaration representations.
 
+use smallvec::SmallVec;
 use tarkik_core::{Confidence, Span, SymbolKind, Visibility};
 use tarkik_language::ParameterInfo;
-use smallvec::SmallVec;
 
 /// Represents an authoritative declaration discovered during syntax parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]

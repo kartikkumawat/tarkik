@@ -1394,10 +1394,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
+name = "tarkik-analyzer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "regex",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tarkik-core",
+ "tarkik-filesystem",
+ "tarkik-graph",
+ "tarkik-language",
+ "tarkik-parser",
+ "tarkik-semantic",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tree-sitter",
+]
+
+[[package]]
 name = "tarkik-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "tarkik-analyzer",
  "tarkik-core",
  "tarkik-explorer",
  "tarkik-filesystem",
@@ -1616,6 +1638,7 @@ dependencies = [
  "pyo3",
  "serde",
  "serde_json",
+ "tarkik-analyzer",
  "tarkik-context",
  "tarkik-core",
  "tarkik-filesystem",

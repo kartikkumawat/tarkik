@@ -3,9 +3,9 @@
 //! Tracks every symbol usage, function call, type annotation, and import reference
 //! within source files, carrying explicit confidence tiers (`Confirmed`, `Inferred`, `Unresolved`).
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use tarkik_core::{Confidence, FileId, Span, StringId, SymbolId};
-use serde::{Deserialize, Serialize};
 
 use crate::scope::ScopeId;
 
@@ -91,4 +91,3 @@ impl Reference {
         self.resolved_symbol.is_some()
     }
 }
-

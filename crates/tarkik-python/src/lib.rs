@@ -33,6 +33,7 @@ fn tarkik(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDownstreamFile>()?;
     m.add_class::<PyImpactReport>()?;
     m.add_class::<PyFileImpactReport>()?;
+    m.add_class::<PyOptimizationSuggestion>()?;
+    m.add_class::<PyAnalysisReport>()?;
     Ok(())
 }
-

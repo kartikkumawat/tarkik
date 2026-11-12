@@ -99,14 +99,32 @@ class APIHandler:
     let auth_check_id = interner.intern("auth_check");
 
     // File 1 (models.rs) must have validate
-    let models_report = summary.files.iter().find(|f| f.relative_path.contains("models.rs")).unwrap();
-    let file1_matches = symbol_table.find_in_file_by_name(models_report.semantic.file_id, validate_id);
-    assert_eq!(file1_matches.len(), 1, "validate must be indexed under models.rs file ID");
+    let models_report = summary
+        .files
+        .iter()
+        .find(|f| f.relative_path.contains("models.rs"))
+        .unwrap();
+    let file1_matches =
+        symbol_table.find_in_file_by_name(models_report.semantic.file_id, validate_id);
+    assert_eq!(
+        file1_matches.len(),
+        1,
+        "validate must be indexed under models.rs file ID"
+    );
 
     // File 2 (service.rs) must have register_user
-    let service_report = summary.files.iter().find(|f| f.relative_path.contains("service.rs")).unwrap();
-    let file2_matches = symbol_table.find_in_file_by_name(service_report.semantic.file_id, register_id);
-    assert_eq!(file2_matches.len(), 1, "register_user must be indexed under service.rs file ID");
+    let service_report = summary
+        .files
+        .iter()
+        .find(|f| f.relative_path.contains("service.rs"))
+        .unwrap();
+    let file2_matches =
+        symbol_table.find_in_file_by_name(service_report.semantic.file_id, register_id);
+    assert_eq!(
+        file2_matches.len(),
+        1,
+        "register_user must be indexed under service.rs file ID"
+    );
 
     // Verify that register_user's calls to User::new and user.validate are Confirmed
     let calls: Vec<_> = service_report
@@ -121,8 +139,13 @@ class APIHandler:
     );
 
     // File 3 (api_handler.py): auth_check call must be Confirmed
-    let api_report = summary.files.iter().find(|f| f.relative_path.contains("api_handler.py")).unwrap();
-    let auth_matches = symbol_table.find_in_file_by_name(api_report.semantic.file_id, auth_check_id);
+    let api_report = summary
+        .files
+        .iter()
+        .find(|f| f.relative_path.contains("api_handler.py"))
+        .unwrap();
+    let auth_matches =
+        symbol_table.find_in_file_by_name(api_report.semantic.file_id, auth_check_id);
     assert_eq!(auth_matches.len(), 1);
 
     let auth_call = api_report
@@ -134,4 +157,3 @@ class APIHandler:
     assert_eq!(auth_call.confidence, Confidence::Confirmed);
     assert_eq!(auth_call.resolved_symbol, Some(auth_matches[0]));
 }
-

@@ -12,10 +12,11 @@ use parking_lot::RwLock;
 use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
+use tarkik_analyzer::{AnalysisReport, OptimizationSuggestion, StaticAnalyzer};
 use tarkik_context::{ContextBundleBuilder, SearchDoc, SearchIndex};
 use tarkik_core::SymbolId;
 use tarkik_filesystem::validate_repo_path;
-use tarkik_graph::{detect_cycles, TarkikGraph, GraphBuilder};
+use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::ImpactAnalyzer;
 use tarkik_incremental::{IncrementalRuntime, SymbolChangeKind};
 use tarkik_language::LanguageRegistry;
@@ -23,9 +24,10 @@ use tarkik_semantic::{SemanticIngestionSummary, SemanticPipeline};
 use tarkik_storage::{SnapshotMetadata, StorageEngine};
 
 use crate::types::{
-    PyAffectedTest, PyBudgetReport, PyCallEdge, PyCallGraph, PyContextBundle, PyDownstreamFile,
-    PyEvidenceExcerpt, PyFileContext, PyFileImpactReport, PyImpactReport, PyImpactedCaller,
-    PyIncrementalReport, PyProjectOverview, PySourceExcerpt, PySymbolRecord,
+    PyAffectedTest, PyAnalysisReport, PyBudgetReport, PyCallEdge, PyCallGraph, PyContextBundle,
+    PyDownstreamFile, PyEvidenceExcerpt, PyFileContext, PyFileImpactReport, PyImpactReport,
+    PyImpactedCaller, PyIncrementalReport, PyOptimizationSuggestion, PyProjectOverview,
+    PySourceExcerpt, PySymbolRecord,
 };
 
 /// Internal thread-synchronized engine state.
@@ -69,11 +71,7 @@ impl PyTarkikEngine {
     ///     persist_db: Optional path to an on-disk SQLite WAL database.
     #[staticmethod]
     #[pyo3(signature = (repo_root, persist_db=None))]
-    pub fn open(
-        py: Python<'_>,
-        repo_root: &str,
-        persist_db: Option<&str>,
-    ) -> PyResult<Self> {
+    pub fn open(py: Python<'_>, repo_root: &str, persist_db: Option<&str>) -> PyResult<Self> {
         let repo_path = PathBuf::from(repo_root);
         let canonical_root = repo_path.canonicalize().map_err(|e| {
             PyIOError::new_err(format!(
@@ -85,94 +83,99 @@ impl PyTarkikEngine {
         let persist_path = persist_db.map(PathBuf::from);
 
         // Execute initial heavy ingestion releasing the GIL
-        let inner = py.allow_threads(|| -> anyhow::Result<EngineInner> {
-            let registry = Arc::new(LanguageRegistry::new());
-            let pipeline = SemanticPipeline::new(Arc::clone(&registry));
+        let inner = py
+            .allow_threads(|| -> anyhow::Result<EngineInner> {
+                let registry = Arc::new(LanguageRegistry::new());
+                let pipeline = SemanticPipeline::new(Arc::clone(&registry));
 
-            // Phases 1-3: Streaming Ingestion & Semantics
-            let summary = pipeline.ingest_repository(&canonical_root)?;
+                // Phases 1-3: Streaming Ingestion & Semantics
+                let summary = pipeline.ingest_repository(&canonical_root)?;
 
-            // Phase 4: Call Graph Construction & Cycles
-            let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
-            let cycles = detect_cycles(&graph);
+                // Phase 4: Call Graph Construction & Cycles
+                let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+                let cycles = detect_cycles(&graph);
 
-            // Phase 5: Storage & History Layer (WAL SQLite + Zstandard)
-            let storage = if let Some(ref db_path) = persist_path {
-                StorageEngine::open(db_path)?
-            } else {
-                StorageEngine::open_in_memory()?
-            };
+                // Phase 5: Storage & History Layer (WAL SQLite + Zstandard)
+                let storage = if let Some(ref db_path) = persist_path {
+                    StorageEngine::open(db_path)?
+                } else {
+                    StorageEngine::open_in_memory()?
+                };
 
-            for f in &summary.files {
-                let _ = storage.upsert_file(
-                    f.semantic.file_id,
-                    &f.relative_path,
-                    f.revision.as_str(),
-                    f.size_bytes as usize,
-                    f.line_count,
-                    f.language.as_str(),
-                );
-            }
+                for f in &summary.files {
+                    let _ = storage.upsert_file(
+                        f.semantic.file_id,
+                        &f.relative_path,
+                        f.revision.as_str(),
+                        f.size_bytes as usize,
+                        f.line_count,
+                        f.language.as_str(),
+                    );
+                }
 
-            let _ = storage.sync_symbols(pipeline.symbol_table(), pipeline.interner());
-            let _ = storage.sync_graph_edges(&graph, Some("HEAD"));
+                let _ = storage.sync_symbols(pipeline.symbol_table(), pipeline.interner());
+                let _ = storage.sync_graph_edges(&graph, Some("HEAD"));
 
-            let snapshot_meta = storage.save_snapshot("HEAD", &graph)?;
+                let snapshot_meta = storage.save_snapshot("HEAD", &graph)?;
 
-            // Phase 8: Tantivy BM25 Full-Text Search Indexing
-            let search_index = Arc::new(SearchIndex::create_in_ram()?);
-            let mut docs = Vec::new();
-            for f in &summary.files {
-                for sym_span in &f.semantic.symbols {
-                    if let Some(record) = pipeline.symbol_table().get(sym_span.id) {
-                        let name = pipeline.interner().resolve(record.name).unwrap_or_default();
-                        let qname = pipeline.interner().resolve(record.qualified_name).unwrap_or_default();
-                        let code_tokens = format!(
-                            "{} {} {}",
-                            name,
-                            qname,
-                            record.signature.as_deref().unwrap_or("")
-                        );
-                        docs.push(SearchDoc {
-                            symbol_id: record.id,
-                            file_id: record.file_id,
-                            name: name.to_string(),
-                            qualified_name: qname.to_string(),
-                            kind: record.kind.as_str().to_string(),
-                            file_path: f.relative_path.clone(),
-                            docstring: record.docstring.clone(),
-                            signature: record.signature.clone(),
-                            code_tokens: Some(code_tokens),
-                            revision: f.revision.as_str().to_string(),
-                        });
+                // Phase 8: Tantivy BM25 Full-Text Search Indexing
+                let search_index = Arc::new(SearchIndex::create_in_ram()?);
+                let mut docs = Vec::new();
+                for f in &summary.files {
+                    for sym_span in &f.semantic.symbols {
+                        if let Some(record) = pipeline.symbol_table().get(sym_span.id) {
+                            let name = pipeline.interner().resolve(record.name).unwrap_or_default();
+                            let qname = pipeline
+                                .interner()
+                                .resolve(record.qualified_name)
+                                .unwrap_or_default();
+                            let code_tokens = format!(
+                                "{} {} {}",
+                                name,
+                                qname,
+                                record.signature.as_deref().unwrap_or("")
+                            );
+                            docs.push(SearchDoc {
+                                symbol_id: record.id,
+                                file_id: record.file_id,
+                                name: name.to_string(),
+                                qualified_name: qname.to_string(),
+                                kind: record.kind.as_str().to_string(),
+                                file_path: f.relative_path.clone(),
+                                docstring: record.docstring.clone(),
+                                signature: record.signature.clone(),
+                                code_tokens: Some(code_tokens),
+                                revision: f.revision.as_str().to_string(),
+                            });
+                        }
                     }
                 }
-            }
-            search_index.index_symbols_batch(&docs)?;
-            search_index.commit()?;
+                search_index.index_symbols_batch(&docs)?;
+                search_index.commit()?;
 
-            // Phase 7: Incremental Invalidation Runtime
-            let incremental_runtime = IncrementalRuntime::new(&canonical_root);
-            for f in &summary.files {
-                let full_p = canonical_root.join(&f.relative_path);
-                if let Ok(content) = fs::read_to_string(&full_p) {
-                    let _ = incremental_runtime.index_file(&f.relative_path, &content);
+                // Phase 7: Incremental Invalidation Runtime
+                let incremental_runtime = IncrementalRuntime::new(&canonical_root);
+                for f in &summary.files {
+                    let full_p = canonical_root.join(&f.relative_path);
+                    if let Ok(content) = fs::read_to_string(&full_p) {
+                        let _ = incremental_runtime.index_file(&f.relative_path, &content);
+                    }
                 }
-            }
 
-            Ok(EngineInner {
-                root_path: canonical_root,
-                registry,
-                pipeline,
-                summary,
-                graph,
-                cycles,
-                storage,
-                snapshot_meta,
-                search_index,
-                incremental_runtime,
+                Ok(EngineInner {
+                    root_path: canonical_root,
+                    registry,
+                    pipeline,
+                    summary,
+                    graph,
+                    cycles,
+                    storage,
+                    snapshot_meta,
+                    search_index,
+                    incremental_runtime,
+                })
             })
-        }).map_err(|e| PyRuntimeError::new_err(format!("Tarkik initialization failed: {e}")))?;
+            .map_err(|e| PyRuntimeError::new_err(format!("Tarkik initialization failed: {e}")))?;
 
         Ok(Self {
             inner: Arc::new(RwLock::new(inner)),
@@ -224,7 +227,10 @@ impl PyTarkikEngine {
 
         // Release GIL during Tantivy BM25 search
         let results = py.allow_threads(|| {
-            let mut hits = guard.search_index.search(query, max_results).unwrap_or_default();
+            let mut hits = guard
+                .search_index
+                .search(query, max_results)
+                .unwrap_or_default();
 
             // Fallback substring search across symbol table if Tantivy returned 0
             if hits.is_empty() {
@@ -233,10 +239,20 @@ impl PyTarkikEngine {
                     if hits.len() >= max_results {
                         return;
                     }
-                    let name = guard.pipeline.interner().resolve(rec.name).unwrap_or_default();
-                    let qname = guard.pipeline.interner().resolve(rec.qualified_name).unwrap_or_default();
+                    let name = guard
+                        .pipeline
+                        .interner()
+                        .resolve(rec.name)
+                        .unwrap_or_default();
+                    let qname = guard
+                        .pipeline
+                        .interner()
+                        .resolve(rec.qualified_name)
+                        .unwrap_or_default();
 
-                    if name.to_lowercase().contains(&q_lower) || qname.to_lowercase().contains(&q_lower) {
+                    if name.to_lowercase().contains(&q_lower)
+                        || qname.to_lowercase().contains(&q_lower)
+                    {
                         hits.push(tarkik_context::SearchResult {
                             symbol_id: rec.id,
                             file_id: rec.file_id,
@@ -513,12 +529,14 @@ impl PyTarkikEngine {
         end_line: Option<usize>,
     ) -> PyResult<PySourceExcerpt> {
         let guard = self.inner.read();
-        let canonical_target = validate_repo_path(&guard.root_path, Path::new(file_path)).map_err(|e| {
-            PyValueError::new_err(format!("Path security validation failed: {e}"))
-        })?;
+        let canonical_target = validate_repo_path(&guard.root_path, Path::new(file_path))
+            .map_err(|e| PyValueError::new_err(format!("Path security validation failed: {e}")))?;
 
         let content = fs::read_to_string(&canonical_target).map_err(|e| {
-            PyIOError::new_err(format!("Failed to read file '{}': {e}", canonical_target.display()))
+            PyIOError::new_err(format!(
+                "Failed to read file '{}': {e}",
+                canonical_target.display()
+            ))
         })?;
 
         let lines: Vec<&str> = content.lines().collect();
@@ -625,54 +643,70 @@ impl PyTarkikEngine {
         let t0 = Instant::now();
 
         // Release GIL during incremental analysis and Tantivy index update
-        let (added, modified, removed, req_cross) = py.allow_threads(|| -> anyhow::Result<_> {
-            let file_delta = guard.incremental_runtime.apply_file_content(&norm, new_content)?;
-            let req_cross = file_delta.requires_cross_file_invalidation();
+        let (added, modified, removed, req_cross) = py
+            .allow_threads(|| -> anyhow::Result<_> {
+                let file_delta = guard
+                    .incremental_runtime
+                    .apply_file_content(&norm, new_content)?;
+                let req_cross = file_delta.requires_cross_file_invalidation();
 
-            // Update Tantivy BM25 search index for this file in O(1)
-            guard.search_index.remove_file_symbols(file_id)?;
+                // Update Tantivy BM25 search index for this file in O(1)
+                guard.search_index.remove_file_symbols(file_id)?;
 
-            let mut docs = Vec::new();
-            for sym_id in guard.incremental_runtime.symbol_table().find_in_file(file_id) {
-                if let Some(sym) = guard.incremental_runtime.symbol_table().get(sym_id) {
-                    let name = guard.incremental_runtime.interner().resolve(sym.name).unwrap_or_default();
-                    let qname = guard.incremental_runtime.interner().resolve(sym.qualified_name).unwrap_or_default();
-                    let code_tokens = format!(
-                        "{} {} {}",
-                        name,
-                        qname,
-                        sym.signature.as_deref().unwrap_or("")
-                    );
-                    docs.push(SearchDoc {
-                        symbol_id: sym.id,
-                        file_id: sym.file_id,
-                        name: name.to_string(),
-                        qualified_name: qname.to_string(),
-                        kind: sym.kind.as_str().to_string(),
-                        file_path: file_path.to_string(),
-                        docstring: sym.docstring.clone(),
-                        signature: sym.signature.clone(),
-                        code_tokens: Some(code_tokens),
-                        revision: "HEAD".to_string(),
-                    });
+                let mut docs = Vec::new();
+                for sym_id in guard
+                    .incremental_runtime
+                    .symbol_table()
+                    .find_in_file(file_id)
+                {
+                    if let Some(sym) = guard.incremental_runtime.symbol_table().get(sym_id) {
+                        let name = guard
+                            .incremental_runtime
+                            .interner()
+                            .resolve(sym.name)
+                            .unwrap_or_default();
+                        let qname = guard
+                            .incremental_runtime
+                            .interner()
+                            .resolve(sym.qualified_name)
+                            .unwrap_or_default();
+                        let code_tokens = format!(
+                            "{} {} {}",
+                            name,
+                            qname,
+                            sym.signature.as_deref().unwrap_or("")
+                        );
+                        docs.push(SearchDoc {
+                            symbol_id: sym.id,
+                            file_id: sym.file_id,
+                            name: name.to_string(),
+                            qualified_name: qname.to_string(),
+                            kind: sym.kind.as_str().to_string(),
+                            file_path: file_path.to_string(),
+                            docstring: sym.docstring.clone(),
+                            signature: sym.signature.clone(),
+                            code_tokens: Some(code_tokens),
+                            revision: "HEAD".to_string(),
+                        });
+                    }
                 }
-            }
-            guard.search_index.index_symbols_batch(&docs)?;
-            guard.search_index.commit()?;
+                guard.search_index.index_symbols_batch(&docs)?;
+                guard.search_index.commit()?;
 
-            let mut added = 0;
-            let mut modified = 0;
-            let mut removed = 0;
-            for ch in &file_delta.symbol_changes {
-                match ch.change_kind {
-                    SymbolChangeKind::Added => added += 1,
-                    SymbolChangeKind::Removed => removed += 1,
-                    _ => modified += 1,
+                let mut added = 0;
+                let mut modified = 0;
+                let mut removed = 0;
+                for ch in &file_delta.symbol_changes {
+                    match ch.change_kind {
+                        SymbolChangeKind::Added => added += 1,
+                        SymbolChangeKind::Removed => removed += 1,
+                        _ => modified += 1,
+                    }
                 }
-            }
 
-            Ok((added, modified, removed, req_cross))
-        }).map_err(|e| PyRuntimeError::new_err(format!("Incremental update failed: {e}")))?;
+                Ok((added, modified, removed, req_cross))
+            })
+            .map_err(|e| PyRuntimeError::new_err(format!("Incremental update failed: {e}")))?;
 
         let elapsed_us = t0.elapsed().as_micros() as u64;
 
@@ -697,17 +731,19 @@ impl PyTarkikEngine {
         let inner = Arc::clone(&self.inner);
         let sym = symbol_name.to_string();
 
-        let report = py.allow_threads(move || {
-            let guard = inner.read();
-            let analyzer = ImpactAnalyzer::new(
-                &guard.graph,
-                guard.pipeline.symbol_table(),
-                guard.pipeline.interner(),
-                &guard.summary.files,
-                &guard.cycles,
-            );
-            analyzer.analyze_symbol_by_name(&sym, max_depth)
-        }).map_err(|e| PyRuntimeError::new_err(format!("Impact analysis failed: {e}")))?;
+        let report = py
+            .allow_threads(move || {
+                let guard = inner.read();
+                let analyzer = ImpactAnalyzer::new(
+                    &guard.graph,
+                    guard.pipeline.symbol_table(),
+                    guard.pipeline.interner(),
+                    &guard.summary.files,
+                    &guard.cycles,
+                );
+                analyzer.analyze_symbol_by_name(&sym, max_depth)
+            })
+            .map_err(|e| PyRuntimeError::new_err(format!("Impact analysis failed: {e}")))?;
 
         Ok(map_impact_report(report))
     }
@@ -723,19 +759,72 @@ impl PyTarkikEngine {
         let inner = Arc::clone(&self.inner);
         let path = file_path.to_string();
 
-        let report = py.allow_threads(move || {
-            let guard = inner.read();
-            let analyzer = ImpactAnalyzer::new(
-                &guard.graph,
-                guard.pipeline.symbol_table(),
-                guard.pipeline.interner(),
-                &guard.summary.files,
-                &guard.cycles,
-            );
-            analyzer.analyze_file(&path, max_depth)
-        }).map_err(|e| PyRuntimeError::new_err(format!("File impact analysis failed: {e}")))?;
+        let report = py
+            .allow_threads(move || {
+                let guard = inner.read();
+                let analyzer = ImpactAnalyzer::new(
+                    &guard.graph,
+                    guard.pipeline.symbol_table(),
+                    guard.pipeline.interner(),
+                    &guard.summary.files,
+                    &guard.cycles,
+                );
+                analyzer.analyze_file(&path, max_depth)
+            })
+            .map_err(|e| PyRuntimeError::new_err(format!("File impact analysis failed: {e}")))?;
 
         Ok(map_file_impact_report(report))
+    }
+
+    /// Executes a deep static code and memory audit against the repository or a subfolder.
+    ///
+    /// Evaluates 12 compiler optimization rules:
+    /// - Buffer reuse & loop allocations
+    /// - Excessive cloning vs borrowing
+    /// - Unnecessary heap boxing
+    /// - Bounds check overhead in indexed loops
+    /// - Redundant pure accessor expressions
+    /// - Pass-by-value vs borrowed slices
+    /// - Pointer indirection
+    /// - Dynamic vs static dispatch
+    /// - Mutex contention
+    /// - Memory leaks & resource lifetimes
+    /// - Recursive cycles & slow functions
+    /// - Monomorphization & inline thresholds
+    ///
+    /// Args:
+    ///     target_path: Optional path relative to repo or absolute. If None, audits full repository.
+    #[pyo3(signature = (target_path = None))]
+    pub fn audit_code_quality(
+        &self,
+        py: Python<'_>,
+        target_path: Option<&str>,
+    ) -> PyResult<PyAnalysisReport> {
+        let inner = Arc::clone(&self.inner);
+        let target_dir = match target_path {
+            Some(p) => {
+                let guard = inner.read();
+                let path = PathBuf::from(p);
+                if path.is_absolute() {
+                    path
+                } else {
+                    guard.root_path.join(path)
+                }
+            }
+            None => {
+                let guard = inner.read();
+                guard.root_path.clone()
+            }
+        };
+
+        let report = py
+            .allow_threads(move || {
+                let analyzer = StaticAnalyzer::new();
+                analyzer.analyze_repository(&target_dir)
+            })
+            .map_err(|e| PyRuntimeError::new_err(format!("Code audit failed: {e}")))?;
+
+        Ok(map_analysis_report(report))
     }
 }
 
@@ -750,9 +839,17 @@ fn map_impact_report(report: tarkik_impact::ImpactReport) -> PyImpactReport {
         severity: report.severity.as_str().to_string(),
         risk_score: report.risk_score,
         direct_callers: report.direct_callers.into_iter().map(map_caller).collect(),
-        transitive_callers: report.transitive_callers.into_iter().map(map_caller).collect(),
+        transitive_callers: report
+            .transitive_callers
+            .into_iter()
+            .map(map_caller)
+            .collect(),
         affected_tests: report.affected_tests.into_iter().map(map_test).collect(),
-        downstream_files: report.downstream_files.into_iter().map(map_downstream).collect(),
+        downstream_files: report
+            .downstream_files
+            .into_iter()
+            .map(map_downstream)
+            .collect(),
         recommended_test_command: report.recommended_test_command,
         has_cycles: report.has_cycles,
         confidence: format!("{:?}", report.confidence),
@@ -802,10 +899,51 @@ fn map_file_impact_report(report: tarkik_impact::FileImpactReport) -> PyFileImpa
         risk_score: report.risk_score,
         all_callers: report.all_callers.into_iter().map(map_caller).collect(),
         affected_tests: report.affected_tests.into_iter().map(map_test).collect(),
-        downstream_files: report.downstream_files.into_iter().map(map_downstream).collect(),
+        downstream_files: report
+            .downstream_files
+            .into_iter()
+            .map(map_downstream)
+            .collect(),
         recommended_test_command: report.recommended_test_command,
-        symbol_reports: report.symbol_reports.into_iter().map(map_impact_report).collect(),
+        symbol_reports: report
+            .symbol_reports
+            .into_iter()
+            .map(map_impact_report)
+            .collect(),
         summary: report.summary,
     }
 }
 
+fn map_optimization_suggestion(s: OptimizationSuggestion) -> PyOptimizationSuggestion {
+    PyOptimizationSuggestion {
+        category: s.category.as_str().to_string(),
+        rule_id: s.rule_id,
+        severity: s.severity.as_str().to_string(),
+        file_path: s.file_path,
+        start_line: s.start_line,
+        start_col: s.start_col,
+        end_line: s.end_line,
+        end_col: s.end_col,
+        enclosing_symbol: s.enclosing_symbol,
+        message: s.message,
+        recommended_fix: s.recommended_fix,
+        confidence: format!("{:?}", s.confidence),
+        snippet: s.snippet,
+    }
+}
+
+fn map_analysis_report(r: AnalysisReport) -> PyAnalysisReport {
+    PyAnalysisReport {
+        target_path: r.target_path,
+        files_analyzed: r.files_analyzed,
+        lines_analyzed: r.lines_analyzed,
+        elapsed_ms: r.elapsed_ms,
+        health_score: r.health_score,
+        suggestions: r
+            .suggestions
+            .into_iter()
+            .map(map_optimization_suggestion)
+            .collect(),
+        category_counts: r.category_counts,
+    }
+}

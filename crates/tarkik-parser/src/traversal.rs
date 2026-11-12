@@ -4,9 +4,9 @@
 //! guarded by a strict depth limit (default: 256) to defend against stack-overflow
 //! denial-of-service vulnerabilities on adversarial inputs.
 
+use crate::error::{ParserError, ParserResult};
 use std::sync::Arc;
 use tree_sitter::Node;
-use crate::error::{ParserError, ParserResult};
 
 /// Maximum default AST traversal depth.
 pub const DEFAULT_MAX_TRAVERSAL_DEPTH: usize = 256;

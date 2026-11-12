@@ -246,7 +246,9 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
         "get_analysis_status" => handle_analysis_status(state, arguments),
         "build_context" => handle_build_context(state, arguments),
         "grep_source" => handle_grep_source(state, arguments),
-        "analyze_change_impact" | "get_impact_analysis" => handle_analyze_change_impact(state, arguments),
+        "analyze_change_impact" | "get_impact_analysis" => {
+            handle_analyze_change_impact(state, arguments)
+        }
         other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
     }
 }
@@ -280,11 +282,27 @@ fn handle_project_overview(state: &McpState, _args: &Value) -> Result<CallToolRe
 }
 
 fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let query_str = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
-    let kind_filter = args.get("kind").and_then(|v| v.as_str()).map(|k| k.to_lowercase());
-    let is_regex = args.get("is_regex").and_then(|v| v.as_bool()).unwrap_or(false);
-    let search_docstrings = args.get("search_docstrings").and_then(|v| v.as_bool()).unwrap_or(true);
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100) as usize;
+    let query_str = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let kind_filter = args
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(|k| k.to_lowercase());
+    let is_regex = args
+        .get("is_regex")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let search_docstrings = args
+        .get("search_docstrings")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .min(100) as usize;
 
     let predicate = SearchPredicate::parse(query_str, is_regex);
     let interner = state.pipeline.interner();
@@ -390,7 +408,10 @@ fn find_symbol_id(state: &McpState, symbol_name: &str) -> Option<tarkik_core::Sy
 }
 
 fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let file_path = args.get("file_path").and_then(|v| v.as_str()).unwrap_or_default();
+    let file_path = args
+        .get("file_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let normalized = file_path.replace('\\', "/");
 
     let found = state.summary.files.iter().find(|f| {
@@ -438,7 +459,10 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
 }
 
 fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let symbol_name = args.get("symbol_name").and_then(|v| v.as_str()).unwrap_or_default();
+    let symbol_name = args
+        .get("symbol_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let interner = state.pipeline.interner();
     let symbol_table = state.pipeline.symbol_table();
 
@@ -474,27 +498,41 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
         let name_str = interner.resolve(rec.name).unwrap_or_default();
         let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
 
-        let callers: Vec<Value> = state.graph.get_callers(rec.id).iter().map(|c| {
-            let caller_name = state.graph.get_node(c.target)
-                .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
-                .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
-            json!({
-                "symbol_id": c.target.as_u64(),
-                "name": caller_name,
-                "relationship": c.relationship.as_str(),
+        let callers: Vec<Value> = state
+            .graph
+            .get_callers(rec.id)
+            .iter()
+            .map(|c| {
+                let caller_name = state
+                    .graph
+                    .get_node(c.target)
+                    .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
+                    .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
+                json!({
+                    "symbol_id": c.target.as_u64(),
+                    "name": caller_name,
+                    "relationship": c.relationship.as_str(),
+                })
             })
-        }).collect();
+            .collect();
 
-        let callees: Vec<Value> = state.graph.get_callees(rec.id).iter().map(|c| {
-            let callee_name = state.graph.get_node(c.target)
-                .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
-                .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
-            json!({
-                "symbol_id": c.target.as_u64(),
-                "name": callee_name,
-                "relationship": c.relationship.as_str(),
+        let callees: Vec<Value> = state
+            .graph
+            .get_callees(rec.id)
+            .iter()
+            .map(|c| {
+                let callee_name = state
+                    .graph
+                    .get_node(c.target)
+                    .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
+                    .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
+                json!({
+                    "symbol_id": c.target.as_u64(),
+                    "name": callee_name,
+                    "relationship": c.relationship.as_str(),
+                })
             })
-        }).collect();
+            .collect();
 
         matches.push(json!({
             "symbol_id": rec.id.as_u64(),
@@ -532,23 +570,39 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
 }
 
 fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let symbol_name = args.get("symbol_name").and_then(|v| v.as_str()).unwrap_or_default();
-    let direction = args.get("direction").and_then(|v| v.as_str()).unwrap_or("callees");
-    let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 5) as usize;
+    let symbol_name = args
+        .get("symbol_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let direction = args
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .unwrap_or("callees");
+    let max_depth = args
+        .get("max_depth")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(2)
+        .clamp(1, 5) as usize;
 
     let interner = state.pipeline.interner();
 
     // Locate initial root symbol with O(1) fast-path
     let root_id = match find_symbol_id(state, symbol_name) {
         Some(id) => id,
-        None => return Ok(CallToolResult::error(format!("Symbol '{symbol_name}' not found."))),
+        None => {
+            return Ok(CallToolResult::error(format!(
+                "Symbol '{symbol_name}' not found."
+            )))
+        }
     };
 
     let mut hops_data = Vec::new();
 
     let collect_hops = |hops: Vec<TraversalHop>, dir_label: &str, hops_data: &mut Vec<Value>| {
         for hop in hops {
-            let sym_name = state.graph.get_node(hop.symbol_id)
+            let sym_name = state
+                .graph
+                .get_node(hop.symbol_id)
                 .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
                 .unwrap_or_else(|| format!("sym#{}", hop.symbol_id.as_u64()));
             hops_data.push(json!({
@@ -583,12 +637,19 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
 }
 
 fn handle_dependencies(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let symbol_name = args.get("symbol_name").and_then(|v| v.as_str()).unwrap_or_default();
+    let symbol_name = args
+        .get("symbol_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let interner = state.pipeline.interner();
 
     let root_id = match find_symbol_id(state, symbol_name) {
         Some(id) => id,
-        None => return Ok(CallToolResult::error(format!("Symbol '{symbol_name}' not found."))),
+        None => {
+            return Ok(CallToolResult::error(format!(
+                "Symbol '{symbol_name}' not found."
+            )))
+        }
     };
 
     let callees = state.graph.get_callees(root_id);
@@ -619,9 +680,18 @@ fn handle_dependencies(state: &McpState, args: &Value) -> Result<CallToolResult>
 }
 
 fn handle_source_code(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let file_path = args.get("file_path").and_then(|v| v.as_str()).unwrap_or_default();
-    let start_line = args.get("start_line").and_then(|v| v.as_u64()).map(|l| l as usize);
-    let end_line = args.get("end_line").and_then(|v| v.as_u64()).map(|l| l as usize);
+    let file_path = args
+        .get("file_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let start_line = args
+        .get("start_line")
+        .and_then(|v| v.as_u64())
+        .map(|l| l as usize);
+    let end_line = args
+        .get("end_line")
+        .and_then(|v| v.as_u64())
+        .map(|l| l as usize);
 
     // Validate path defense against traversal
     let canonical = match validate_repo_path(&state.root_path, Path::new(file_path)) {
@@ -630,7 +700,10 @@ fn handle_source_code(state: &McpState, args: &Value) -> Result<CallToolResult> 
     };
 
     if !canonical.is_file() {
-        return Ok(CallToolResult::error(format!("File '{}' does not exist.", file_path)));
+        return Ok(CallToolResult::error(format!(
+            "File '{}' does not exist.",
+            file_path
+        )));
     }
 
     let content = match std::fs::read_to_string(&canonical) {
@@ -687,9 +760,20 @@ fn handle_analysis_status(state: &McpState, _args: &Value) -> Result<CallToolRes
 }
 
 fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let query_str = args.get("query").and_then(|v| v.as_str()).unwrap_or_default();
-    let max_tokens = args.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4000).clamp(50, 16000) as usize;
-    let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 4) as usize;
+    let query_str = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let max_tokens = args
+        .get("max_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(4000)
+        .clamp(50, 16000) as usize;
+    let max_depth = args
+        .get("max_depth")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(2)
+        .clamp(1, 4) as usize;
 
     let mut needed_paths = std::collections::HashSet::new();
     if let Ok(docs) = state.search_index.search(query_str, 20) {
@@ -747,18 +831,35 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
 }
 
 fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> {
-    let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or_default();
+    let pattern = args
+        .get("pattern")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let path_filter = args.get("path_filter").and_then(|v| v.as_str());
-    let case_sensitive = args.get("case_sensitive").and_then(|v| v.as_bool()).unwrap_or(false);
-    let max_matches = args.get("max_matches").and_then(|v| v.as_u64()).unwrap_or(50).min(200) as usize;
+    let case_sensitive = args
+        .get("case_sensitive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let max_matches = args
+        .get("max_matches")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50)
+        .min(200) as usize;
 
     if pattern.is_empty() {
         return Ok(CallToolResult::error("Search pattern cannot be empty."));
     }
 
-    let regex = match RegexBuilder::new(pattern).case_insensitive(!case_sensitive).build() {
+    let regex = match RegexBuilder::new(pattern)
+        .case_insensitive(!case_sensitive)
+        .build()
+    {
         Ok(re) => re,
-        Err(e) => return Ok(CallToolResult::error(format!("Invalid regex pattern '{pattern}': {e}"))),
+        Err(e) => {
+            return Ok(CallToolResult::error(format!(
+                "Invalid regex pattern '{pattern}': {e}"
+            )))
+        }
     };
 
     let mut matches = Vec::new();
@@ -814,7 +915,11 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
 fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let symbol_name = args.get("symbol_name").and_then(|v| v.as_str());
     let file_path = args.get("file_path").and_then(|v| v.as_str());
-    let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(5).min(20) as usize;
+    let max_depth = args
+        .get("max_depth")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(5)
+        .min(20) as usize;
 
     let analyzer = ImpactAnalyzer::new(
         &state.graph,
@@ -827,12 +932,16 @@ fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallTo
     if let Some(sym) = symbol_name {
         match analyzer.analyze_symbol_by_name(sym, max_depth) {
             Ok(report) => Ok(CallToolResult::json(&report)?),
-            Err(e) => Ok(CallToolResult::error(format!("Impact analysis failed: {e}"))),
+            Err(e) => Ok(CallToolResult::error(format!(
+                "Impact analysis failed: {e}"
+            ))),
         }
     } else if let Some(path) = file_path {
         match analyzer.analyze_file(path, max_depth) {
             Ok(report) => Ok(CallToolResult::json(&report)?),
-            Err(e) => Ok(CallToolResult::error(format!("Impact analysis failed: {e}"))),
+            Err(e) => Ok(CallToolResult::error(format!(
+                "Impact analysis failed: {e}"
+            ))),
         }
     } else {
         Ok(CallToolResult::error(

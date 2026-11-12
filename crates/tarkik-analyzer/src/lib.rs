@@ -1,0 +1,28 @@
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+//! # Tarkik Static Analyzer
+//!
+//! Static Code Analysis, Memory Optimization, and Compiler Diagnostics Subsystem for **Tarkik Engine**.
+//! Implements the 12 core static analysis and compiler optimization preferences:
+//! 1. **Memory Allocation:** Detects repeated buffer allocations in loops.
+//! 2. **Excessive Cloning:** Recommends borrowing `&T` or `Cow<'a, T>`.
+//! 3. **Heap Allocation:** Recommends stack arrays or `SmallVec`.
+//! 4. **Slow Loops:** Recommends iterators to avoid bounds checking and enable autovectorization.
+//! 5. **Repeated Calculations:** Recommends hoisting and memoization.
+//! 6. **Excessive Copying:** Recommends references and slices over pass-by-value.
+//! 7. **Cache Locality:** Identifies nested pointer indirection.
+//! 8. **Dynamic Dispatch:** Recommends static dispatch via generics and `impl Trait`.
+//! 9. **Excessive Synchronization:** Recommends `RwLock` or `ArcSwap` for read-heavy workloads.
+//! 10. **Memory Leaks:** Flags `Box::leak` and `mem::forget`.
+//! 11. **Slow Functions:** Highlights high-complexity monolithic functions and recursive cycles.
+//! 12. **Large Binary:** Flags heavy monomorphization bloat across generic functions.
+
+pub mod engine;
+pub mod rules;
+pub mod types;
+pub mod visitor;
+
+// Re-exports
+pub use engine::StaticAnalyzer;
+pub use types::{AnalysisReport, DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};

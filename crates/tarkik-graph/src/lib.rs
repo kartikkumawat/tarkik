@@ -38,4 +38,3 @@ pub use edge::{CompactEdge, GraphEdge, TraversalHop};
 pub use error::{GraphError, GraphResult};
 pub use graph::TarkikGraph;
 pub use node::GraphNode;
-

@@ -1,7 +1,7 @@
 //! Relational schema definitions and initialization for SQLite WAL storage.
 
-use rusqlite::Connection;
 use crate::error::StorageResult;
+use rusqlite::Connection;
 
 /// SQL statements for initializing Tarkik persistence schema.
 pub const INIT_SCHEMA_SQL: &str = r#"
@@ -132,4 +132,3 @@ pub fn initialize_schema(conn: &Connection) -> StorageResult<()> {
     conn.execute_batch(INIT_SCHEMA_SQL)?;
     Ok(())
 }
-

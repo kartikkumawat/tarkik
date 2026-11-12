@@ -26,9 +26,10 @@ pub mod types;
 // Re-exports
 pub use analyzer::ImpactAnalyzer;
 pub use error::{ImpactError, ImpactResult};
-pub use test_linkage::{detect_framework, format_batch_command, format_run_command, is_test_symbol};
+pub use test_linkage::{
+    detect_framework, format_batch_command, format_run_command, is_test_symbol,
+};
 pub use types::{
     AffectedTest, DownstreamFile, FileImpactReport, ImpactReport, ImpactSeverity, ImpactedCaller,
     TestFramework,
 };
-

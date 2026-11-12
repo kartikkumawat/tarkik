@@ -36,9 +36,11 @@ impl<'a> ReferenceResolver<'a> {
         // Step 1: Lexical Scope Ancestor Walk (Innermost to Global, O(1) indexed)
         let ancestors = scope_tree.ancestor_chain(reference.scope_id);
         for &ancestor_scope_id in &ancestors {
-            let in_scope = self
-                .symbol_table
-                .find_in_scope_by_name(reference.file_id, ancestor_scope_id, reference.name);
+            let in_scope = self.symbol_table.find_in_scope_by_name(
+                reference.file_id,
+                ancestor_scope_id,
+                reference.name,
+            );
             if in_scope.len() == 1 {
                 reference.resolve(in_scope[0], Confidence::Confirmed);
                 return;
@@ -134,10 +136,10 @@ impl<'a> ReferenceResolver<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tarkik_core::{FileId, Position, Span, StringInterner, SymbolKind, Visibility};
     use crate::reference::ReferenceKind;
     use crate::scope::ScopeKind;
     use crate::symbol_table::SymbolRecord;
+    use tarkik_core::{FileId, Position, Span, StringInterner, SymbolKind, Visibility};
 
     #[test]
     fn test_lexical_scope_resolution() {
