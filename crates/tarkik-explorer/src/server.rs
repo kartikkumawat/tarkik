@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use parking_lot::Mutex;
+use parking_lot::RwLock;
 use tracing::{info, warn};
 
 use crate::engine::ExplorerEngine;
@@ -48,7 +48,7 @@ impl ExplorerServer {
         let actual_addr = listener.local_addr()?;
 
         let shutdown = Arc::new(AtomicBool::new(false));
-        let sse_clients: Arc<Mutex<Vec<Sender<u64>>>> = Arc::new(Mutex::new(Vec::new()));
+        let sse_clients: Arc<RwLock<Vec<Sender<u64>>>> = Arc::new(RwLock::new(Vec::new()));
         let (req_tx, req_rx) = bounded::<TcpStream>(REQUEST_QUEUE_CAPACITY);
 
         let mut threads = Vec::with_capacity(WORKER_POOL_SIZE + 2);
@@ -145,7 +145,7 @@ impl ExplorerServer {
 
 fn run_watcher_loop(
     engine: &ExplorerEngine,
-    sse_clients: &Arc<Mutex<Vec<Sender<u64>>>>,
+    sse_clients: &Arc<RwLock<Vec<Sender<u64>>>>,
     shutdown: &AtomicBool,
 ) {
     let (fs_tx, fs_rx) = unbounded::<notify::Result<Event>>();
@@ -167,8 +167,9 @@ fn run_watcher_loop(
         return;
     }
 
+    let mut batch: Vec<PathBuf> = Vec::new();
     while !shutdown.load(Ordering::Relaxed) {
-        let mut batch: Vec<PathBuf> = Vec::new();
+        batch.clear();
         while let Ok(evt_res) = fs_rx.try_recv() {
             if let Ok(event) = evt_res {
                 if matches!(
@@ -199,15 +200,15 @@ fn run_watcher_loop(
     }
 }
 
-fn broadcast_sse(sse_clients: &Arc<Mutex<Vec<Sender<u64>>>>, rev: u64) {
-    let mut guard = sse_clients.lock();
+fn broadcast_sse(sse_clients: &Arc<RwLock<Vec<Sender<u64>>>>, rev: u64) {
+    let mut guard = sse_clients.write();
     guard.retain(|tx| tx.try_send(rev).is_ok());
 }
 
 fn handle_client(
     mut stream: TcpStream,
     engine: &ExplorerEngine,
-    sse_clients: &Arc<Mutex<Vec<Sender<u64>>>>,
+    sse_clients: &Arc<RwLock<Vec<Sender<u64>>>>,
     shutdown: &AtomicBool,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -413,11 +414,11 @@ fn handle_client(
 fn serve_sse(
     mut stream: TcpStream,
     initial_rev: u64,
-    sse_clients: &Arc<Mutex<Vec<Sender<u64>>>>,
+    sse_clients: &Arc<RwLock<Vec<Sender<u64>>>>,
     shutdown: &AtomicBool,
 ) {
     let rx: Receiver<u64> = {
-        let mut clients = sse_clients.lock();
+        let mut clients = sse_clients.write();
         if clients.len() >= MAX_SSE_CLIENTS {
             let _ = write_response(
                 &mut stream,
@@ -529,7 +530,7 @@ fn parse_query(query: &str) -> HashMap<String, String> {
         }
         let (k, v) = match pair.split_once('=') {
             Some((k, v)) => (percent_decode(k), percent_decode(v)),
-            None => (percent_decode(pair), String::new()),
+            None => (percent_decode(pair), String::default()),
         };
         if !k.is_empty() {
             map.insert(k, v);

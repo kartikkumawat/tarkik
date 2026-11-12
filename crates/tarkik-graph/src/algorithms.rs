@@ -103,7 +103,7 @@ pub fn detect_cycles(graph: &TarkikGraph) -> Vec<Vec<SymbolId>> {
                 // Check for self-loop
                 let has_self_loop = graph.get_callees(sym_id).iter().any(|e| e.target == sym_id);
                 if has_self_loop {
-                    cycles.push(vec![sym_id]);
+                    cycles.push(Vec::from([sym_id]));
                 }
             }
         }

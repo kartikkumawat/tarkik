@@ -20,7 +20,7 @@ pub struct AstOptimizationVisitor<'a> {
     source: &'a [u8],
     recursive_cycle_symbols: &'a HashSet<String>,
     loop_depth: usize,
-    current_function: Option<String>,
+    current_function: Option<&'a str>,
     calls_in_scope: HashMap<String, Vec<Node<'a>>>,
     suggestions: Vec<OptimizationSuggestion>,
 }
@@ -49,11 +49,11 @@ impl<'a> AstOptimizationVisitor<'a> {
 
         // 1. Function boundaries
         let is_function = kind == "function_item";
-        let previous_function = self.current_function.clone();
+        let previous_function = self.current_function;
 
         if is_function {
             if let Some(name_node) = node.child_by_field_name("name") {
-                self.current_function = Some(node_text(name_node, self.source).to_string());
+                self.current_function = Some(node_text(name_node, self.source));
             }
             self.calls_in_scope.clear();
         }
@@ -80,7 +80,7 @@ impl<'a> AstOptimizationVisitor<'a> {
         let cx = RuleContext {
             file_path: self.file_path,
             source: self.source,
-            current_function: self.current_function.clone(),
+            current_function: self.current_function,
             loop_depth: self.loop_depth,
             recursive_cycle_symbols: self.recursive_cycle_symbols,
         };
@@ -108,7 +108,7 @@ impl<'a> AstOptimizationVisitor<'a> {
             let cx = RuleContext {
                 file_path: self.file_path,
                 source: self.source,
-                current_function: self.current_function.clone(),
+                current_function: self.current_function,
                 loop_depth: self.loop_depth,
                 recursive_cycle_symbols: self.recursive_cycle_symbols,
             };

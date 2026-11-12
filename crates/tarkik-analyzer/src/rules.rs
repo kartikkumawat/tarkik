@@ -15,7 +15,7 @@ pub struct RuleContext<'a> {
     /// Raw source code bytes.
     pub source: &'a [u8],
     /// Current enclosing function name if inside a function declaration.
-    pub current_function: Option<String>,
+    pub current_function: Option<&'a str>,
     /// Current nesting depth of loops (`for`, `while`, `loop`).
     pub loop_depth: usize,
     /// Functions that are involved in recursive cycles according to Tarkik call graph.
@@ -45,8 +45,8 @@ fn make_suggestion(
     severity: DiagnosticSeverity,
     node: Node<'_>,
     cx: &RuleContext<'_>,
-    message: String,
-    recommended_fix: String,
+    message: &str,
+    recommended_fix: &str,
 ) -> OptimizationSuggestion {
     let start = node.start_position();
     let end = node.end_position();
@@ -60,9 +60,9 @@ fn make_suggestion(
         start_col: start.column + 1,
         end_line: end.row + 1,
         end_col: end.column + 1,
-        enclosing_symbol: cx.current_function.clone(),
-        message,
-        recommended_fix,
+        enclosing_symbol: cx.current_function.map(str::to_string),
+        message: message.to_string(),
+        recommended_fix: recommended_fix.to_string(),
         confidence: Confidence::Confirmed,
         snippet: make_snippet(node, cx.source),
     }
@@ -92,8 +92,8 @@ pub fn check_allocation_in_loop(
                     DiagnosticSeverity::Warning,
                     node,
                     cx,
-                    format!("Repeated heap allocation via `{func_name}()` inside loop body."),
-                    "Hoist allocation outside the loop and call `.clear()` before each iteration to reuse existing buffer capacity.".to_string(),
+                    &format!("Repeated heap allocation via `{func_name}()` inside loop body."),
+                    "Hoist allocation outside the loop and call `.clear()` before each iteration to reuse existing buffer capacity.",
                 ));
             }
         }
@@ -107,8 +107,8 @@ pub fn check_allocation_in_loop(
                     DiagnosticSeverity::Warning,
                     node,
                     cx,
-                    "Repeated `vec![...]` allocation inside loop body.".to_string(),
-                    "Allocate a reusable vector outside the loop and clear/extend it to eliminate continuous allocator pressure.".to_string(),
+                    "Repeated `vec![...]` allocation inside loop body.",
+                    "Allocate a reusable vector outside the loop and clear/extend it to eliminate continuous allocator pressure.",
                 ));
             }
         }
@@ -135,8 +135,8 @@ pub fn check_excessive_cloning(
                                     DiagnosticSeverity::Suggestion,
                                     node,
                                     cx,
-                                    "Explicit `.clone()` call creates an independent heap copy.".to_string(),
-                                    "Prefer borrowing `&T` or wrapping with `std::borrow::Cow<'a, T>` if mutation is rare.".to_string(),
+                                    "Explicit `.clone()` call creates an independent heap copy.",
+                                    "Prefer borrowing `&T` or wrapping with `std::borrow::Cow<'a, T>` if mutation is rare.",
                                 ));
                             }
                         }
@@ -174,8 +174,8 @@ pub fn check_stack_storage(
                                 DiagnosticSeverity::Suggestion,
                                 node,
                                 cx,
-                                format!("Heap boxing of primitive value `{arg_txt}` via `Box::new`."),
-                                "Keep primitive types on the stack or pass by value directly (primitives implement Copy).".to_string(),
+                                &format!("Heap boxing of primitive value `{arg_txt}` via `Box::new`."),
+                                "Keep primitive types on the stack or pass by value directly (primitives implement Copy).",
                             ));
                         }
                     }
@@ -202,8 +202,8 @@ pub fn check_slow_loops(
                         DiagnosticSeverity::Suggestion,
                         node,
                         cx,
-                        "Indexed loop over `0..collection.len()` incurs boundary checks on every access.".to_string(),
-                        "Use idiomatic iterators `for item in &collection` or `.iter().enumerate()` to eliminate bounds checking and enable autovectorization.".to_string(),
+                        "Indexed loop over `0..collection.len()` incurs boundary checks on every access.",
+                        "Use idiomatic iterators `for item in &collection` or `.iter().enumerate()` to eliminate bounds checking and enable autovectorization.",
                     ));
                 }
             }
@@ -231,8 +231,8 @@ pub fn check_repeated_calculations(
                 DiagnosticSeverity::Suggestion,
                 first_node,
                 cx,
-                format!("Expression `{expr}` is calculated {} times within the same function scope.", nodes.len()),
-                "Hoist repeated calculations into a local binding `let cached = ...` to avoid redundant compute.".to_string(),
+                &format!("Expression `{expr}` is calculated {} times within the same function scope.", nodes.len()),
+                "Hoist repeated calculations into a local binding `let cached = ...` to avoid redundant compute.",
             ));
         }
     }
@@ -258,8 +258,8 @@ pub fn check_excessive_copying(
                                 DiagnosticSeverity::Suggestion,
                                 param,
                                 cx,
-                                "Function parameter takes owned `String` by value.".to_string(),
-                                "Replace `String` with string slice `&str` unless the function requires ownership transfer.".to_string(),
+                                "Function parameter takes owned `String` by value.",
+                                "Replace `String` with string slice `&str` unless the function requires ownership transfer.",
                             ));
                         } else if type_str.starts_with("Vec<") {
                             let inner = type_str
@@ -272,8 +272,8 @@ pub fn check_excessive_copying(
                                 DiagnosticSeverity::Suggestion,
                                 param,
                                 cx,
-                                format!("Function parameter takes owned `Vec<{inner}>` by value."),
-                                format!("Replace `Vec<{inner}>` with borrowed slice `&[{inner}]` to avoid caller cloning/allocation."),
+                                &format!("Function parameter takes owned `Vec<{inner}>` by value."),
+                                &format!("Replace `Vec<{inner}>` with borrowed slice `&[{inner}]` to avoid caller cloning/allocation."),
                             ));
                         }
                     }
@@ -298,8 +298,8 @@ pub fn check_cache_locality(
                 DiagnosticSeverity::Warning,
                 node,
                 cx,
-                format!("Nested pointer indirection `{type_txt}` degrades CPU cache line efficiency."),
-                "Flatten nested pointer indirection into contiguous memory layouts or index-based arena storage.".to_string(),
+                &format!("Nested pointer indirection `{type_txt}` degrades CPU cache line efficiency."),
+                "Flatten nested pointer indirection into contiguous memory layouts or index-based arena storage.",
             ));
         }
     }
@@ -319,8 +319,8 @@ pub fn check_dynamic_dispatch(
             DiagnosticSeverity::Suggestion,
             node,
             cx,
-            format!("Dynamic dispatch via `{dyn_txt}` prevents compiler inlining and devirtualization."),
-            "Consider static dispatch via generic parameters (`T: Trait`) or `impl Trait` for zero-cost abstractions.".to_string(),
+            &format!("Dynamic dispatch via `{dyn_txt}` prevents compiler inlining and devirtualization."),
+            "Consider static dispatch via generic parameters (`T: Trait`) or `impl Trait` for zero-cost abstractions.",
         ));
     }
 }
@@ -340,8 +340,8 @@ pub fn check_excessive_synchronization(
                 DiagnosticSeverity::Suggestion,
                 node,
                 cx,
-                "Exclusive `Mutex` blocks concurrent readers.".to_string(),
-                "Consider `parking_lot::RwLock` or `arc_swap::ArcSwap` if reads outnumber writes to eliminate lock contention.".to_string(),
+                "Exclusive `Mutex` blocks concurrent readers.",
+                "Consider `parking_lot::RwLock` or `arc_swap::ArcSwap` if reads outnumber writes to eliminate lock contention.",
             ));
         }
     }
@@ -363,8 +363,8 @@ pub fn check_memory_leaks(
                     DiagnosticSeverity::Warning,
                     node,
                     cx,
-                    "Explicit memory leak via `Box::leak`.".to_string(),
-                    "Ensure leaked references are bounded or investigate scoped arenas/lifetimes to prevent unbounded process growth.".to_string(),
+                    "Explicit memory leak via `Box::leak`.",
+                    "Ensure leaked references are bounded or investigate scoped arenas/lifetimes to prevent unbounded process growth.",
                 ));
             } else if func_name == "std::mem::forget" || func_name == "mem::forget" {
                 out.push(make_suggestion(
@@ -373,8 +373,8 @@ pub fn check_memory_leaks(
                     DiagnosticSeverity::Warning,
                     node,
                     cx,
-                    "`std::mem::forget` suppresses destructor execution, risking resource leaks.".to_string(),
-                    "Verify resource ownership and prefer `ManuallyDrop` or explicit teardown instead of raw `forget`.".to_string(),
+                    "`std::mem::forget` suppresses destructor execution, risking resource leaks.",
+                    "Verify resource ownership and prefer `ManuallyDrop` or explicit teardown instead of raw `forget`.",
                 ));
             }
         }
@@ -397,8 +397,8 @@ pub fn check_slow_functions(
                     DiagnosticSeverity::Warning,
                     node,
                     cx,
-                    format!("Function `{fn_name}` is involved in a strongly connected recursive cycle."),
-                    "Profile call stack with `perf` / `cargo flamegraph` and consider tail-call or iterative stack transformations.".to_string(),
+                    &format!("Function `{fn_name}` is involved in a strongly connected recursive cycle."),
+                    "Profile call stack with `perf` / `cargo flamegraph` and consider tail-call or iterative stack transformations.",
                 ));
             }
 
@@ -413,8 +413,8 @@ pub fn check_slow_functions(
                     DiagnosticSeverity::Suggestion,
                     node,
                     cx,
-                    format!("Monolithic function `{fn_name}` spans {line_count} lines."),
-                    "Decompose into smaller, cohesive helper functions to improve instruction cache locality and compiler optimization.".to_string(),
+                    &format!("Monolithic function `{fn_name}` spans {line_count} lines."),
+                    "Decompose into smaller, cohesive helper functions to improve instruction cache locality and compiler optimization.",
                 ));
             }
         }
@@ -440,8 +440,8 @@ pub fn check_large_binary(
                         DiagnosticSeverity::Suggestion,
                         node,
                         cx,
-                        format!("Function `{fn_name}` has {count} generic type parameters, causing extensive monomorphization bloat."),
-                        "Factor non-generic logic into an internal helper function or apply `#[inline(never)]` to cold paths to reduce binary size.".to_string(),
+                        &format!("Function `{fn_name}` has {count} generic type parameters, causing extensive monomorphization bloat."),
+                        "Factor non-generic logic into an internal helper function or apply `#[inline(never)]` to cold paths to reduce binary size.",
                     ));
                 }
             }

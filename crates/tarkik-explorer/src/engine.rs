@@ -190,7 +190,7 @@ impl ExplorerEngine {
                     line_count: count_source_lines(&source),
                     content: Arc::from(source),
                     tree: None,
-                    imports: Vec::new(),
+                    imports: Vec::default(),
                     syntax_errors_count: 0,
                     semantic: None,
                     details: tarkik_semantic::RichFileDetails {
@@ -198,7 +198,7 @@ impl ExplorerEngine {
                         ..Default::default()
                     },
                     schemas,
-                    db_operations: Vec::new(),
+                    db_operations: Vec::default(),
                 });
             }
         }
@@ -385,7 +385,7 @@ impl ExplorerEngine {
                         line_count: count_source_lines(&content),
                         content: Arc::from(content),
                         tree: None,
-                        imports: Vec::new(),
+                        imports: Vec::default(),
                         syntax_errors_count: 0,
                         semantic: None,
                         details: tarkik_semantic::RichFileDetails {
@@ -393,7 +393,7 @@ impl ExplorerEngine {
                             ..Default::default()
                         },
                         schemas,
-                        db_operations: Vec::new(),
+                        db_operations: Vec::default(),
                     },
                 );
                 continue;
@@ -423,7 +423,7 @@ impl ExplorerEngine {
             } else {
                 let new_id = FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed));
                 path_to_id.insert(rel.clone(), new_id);
-                (new_id, None, Vec::new())
+                (new_id, None, Vec::default())
             };
 
             let parsed: ParsedFile = match parser.parse_incremental(&content, old_tree.as_ref()) {
@@ -1771,8 +1771,8 @@ fn detect_roots_and_entrypoints(
         let file_name = file_short_name(&file.relative_path).to_ascii_lowercase();
 
         let mut score: u32 = 0;
-        let mut reasons: Vec<&str> = Vec::new();
-        let mut hints: Vec<EntrySymbolHint> = Vec::new();
+        let mut reasons: Vec<&str> = Vec::with_capacity(4);
+        let mut hints: Vec<EntrySymbolHint> = Vec::with_capacity(4);
 
         if matches!(
             file_name.as_str(),
@@ -1914,7 +1914,7 @@ fn detect_roots_and_entrypoints(
                         language: lang.display_name().to_string(),
                         reason: "indexed source file".to_string(),
                         score: 1,
-                        entry_symbols: Vec::new(),
+                        entry_symbols: Vec::default(),
                     });
                 }
             }

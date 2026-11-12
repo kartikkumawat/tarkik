@@ -35,29 +35,22 @@ impl SearchPredicate {
         }
 
         // 2. Boolean OR detection ("foo OR bar", "foo || bar", "foo | bar")
-        if trimmed.contains(" OR ")
-            || trimmed.contains(" || ")
-            || (trimmed.contains('|') && !trimmed.contains('\\'))
-        {
-            let terms: Vec<String> = if trimmed.contains(" OR ") {
-                trimmed
-                    .split(" OR ")
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            } else if trimmed.contains(" || ") {
-                trimmed
-                    .split(" || ")
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            } else {
-                trimmed
-                    .split('|')
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            };
+        let or_delimiter = if trimmed.contains(" OR ") {
+            Some(" OR ")
+        } else if trimmed.contains(" || ") {
+            Some(" || ")
+        } else if trimmed.contains('|') && !trimmed.contains('\\') {
+            Some("|")
+        } else {
+            None
+        };
+
+        if let Some(delim) = or_delimiter {
+            let terms: Vec<String> = trimmed
+                .split(delim)
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
 
             if terms.len() > 1 {
                 return Self::OrTerms(terms);
@@ -65,20 +58,20 @@ impl SearchPredicate {
         }
 
         // 3. Boolean AND detection ("foo AND bar", "foo && bar")
-        if trimmed.contains(" AND ") || trimmed.contains(" && ") {
-            let terms: Vec<String> = if trimmed.contains(" AND ") {
-                trimmed
-                    .split(" AND ")
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            } else {
-                trimmed
-                    .split(" && ")
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            };
+        let and_delimiter = if trimmed.contains(" AND ") {
+            Some(" AND ")
+        } else if trimmed.contains(" && ") {
+            Some(" && ")
+        } else {
+            None
+        };
+
+        if let Some(delim) = and_delimiter {
+            let terms: Vec<String> = trimmed
+                .split(delim)
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
 
             if terms.len() > 1 {
                 return Self::AndTerms(terms);

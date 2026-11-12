@@ -255,10 +255,10 @@ pub fn extract_rich_file_details(
             {
                 extract_control_flow(fn_node, source, lang)
             } else {
-                Vec::new()
+                Vec::default()
             }
         } else {
-            Vec::new()
+            Vec::default()
         };
 
         // Prefer symbol_table record line bounds
@@ -443,7 +443,7 @@ fn extract_control_flow(
                     next_branch_depth = branch_depth.saturating_add(1);
                 }
                 "case_clause" => {
-                    let mut pat_parts = Vec::new();
+                    let mut pat_parts = Vec::with_capacity(2);
                     let mut cursor = node.walk();
                     for child in node.children(&mut cursor) {
                         let ck = child.kind();

@@ -20,10 +20,11 @@ pub struct ParserPool {
 impl ParserPool {
     /// Initializes a new parser pool with support for all languages in the registry.
     pub fn new(registry: Arc<LanguageRegistry>) -> Self {
-        let mut pools = HashMap::new();
-        for lang in registry.supported_languages() {
-            pools.insert(lang, Mutex::new(Vec::new()));
-        }
+        let pools = registry
+            .supported_languages()
+            .into_iter()
+            .map(|lang| (lang, Mutex::new(Vec::new())))
+            .collect();
 
         Self { registry, pools }
     }
