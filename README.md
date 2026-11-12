@@ -5,7 +5,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
 [![Python](https://img.shields.io/badge/Python-3.10--3.14%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-green.svg)](https://modelcontextprotocol.io/)
-[![Tests](https://img.shields.io/badge/Tests-158%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
+[![Tests](https://img.shields.io/badge/Tests-166%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 Tarkik (from Sanskrit *Tārkik*, meaning *Logical / Analytical Reasoner*) is an industrial-grade code intelligence and knowledge graph engine designed for large-scale software repositories. Built in high-performance Rust by **Kartik Kumawat** with zero-overhead Python bindings and standard Model Context Protocol (MCP) server support, Tarkik transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
@@ -17,6 +17,7 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 ## Key Highlights & Performance
 
 - **C-Level Performance & PGO Pipeline:** Profile-Guided Optimization (PGO) paired with single-codegen-unit Fat LTO increases ingestion throughput to **214,709 lines/sec** (+79.9%) and reduces reference resolution latency to **11.80 ms** (3.8x speedup), all within a stripped **11.0 MB** executable.
+- **Interactive Workflow & Schema Explorer (`tarkik ui`):** Pure-Rust loopback HTTP/SSE browser UI featuring a GitHub-Workflow-style layered call graph with cursor-anchored zoom/pan, minimap, root switching, function parameters & defaults, passed call-site arguments, control-flow conditions, ORM/SQL schema expectations, and offline HTML snapshot export.
 - **Deep Static Code & Memory Audit (`tarkik audit`):** 12 automated compiler rules detect buffer reallocations, excessive cloning, primitive heap boxing, bounds check overhead, and lock contention in **423 ms** across 31,500+ LOC with automated health scoring ($0.0 \dots 100.0$).
 - **Blazing Ingestion Throughput:** Scans, hashes (BLAKE3), parses (Tree-sitter), and semantically indexes repositories at **36,000+ lines/sec** (~180 files/sec) in baseline dev mode and **208,000+ lines/sec** in release mode. Verified on a real-world 26,131-line production backend in **814.83 ms**.
 - **98.5% LLM Token Reduction:** Replaces brute-force full-file reading with precision 5-tier progressive context retrieval (Levels 1–5), reducing typical agent context consumption from 75,000+ tokens to **under 1,200 tokens**.
@@ -40,6 +41,9 @@ End users and AI assistants can run **Tarkik** directly using pre-compiled stand
 
    # Run change impact analysis
    .\tarkik.exe impact save_snapshot "D:\path\to\repo"
+
+   # Launch live browser workflow & schema explorer from an entrypoint file
+   .\tarkik.exe ui "D:\path\to\repo" --root-file src/main.py
 
    # Point Cursor / Claude Desktop MCP config directly to tarkik-mcp.exe
    .\tarkik-mcp.exe "D:\path\to\repo" --persist
@@ -67,12 +71,13 @@ Comprehensive documentation is available in [`docs/`](docs/):
 
 | Guide | Target Audience | Key Contents |
 | :--- | :--- | :--- |
-| [**Technical Specification & Blueprint**](docs/architecture/technical_specification.md) | Systems Architects & Engineers | Complete 10-phase architecture specification, memory layout, and production invariants. |
+| [**Technical Specification & Blueprint**](docs/architecture/technical_specification.md) | Systems Architects & Engineers | Complete 12-phase architecture specification, memory layout, and production invariants. |
 | [**Salon Backend Production Audit Report**](docs/testing/production_audit/salon_backend_production_audit_report.md) | QA & Platform Engineers | Live validation across 26,131 LOC, 123 files, auth flow tracing, and E.164 phone normalization audit. |
-| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `impact` subcommand, and GitHub Actions CI workflow. |
+| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and GitHub Actions CI workflow. |
+| [**Workflow & Schema Explorer Guide (`tarkik ui`)**](docs/guides/explorer_ui_guide.md) | Human Developers & Architects | Interactive DAG navigation, function defaults/args/conditions inspector, DB schema view, HTTP/SSE API, and HTML export. |
 | [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | All 11 tools, parameter tuning matrix, token budgets, and system prompt directives. |
 | [**Python SDK & PEP 703 Guide**](docs/guides/python_integration_guide.md) | Python Developers & AI Pipelines | Maturin wheel building, Python API, LangChain tools, and multi-core parallelism. |
-| [**Master Task Status & Test Matrix**](docs/testing/task_and_test_matrix.md) | Engineering Team | Master verification matrix tracking all 139 passing unit and integration tests. |
+| [**Master Task Status & Test Matrix**](docs/testing/task_and_test_matrix.md) | Engineering Team | Master verification matrix tracking all 166 passing unit and integration tests. |
 
 ---
 
@@ -112,14 +117,14 @@ Level 5: Evidence & Source Code
 tarkik/
 ├── Cargo.toml
 ├── apps/
-│   ├── tarkik-cli/         # Developer CLI interface (scanning, impact analysis, code audit)
+│   ├── tarkik-cli/         # Developer CLI interface (scanning, impact analysis, code audit, browser UI)
 │   └── tarkik-mcp/         # Model Context Protocol (MCP) server for AI assistants (11 tools)
 ├── crates/
 │   ├── tarkik-core/        # Fundamental domain types (SymbolId, Span, Confidence, StringInterner)
 │   ├── tarkik-filesystem/  # Multi-threaded filesystem scanner (ignore), streaming BLAKE3 hasher
 │   ├── tarkik-language/    # Language registry & CST grammars (Rust, Python)
 │   ├── tarkik-parser/      # Tree-sitter ParserPool, iterative AST walker, heap recursion guards
-│   ├── tarkik-semantic/    # Scope trees, multi-indexed SymbolTable, reference resolution
+│   ├── tarkik-semantic/    # Scope trees, SymbolTable, resolution, function details & DB/SQL extraction
 │   ├── tarkik-graph/       # Petgraph StableGraph backend, compact reverse adjacency, cycle detection
 │   ├── tarkik-storage/     # rusqlite WAL persistence, Zstandard L7 snapshots (~90% compression)
 │   ├── tarkik-incremental/ # Salsa incremental runtime, dirty-subtree edits, early-cutoff engine
@@ -255,6 +260,15 @@ Evaluates zero-cost Rust abstractions (loop allocations, excessive cloning, prim
 cargo run -p tarkik-cli -- impact save_snapshot <path_to_repo>
 ```
 
+### Interactive Workflow & Database Schema Explorer (`tarkik ui`)
+```bash
+# Live browser UI with auto-reload SSE file watching
+cargo run -p tarkik-cli -- ui <path_to_repo> --root-file src/main.py
+
+# Export standalone single-file HTML workflow snapshot
+cargo run -p tarkik-cli -- ui <path_to_repo> --root-file src/main.rs --export-html workflow.html
+```
+
 ### Profile-Guided Optimization (PGO) Build Pipeline
 ```bash
 # Automated 5-phase PGO pipeline with llvm-profdata and Fat LTO
@@ -290,9 +304,11 @@ RECOMMENDED TEST COMMAND:
 - **Technical Specification & Systems Blueprint:** [docs/architecture/technical_specification.md](docs/architecture/technical_specification.md)
 - **Salon Backend Production Audit Report:** [docs/testing/production_audit/salon_backend_production_audit_report.md](docs/testing/production_audit/salon_backend_production_audit_report.md)
 - **CLI Developer & Operator Guide:** [docs/guides/cli_usage_guide.md](docs/guides/cli_usage_guide.md)
+- **Workflow & Schema Explorer Guide (`tarkik ui`):** [docs/guides/explorer_ui_guide.md](docs/guides/explorer_ui_guide.md)
 - **MCP Server & AI Agent Integration Guide:** [docs/guides/mcp_usage_guide.md](docs/guides/mcp_usage_guide.md)
 - **Python SDK & PEP 703 Free-Threaded Guide:** [docs/guides/python_integration_guide.md](docs/guides/python_integration_guide.md)
-- **Master Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md) (158 passing tests)
+- **Master Task Status & Test Cases Matrix:** [docs/testing/task_and_test_matrix.md](docs/testing/task_and_test_matrix.md) (166 passing tests)
+- **Product Backlog:** [docs/BACKLOG.md](docs/BACKLOG.md)
 - **Architecture Specification:** [docs/code_flow.md](docs/code_flow.md)
 - **Technical Design & Library Integration:** [docs/code_flow_tech.md](docs/code_flow_tech.md)
 - **Systems & Operational Workflows:** [docs/workflow.md](docs/workflow.md)
@@ -300,15 +316,16 @@ RECOMMENDED TEST COMMAND:
 ### Phase Verification Reports:
   - **Phase 1 (Filesystem & Ingestion):** [docs/testing/phase_1/phase_1_workload_testing_report.md](docs/testing/phase_1/phase_1_workload_testing_report.md)
   - **Phase 2 (Tree-sitter Parsing & Syntax):** [docs/testing/phase_2/phase_2_parsing_stress_report.md](docs/testing/phase_2/phase_2_parsing_stress_report.md)
-  - **Phase 3 (Semantics & Symbol Table):** [docs/testing/phase_3/phase_3_semantic_resolution_report.md](docs/testing/phase_3/phase_3_semantic_resolution_report.md)
+  - **Phase 3 (Semantics & Symbol Table):** [docs/testing/phase_3/phase_3_semantic_analysis_report.md](docs/testing/phase_3/phase_3_semantic_analysis_report.md)
   - **Phase 4 (Directed Call Graph & Cycles):** [docs/testing/phase_4/phase_4_graph_engine_report.md](docs/testing/phase_4/phase_4_graph_engine_report.md)
-  - **Phase 5 (Storage WAL & Zstd L7 Snapshots):** [docs/testing/phase_5/phase_5_storage_history_report.md](docs/testing/phase_5/phase_5_storage_history_report.md)
+  - **Phase 5 (Storage WAL & Zstd L7 Snapshots):** [docs/testing/phase_5/phase_5_storage_layer_report.md](docs/testing/phase_5/phase_5_storage_layer_report.md)
   - **Phase 6 (MCP Server & JSON-RPC Protocol):** [docs/testing/phase_6/phase_6_mcp_server_report.md](docs/testing/phase_6/phase_6_mcp_server_report.md)
-  - **Phase 7 (Salsa Incremental & Early Cutoff):** [docs/testing/phase_7/phase_7_incremental_runtime_report.md](docs/testing/phase_7/phase_7_incremental_runtime_report.md)
+  - **Phase 7 (Salsa Incremental & Early Cutoff):** [docs/testing/phase_7/phase_7_incremental_report.md](docs/testing/phase_7/phase_7_incremental_report.md)
   - **Phase 8 (Tantivy BM25 & Context Budget):** [docs/testing/phase_8/phase_8_search_and_context_report.md](docs/testing/phase_8/phase_8_search_and_context_report.md)
   - **Phase 9 (Python SDK & PEP 703 Free-Threaded):** [docs/testing/phase_9/phase_9_python_sdk_report.md](docs/testing/phase_9/phase_9_python_sdk_report.md)
   - **Phase 10 (Change Impact & Test Linkage):** [docs/testing/phase_10/phase_10_impact_analysis_report.md](docs/testing/phase_10/phase_10_impact_analysis_report.md)
   - **Phase 11 (High-Performance Compiler, PGO & Static Analysis):** [docs/testing/phase_11/phase_11_compiler_and_analyzer_report.md](docs/testing/phase_11/phase_11_compiler_and_analyzer_report.md)
+  - **Phase 12 (Interactive Browser Workflow & Database Explorer):** [docs/testing/phase_12/phase_12_workflow_explorer_report.md](docs/testing/phase_12/phase_12_workflow_explorer_report.md)
   - **Linux Python 3.11 & 3.14 Concurrency Benchmark:** [docs/testing/phase_11/linux_python311_314_testing_report.md](docs/testing/phase_11/linux_python311_314_testing_report.md)
 
 ---
