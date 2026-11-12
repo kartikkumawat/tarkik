@@ -1,16 +1,17 @@
-use std::path::{Component, Path, PathBuf};
 use crate::error::FilesystemError;
+use std::path::{Component, Path, PathBuf};
 
 /// Validates that `target_path` is strictly contained within `repo_root`.
 ///
 /// Prevents path traversal vulnerabilities (`../../etc/passwd` or malicious symlinks).
-pub fn validate_repo_path(repo_root: &Path, target_path: &Path) -> Result<PathBuf, FilesystemError> {
-    let canonical_root = repo_root
-        .canonicalize()
-        .map_err(|e| FilesystemError::Io {
-            path: repo_root.to_path_buf(),
-            source: e,
-        })?;
+pub fn validate_repo_path(
+    repo_root: &Path,
+    target_path: &Path,
+) -> Result<PathBuf, FilesystemError> {
+    let canonical_root = repo_root.canonicalize().map_err(|e| FilesystemError::Io {
+        path: repo_root.to_path_buf(),
+        source: e,
+    })?;
 
     // Combine or resolve target path
     let full_path = if target_path.is_absolute() {
@@ -29,12 +30,10 @@ pub fn validate_repo_path(repo_root: &Path, target_path: &Path) -> Result<PathBu
         }
     }
 
-    let canonical_target = full_path
-        .canonicalize()
-        .map_err(|e| FilesystemError::Io {
-            path: full_path,
-            source: e,
-        })?;
+    let canonical_target = full_path.canonicalize().map_err(|e| FilesystemError::Io {
+        path: full_path,
+        source: e,
+    })?;
 
     if !canonical_target.starts_with(&canonical_root) {
         return Err(FilesystemError::PathTraversal {
@@ -83,4 +82,3 @@ mod tests {
         assert!(result.is_err());
     }
 }
-

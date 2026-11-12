@@ -3,11 +3,11 @@
 //! Stores repeated identifiers (symbol names, types, package paths) exactly once in memory,
 //! returning compact 32-bit `StringId` integers that fit in a register and enable O(1) equality checks.
 
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
 
 const NUM_SHARDS: usize = 64;
 const SHARD_MASK: usize = NUM_SHARDS - 1;
@@ -19,7 +19,9 @@ const LOCAL_INDEX_MASK: u32 = (1 << LOCAL_INDEX_BITS) - 1;
 /// Encodes the shard index in the upper 6 bits and the local slot index in the lower 26 bits,
 /// supporting up to 67 million unique strings per shard (4.2 billion total).
 #[repr(transparent)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct StringId(pub u32);
 
 impl StringId {
@@ -162,7 +164,10 @@ impl StringInterner {
         let hash = Self::hash_str(s);
         let shard_idx = (hash as usize) & SHARD_MASK;
         let shard = self.shards[shard_idx].read();
-        shard.map.get(s).map(|&local_idx| StringId::from_parts(shard_idx, local_idx))
+        shard
+            .map
+            .get(s)
+            .map(|&local_idx| StringId::from_parts(shard_idx, local_idx))
     }
 
     /// Returns the total number of unique strings interned across all shards.
@@ -194,7 +199,10 @@ mod tests {
         let id2 = interner.intern("compute_total");
         let id3 = interner.intern("calculate_tax");
 
-        assert_eq!(id1, id2, "Identical strings must produce identical StringIds");
+        assert_eq!(
+            id1, id2,
+            "Identical strings must produce identical StringIds"
+        );
         assert_ne!(id1, id3, "Distinct strings must produce distinct StringIds");
 
         assert_eq!(interner.resolve(id1).as_deref(), Some("compute_total"));
@@ -225,4 +233,3 @@ mod tests {
         assert!(interner.len() <= 8 * 50);
     }
 }
-

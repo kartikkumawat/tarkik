@@ -1,6 +1,6 @@
+use crate::error::FilesystemError;
 use std::path::Path;
 use tarkik_core::RevisionId;
-use crate::error::FilesystemError;
 
 /// High-performance BLAKE3 content hasher for Tarkik Engine.
 pub struct ContentHasher;
@@ -41,8 +41,8 @@ impl ContentHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     #[test]
     fn test_hash_bytes_deterministic() {
@@ -65,4 +65,3 @@ mod tests {
         assert_eq!(rev, mem_rev);
     }
 }
-

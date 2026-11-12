@@ -1,8 +1,8 @@
 //! Symbol change detection, classification, and Salsa early-cutoff analysis.
 
+use serde::{Deserialize, Serialize};
 use tarkik_core::{FileId, StringInterner};
 use tarkik_semantic::SymbolRecord;
-use serde::{Deserialize, Serialize};
 use tree_sitter::Range;
 
 /// Classifies the semantic magnitude of a symbol alteration between edits.
@@ -106,9 +106,12 @@ pub fn diff_symbols_with_ranges(
 
             let body_modified = old.span != new.span
                 || changed_ranges.iter().any(|r| {
-                    (r.start_byte >= new.span.start.byte_offset && r.start_byte <= new.span.end.byte_offset)
-                        || (r.end_byte >= new.span.start.byte_offset && r.end_byte <= new.span.end.byte_offset)
-                        || (r.start_byte <= new.span.start.byte_offset && r.end_byte >= new.span.end.byte_offset)
+                    (r.start_byte >= new.span.start.byte_offset
+                        && r.start_byte <= new.span.end.byte_offset)
+                        || (r.end_byte >= new.span.start.byte_offset
+                            && r.end_byte <= new.span.end.byte_offset)
+                        || (r.start_byte <= new.span.start.byte_offset
+                            && r.end_byte >= new.span.end.byte_offset)
                 });
 
             let change_kind = if sig_changed || vis_changed || kind_changed {

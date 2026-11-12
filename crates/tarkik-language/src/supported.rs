@@ -67,10 +67,22 @@ mod tests {
 
     #[test]
     fn test_language_detection_from_extensions() {
-        assert_eq!(SupportedLanguage::from_extension("py"), Some(SupportedLanguage::Python));
-        assert_eq!(SupportedLanguage::from_extension("PYI"), Some(SupportedLanguage::Python));
-        assert_eq!(SupportedLanguage::from_extension("rs"), Some(SupportedLanguage::Rust));
-        assert_eq!(SupportedLanguage::from_extension("RS"), Some(SupportedLanguage::Rust));
+        assert_eq!(
+            SupportedLanguage::from_extension("py"),
+            Some(SupportedLanguage::Python)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("PYI"),
+            Some(SupportedLanguage::Python)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("rs"),
+            Some(SupportedLanguage::Rust)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("RS"),
+            Some(SupportedLanguage::Rust)
+        );
         assert_eq!(SupportedLanguage::from_extension("txt"), None);
         assert_eq!(SupportedLanguage::from_extension(""), None);
     }
@@ -88,4 +100,3 @@ mod tests {
         assert_eq!(SupportedLanguage::from_path(Path::new("Cargo.lock")), None);
     }
 }
-

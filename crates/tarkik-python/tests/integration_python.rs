@@ -71,7 +71,9 @@ fn test_py_01_engine_initialization_and_overview() {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None)
             .expect("Engine should initialize");
 
-        let overview = engine.get_project_overview(py).expect("Overview should succeed");
+        let overview = engine
+            .get_project_overview(py)
+            .expect("Overview should succeed");
         assert_eq!(overview.source_files_analyzed, 2);
         assert!(overview.total_symbols_indexed >= 4);
         assert!(overview.graph_edges >= 2);
@@ -87,16 +89,22 @@ fn test_py_02_bm25_symbol_search() {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // Exact symbol name search
-        let hits = engine.search_symbols(py, "process_payment", Some(5)).unwrap();
+        let hits = engine
+            .search_symbols(py, "process_payment", Some(5))
+            .unwrap();
         assert!(!hits.is_empty());
         assert_eq!(hits[0].name, "process_payment");
         assert_eq!(hits[0].kind, "method");
         assert!(hits[0].relevance_score > 0.0);
 
         // Concept docstring search
-        let concept_hits = engine.search_symbols(py, "inventory fulfillment", Some(5)).unwrap();
+        let concept_hits = engine
+            .search_symbols(py, "inventory fulfillment", Some(5))
+            .unwrap();
         assert!(!concept_hits.is_empty());
-        assert!(concept_hits.iter().any(|h| h.name == "submit_order" || h.name == "OrderManager"));
+        assert!(concept_hits
+            .iter()
+            .any(|h| h.name == "submit_order" || h.name == "OrderManager"));
     });
 }
 
@@ -108,7 +116,9 @@ fn test_py_03_call_graph_traversal() {
     Python::with_gil(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
-        let cg = engine.get_call_graph(py, "process_payment", Some(2), Some("callees")).unwrap();
+        let cg = engine
+            .get_call_graph(py, "process_payment", Some(2), Some("callees"))
+            .unwrap();
         assert_eq!(cg.root_symbol, "process_payment");
         assert!(!cg.edges.is_empty());
         assert_eq!(cg.edges[0].callee_name, "verify_account");
@@ -125,7 +135,9 @@ fn test_py_04_context_bundle_progressive_budget() {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // 1. Ample token budget
-        let bundle = engine.build_context(py, "process_payment", Some(4000), Some(2)).unwrap();
+        let bundle = engine
+            .build_context(py, "process_payment", Some(4000), Some(2))
+            .unwrap();
         assert_eq!(bundle.query, "process_payment");
         assert!(bundle.budget.tokens_used > 0);
         assert!(bundle.budget.tokens_used <= 4000);
@@ -137,7 +149,9 @@ fn test_py_04_context_bundle_progressive_budget() {
         assert!(json_text.contains("process_payment"));
 
         // 2. Constrained token budget
-        let constrained = engine.build_context(py, "process_payment", Some(100), Some(2)).unwrap();
+        let constrained = engine
+            .build_context(py, "process_payment", Some(100), Some(2))
+            .unwrap();
         assert!(constrained.budget.tokens_used <= 100);
     });
 }
@@ -151,7 +165,9 @@ fn test_py_05_source_code_and_path_security() {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // Valid source line retrieval
-        let excerpt = engine.get_source_code(py, "src/payment.rs", Some(1), Some(5)).unwrap();
+        let excerpt = engine
+            .get_source_code(py, "src/payment.rs", Some(1), Some(5))
+            .unwrap();
         assert_eq!(excerpt.file_path, "src/payment.rs");
         assert_eq!(excerpt.start_line, 1);
         assert_eq!(excerpt.end_line, 5);
@@ -203,7 +219,9 @@ class OrderManager:
     def validate_inventory(self, order_id: str):
         return True
 "#;
-        let report = engine.update_file(py, "app/orders.py", edited_py_code).unwrap();
+        let report = engine
+            .update_file(py, "app/orders.py", edited_py_code)
+            .unwrap();
         assert!(!report.requires_cross_file_invalidation); // Salsa early cutoff verified!
         assert!(report.elapsed_us > 0);
     });
@@ -232,7 +250,9 @@ fn test_py_08_concurrent_pep703_multithreading() {
                     let bundle = eng.build_context(py, "order", Some(1000), Some(2)).unwrap();
                     assert!(bundle.budget.tokens_used > 0);
 
-                    let cg = eng.get_call_graph(py, "submit_order", Some(2), None).unwrap();
+                    let cg = eng
+                        .get_call_graph(py, "submit_order", Some(2), None)
+                        .unwrap();
                     assert_eq!(cg.root_symbol, "submit_order");
                 }
             });
@@ -268,3 +288,23 @@ fn test_py_09_analyze_change_impact_and_test_linkage() {
     });
 }
 
+#[test]
+fn test_py_10_audit_code_quality() {
+    pyo3::prepare_freethreaded_python();
+    let sandbox = setup_polyglot_test_sandbox();
+
+    Python::with_gil(|py| {
+        let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
+
+        // Audit the sandbox repository
+        let report = engine.audit_code_quality(py, None).unwrap();
+        assert_eq!(report.files_analyzed, 2);
+        assert!(report.health_score > 0.0);
+        assert!(report.elapsed_ms >= 0.0);
+
+        // JSON serialization
+        let json = report.to_json(Some(true)).unwrap();
+        assert!(json.contains("health_score"));
+        assert!(json.contains("files_analyzed"));
+    });
+}

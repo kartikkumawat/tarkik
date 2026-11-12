@@ -7,9 +7,12 @@
 //! - Scalability on large dense codebases (simulating 25k+ line monoliths).
 
 use std::time::Instant;
-use tarkik_core::{Confidence, FileId, Position, RelationshipKind, Span, StringId, SymbolId, SymbolKind, Visibility};
+use tarkik_core::{
+    Confidence, FileId, Position, RelationshipKind, Span, StringId, SymbolId, SymbolKind,
+    Visibility,
+};
 use tarkik_graph::{
-    detect_cycles, detect_recursion, is_reachable, shortest_path, TarkikGraph, GraphEdge, GraphNode,
+    detect_cycles, detect_recursion, is_reachable, shortest_path, GraphEdge, GraphNode, TarkikGraph,
 };
 
 fn generate_dummy_node(id: u64) -> GraphNode {
@@ -113,11 +116,7 @@ fn test_stress_graph_construction_and_traversal() {
     assert!(!callees_hop5.is_empty());
 
     // 4. Reachability & Shortest path across chain
-    assert!(is_reachable(
-        &graph,
-        SymbolId::new(1),
-        SymbolId::new(500)
-    ));
+    assert!(is_reachable(&graph, SymbolId::new(1), SymbolId::new(500)));
     let path = shortest_path(&graph, SymbolId::new(1), SymbolId::new(100));
     assert!(path.is_some());
 
@@ -126,7 +125,10 @@ fn test_stress_graph_construction_and_traversal() {
     assert!(!detect_recursion(&graph, SymbolId::new(1)));
 
     let cycles = detect_cycles(&graph);
-    assert!(!cycles.is_empty(), "Cycle between 4990 and 4999 must be detected");
+    assert!(
+        !cycles.is_empty(),
+        "Cycle between 4990 and 4999 must be detected"
+    );
 
     // 6. Node deletion and StableGraph invariant verification
     let deleted = graph.remove_node(SymbolId::new(50));

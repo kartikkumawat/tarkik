@@ -20,4 +20,3 @@ pub enum LanguageError {
     #[error("Language query error: {0}")]
     QueryError(String),
 }
-

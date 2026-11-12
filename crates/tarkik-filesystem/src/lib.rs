@@ -21,4 +21,3 @@ pub use error::FilesystemError;
 pub use hasher::ContentHasher;
 pub use path::{normalize_relative_path, validate_repo_path};
 pub use scanner::{DiscoveredFile, RepositoryScanner, ScannerConfig};
-

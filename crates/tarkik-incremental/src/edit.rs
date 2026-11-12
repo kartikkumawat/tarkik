@@ -85,7 +85,9 @@ impl DocumentEdit {
             return Err(anyhow!("Document edit byte offsets exceed buffer length"));
         }
 
-        let mut res = String::with_capacity(original.len() - (self.old_end_byte - self.start_byte) + self.new_text.len());
+        let mut res = String::with_capacity(
+            original.len() - (self.old_end_byte - self.start_byte) + self.new_text.len(),
+        );
         res.push_str(&original[..self.start_byte]);
         res.push_str(&self.new_text);
         res.push_str(&original[self.old_end_byte..]);
@@ -157,10 +159,13 @@ mod tests {
         // Change '10' to 'calculate_extra(a)'
         let target = "10";
         let pos = original.find(target).unwrap();
-        let edit = DocumentEdit::from_replacement(original, pos, target.len(), "calculate_extra(a)").unwrap();
+        let edit =
+            DocumentEdit::from_replacement(original, pos, target.len(), "calculate_extra(a)")
+                .unwrap();
         let modified = edit.apply_to_string(original).unwrap();
 
-        let (new_tree, changed_ranges) = parse_incremental(&mut parser, &mut tree, &edit, &modified).unwrap();
+        let (new_tree, changed_ranges) =
+            parse_incremental(&mut parser, &mut tree, &edit, &modified).unwrap();
         assert!(!changed_ranges.is_empty());
         assert_eq!(changed_ranges[0].start_byte, 34);
         assert_eq!(changed_ranges[0].end_byte, 52);

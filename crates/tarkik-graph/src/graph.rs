@@ -6,14 +6,14 @@
 //! - Integrated bidirectional `CompactAdjacencyIndex` for sub-microsecond caller/callee lookups.
 //! - Iterative BFS traversals with cycle prevention and depth limits.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use tarkik_core::{Confidence, FileId, RelationshipKind, SymbolId};
 use petgraph::graph::{EdgeIndex, NodeIndex};
 use petgraph::stable_graph::StableGraph;
 use petgraph::visit::{EdgeRef, IntoEdgeReferences};
 use petgraph::Directed;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::collections::{HashMap, HashSet, VecDeque};
+use tarkik_core::{Confidence, FileId, RelationshipKind, SymbolId};
 
 use crate::adjacency::CompactAdjacencyIndex;
 use crate::edge::{CompactEdge, GraphEdge, TraversalHop};
@@ -73,7 +73,9 @@ impl TarkikGraph {
         if let Some(&existing_idx) = self.symbol_to_node.get(&sym_id) {
             let old_file_id = self.graph[existing_idx].file_id;
             if old_file_id != file_id {
-                if let std::collections::hash_map::Entry::Occupied(mut e) = self.file_to_nodes.entry(old_file_id) {
+                if let std::collections::hash_map::Entry::Occupied(mut e) =
+                    self.file_to_nodes.entry(old_file_id)
+                {
                     e.get_mut().retain(|x| *x != sym_id);
                     if e.get().is_empty() {
                         e.remove_entry();
@@ -115,7 +117,8 @@ impl TarkikGraph {
             .ok_or(GraphError::NodeNotFound(target))?;
 
         // Synchronize compact adjacency
-        self.adjacency.add_edge(source, target, edge.relationship, edge.confidence);
+        self.adjacency
+            .add_edge(source, target, edge.relationship, edge.confidence);
 
         // Synchronize Petgraph StableGraph
         let edge_idx = self.graph.add_edge(source_idx, target_idx, edge);
@@ -131,7 +134,9 @@ impl TarkikGraph {
         self.adjacency.remove_all_edges_for_node(symbol_id);
         let removed = self.graph.remove_node(idx);
         if let Some(ref node) = removed {
-            if let std::collections::hash_map::Entry::Occupied(mut e) = self.file_to_nodes.entry(node.file_id) {
+            if let std::collections::hash_map::Entry::Occupied(mut e) =
+                self.file_to_nodes.entry(node.file_id)
+            {
                 e.get_mut().retain(|x| *x != symbol_id);
                 if e.get().is_empty() {
                     e.remove_entry();
@@ -286,7 +291,10 @@ impl TarkikGraph {
         self.get_callees(symbol_id)
             .iter()
             .copied()
-            .filter(|e| e.confidence.meets_threshold(min_confidence) && kind.map_or(true, |k| e.relationship == k))
+            .filter(|e| {
+                e.confidence.meets_threshold(min_confidence)
+                    && kind.map_or(true, |k| e.relationship == k)
+            })
             .collect()
     }
 
@@ -300,7 +308,10 @@ impl TarkikGraph {
         self.get_callers(symbol_id)
             .iter()
             .copied()
-            .filter(|e| e.confidence.meets_threshold(min_confidence) && kind.map_or(true, |k| e.relationship == k))
+            .filter(|e| {
+                e.confidence.meets_threshold(min_confidence)
+                    && kind.map_or(true, |k| e.relationship == k)
+            })
             .collect()
     }
 
@@ -327,12 +338,7 @@ impl TarkikGraph {
         self.traverse_bfs(symbol_id, max_depth, true)
     }
 
-    fn traverse_bfs(
-        &self,
-        start: SymbolId,
-        max_depth: usize,
-        reverse: bool,
-    ) -> Vec<TraversalHop> {
+    fn traverse_bfs(&self, start: SymbolId, max_depth: usize, reverse: bool) -> Vec<TraversalHop> {
         if max_depth == 0 {
             return Vec::new();
         }

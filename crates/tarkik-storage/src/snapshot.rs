@@ -1,7 +1,7 @@
 //! Durable graph checkpoint snapshots compressed with dense Zstandard encoding.
 
-use tarkik_graph::TarkikGraph;
 use serde::{Deserialize, Serialize};
+use tarkik_graph::TarkikGraph;
 
 use crate::compression::{compress, decompress, CHECKPOINT_COMPRESSION_LEVEL};
 use crate::error::StorageResult;
@@ -72,4 +72,3 @@ impl SnapshotEngine {
         Ok(graph)
     }
 }
-

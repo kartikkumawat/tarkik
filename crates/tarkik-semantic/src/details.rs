@@ -4,9 +4,9 @@
 //! intra-function control flow conditions/exits, route/CLI decorator bindings, and top-level
 //! module execution calls using depth-bounded iterative Tree-sitter traversal.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::collections::HashMap;
 use tarkik_core::{Confidence, FileId, Position, Span, StringInterner, SymbolId, SymbolKind};
 use tarkik_language::{ParameterInfo, SupportedLanguage};
 use tarkik_parser::ParsedFile;
@@ -210,7 +210,10 @@ pub fn extract_rich_file_details(
     let mut span_to_symbol: HashMap<(usize, usize), SymbolId> =
         HashMap::with_capacity(semantic.symbols.len());
     for sym in &semantic.symbols {
-        span_to_symbol.insert((sym.span.start.byte_offset, sym.span.end.byte_offset), sym.id);
+        span_to_symbol.insert(
+            (sym.span.start.byte_offset, sym.span.end.byte_offset),
+            sym.id,
+        );
     }
 
     // Build fast span -> resolved Reference lookup
@@ -231,7 +234,9 @@ pub fn extract_rich_file_details(
     let mut fn_spans: Vec<(usize, usize, SymbolId)> = Vec::new();
 
     for decl in &parsed.declarations {
-        let Some(&sym_id) = span_to_symbol.get(&(decl.span.start.byte_offset, decl.span.end.byte_offset)) else {
+        let Some(&sym_id) =
+            span_to_symbol.get(&(decl.span.start.byte_offset, decl.span.end.byte_offset))
+        else {
             continue;
         };
 
@@ -240,8 +245,14 @@ pub fn extract_rich_file_details(
         let route = detect_route_binding(&decl.decorators, lang);
 
         let conditions = if matches!(decl.kind, SymbolKind::Function | SymbolKind::Method) {
-            fn_spans.push((decl.span.start.byte_offset, decl.span.end.byte_offset, sym_id));
-            if let Some(fn_node) = fn_nodes.get(&(decl.span.start.byte_offset, decl.span.end.byte_offset)) {
+            fn_spans.push((
+                decl.span.start.byte_offset,
+                decl.span.end.byte_offset,
+                sym_id,
+            ));
+            if let Some(fn_node) =
+                fn_nodes.get(&(decl.span.start.byte_offset, decl.span.end.byte_offset))
+            {
                 extract_control_flow(fn_node, source, lang)
             } else {
                 Vec::new()
@@ -356,7 +367,12 @@ fn extract_control_flow(
 
         let kind = node.kind();
         // Do not descend into nested inner function/class definitions as part of outer function flow
-        if ast_depth > 0 && matches!(kind, "function_definition" | "function_item" | "class_definition") {
+        if ast_depth > 0
+            && matches!(
+                kind,
+                "function_definition" | "function_item" | "class_definition"
+            )
+        {
             continue;
         }
 
@@ -365,191 +381,193 @@ fn extract_control_flow(
         let mut next_branch_depth = branch_depth;
 
         match lang {
-            SupportedLanguage::Python => {
-                match kind {
-                    "if_statement" => {
-                        let cond = node
-                            .child_by_field_name("condition")
-                            .and_then(|c| compact_node_text(&c, source));
-                        let outcome = node
-                            .child_by_field_name("consequence")
-                            .and_then(|b| first_outcome_preview(&b, source));
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::If,
-                            condition: cond,
-                            outcome,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                        next_branch_depth = branch_depth.saturating_add(1);
-                    }
-                    "elif_clause" => {
-                        let cond = node
-                            .child_by_field_name("condition")
-                            .and_then(|c| compact_node_text(&c, source));
-                        let outcome = node
-                            .child_by_field_name("consequence")
-                            .and_then(|b| first_outcome_preview(&b, source));
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Elif,
-                            condition: cond,
-                            outcome,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth.saturating_sub(1),
-                        });
-                    }
-                    "else_clause" => {
-                        let outcome = node
-                            .child_by_field_name("body")
-                            .and_then(|b| first_outcome_preview(&b, source));
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Else,
-                            condition: None,
-                            outcome,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth.saturating_sub(1),
-                        });
-                    }
-                    "match_statement" => {
-                        let subj = node
-                            .child_by_field_name("subject")
-                            .and_then(|s| compact_node_text(&s, source));
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Match,
-                            condition: subj,
-                            outcome: None,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                        next_branch_depth = branch_depth.saturating_add(1);
-                    }
-                    "case_clause" => {
-                        let mut pat_parts = Vec::new();
-                        let mut cursor = node.walk();
-                        for child in node.children(&mut cursor) {
-                            let ck = child.kind();
-                            if ck == "case_pattern" || ck == "guard" {
-                                if let Some(txt) = compact_node_text(&child, source) {
-                                    pat_parts.push(txt);
-                                }
+            SupportedLanguage::Python => match kind {
+                "if_statement" => {
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source));
+                    let outcome = node
+                        .child_by_field_name("consequence")
+                        .and_then(|b| first_outcome_preview(&b, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::If,
+                        condition: cond,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "elif_clause" => {
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source));
+                    let outcome = node
+                        .child_by_field_name("consequence")
+                        .and_then(|b| first_outcome_preview(&b, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Elif,
+                        condition: cond,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth.saturating_sub(1),
+                    });
+                }
+                "else_clause" => {
+                    let outcome = node
+                        .child_by_field_name("body")
+                        .and_then(|b| first_outcome_preview(&b, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Else,
+                        condition: None,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth.saturating_sub(1),
+                    });
+                }
+                "match_statement" => {
+                    let subj = node
+                        .child_by_field_name("subject")
+                        .and_then(|s| compact_node_text(&s, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Match,
+                        condition: subj,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "case_clause" => {
+                    let mut pat_parts = Vec::new();
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        let ck = child.kind();
+                        if ck == "case_pattern" || ck == "guard" {
+                            if let Some(txt) = compact_node_text(&child, source) {
+                                pat_parts.push(txt);
                             }
                         }
-                        let cond = if pat_parts.is_empty() {
-                            None
-                        } else {
-                            Some(pat_parts.join(" "))
-                        };
-                        let outcome = node
-                            .child_by_field_name("consequence")
-                            .and_then(|b| first_outcome_preview(&b, source));
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::CaseArm,
-                            condition: cond,
-                            outcome,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                        next_branch_depth = branch_depth.saturating_add(1);
                     }
-                    "for_statement" => {
-                        let left = node.child_by_field_name("left").and_then(|n| compact_node_text(&n, source));
-                        let right = node.child_by_field_name("right").and_then(|n| compact_node_text(&n, source));
-                        let cond = match (left, right) {
-                            (Some(l), Some(r)) => Some(format!("{l} in {r}")),
-                            (Some(l), None) => Some(l),
-                            _ => None,
-                        };
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::ForLoop,
-                            condition: cond,
-                            outcome: None,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                        next_branch_depth = branch_depth.saturating_add(1);
-                    }
-                    "while_statement" => {
-                        let cond = node.child_by_field_name("condition").and_then(|n| compact_node_text(&n, source));
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::WhileLoop,
-                            condition: cond,
-                            outcome: None,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                        next_branch_depth = branch_depth.saturating_add(1);
-                    }
-                    "try_statement" => {
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Try,
-                            condition: None,
-                            outcome: None,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                        next_branch_depth = branch_depth.saturating_add(1);
-                    }
-                    "except_clause" => {
-                        let cond = compact_node_text(&node, source)
-                            .map(|s| s.split(':').next().unwrap_or(&s).trim().to_string());
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Except,
-                            condition: cond,
-                            outcome: None,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth.saturating_sub(1),
-                        });
-                    }
-                    "finally_clause" => {
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Finally,
-                            condition: None,
-                            outcome: None,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth.saturating_sub(1),
-                        });
-                    }
-                    "return_statement" => {
-                        let preview = compact_node_text(&node, source);
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::EarlyReturn,
-                            condition: None,
-                            outcome: preview,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                    }
-                    "raise_statement" => {
-                        let preview = compact_node_text(&node, source);
-                        out.push(ControlFlowBranch {
-                            kind: BranchKind::Raise,
-                            condition: None,
-                            outcome: preview,
-                            line: start_line,
-                            end_line,
-                            depth: branch_depth,
-                        });
-                    }
-                    _ => {}
+                    let cond = if pat_parts.is_empty() {
+                        None
+                    } else {
+                        Some(pat_parts.join(" "))
+                    };
+                    let outcome = node
+                        .child_by_field_name("consequence")
+                        .and_then(|b| first_outcome_preview(&b, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::CaseArm,
+                        condition: cond,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
                 }
-            }
+                "for_statement" => {
+                    let left = node
+                        .child_by_field_name("left")
+                        .and_then(|n| compact_node_text(&n, source));
+                    let right = node
+                        .child_by_field_name("right")
+                        .and_then(|n| compact_node_text(&n, source));
+                    let cond = match (left, right) {
+                        (Some(l), Some(r)) => Some(format!("{l} in {r}")),
+                        (Some(l), None) => Some(l),
+                        _ => None,
+                    };
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::ForLoop,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "while_statement" => {
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|n| compact_node_text(&n, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::WhileLoop,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "try_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Try,
+                        condition: None,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "except_clause" => {
+                    let cond = compact_node_text(&node, source)
+                        .map(|s| s.split(':').next().unwrap_or(&s).trim().to_string());
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Except,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth.saturating_sub(1),
+                    });
+                }
+                "finally_clause" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Finally,
+                        condition: None,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth.saturating_sub(1),
+                    });
+                }
+                "return_statement" => {
+                    let preview = compact_node_text(&node, source);
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::EarlyReturn,
+                        condition: None,
+                        outcome: preview,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                "raise_statement" => {
+                    let preview = compact_node_text(&node, source);
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Raise,
+                        condition: None,
+                        outcome: preview,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                _ => {}
+            },
             SupportedLanguage::Rust => {
                 match kind {
                     "if_expression" => {
-                        let is_else_if = node
-                            .parent()
-                            .is_some_and(|p| p.kind() == "else_clause");
+                        let is_else_if = node.parent().is_some_and(|p| p.kind() == "else_clause");
                         let cond = node
                             .child_by_field_name("condition")
                             .and_then(|c| compact_node_text(&c, source));
@@ -557,7 +575,11 @@ fn extract_control_flow(
                             .child_by_field_name("consequence")
                             .and_then(|b| first_outcome_preview(&b, source));
                         out.push(ControlFlowBranch {
-                            kind: if is_else_if { BranchKind::Elif } else { BranchKind::If },
+                            kind: if is_else_if {
+                                BranchKind::Elif
+                            } else {
+                                BranchKind::If
+                            },
                             condition: cond,
                             outcome,
                             line: start_line,
@@ -574,9 +596,7 @@ fn extract_control_flow(
                     }
                     "else_clause" => {
                         // Skip emitting redundant `Else` when child is an `if_expression` (`else if`)
-                        let has_if = node
-                            .child(1)
-                            .is_some_and(|c| c.kind() == "if_expression");
+                        let has_if = node.child(1).is_some_and(|c| c.kind() == "if_expression");
                         if !has_if {
                             let outcome = first_outcome_preview(&node, source);
                             out.push(ControlFlowBranch {
@@ -621,8 +641,12 @@ fn extract_control_flow(
                         next_branch_depth = branch_depth.saturating_add(1);
                     }
                     "for_expression" => {
-                        let pat = node.child_by_field_name("pattern").and_then(|n| compact_node_text(&n, source));
-                        let val = node.child_by_field_name("value").and_then(|n| compact_node_text(&n, source));
+                        let pat = node
+                            .child_by_field_name("pattern")
+                            .and_then(|n| compact_node_text(&n, source));
+                        let val = node
+                            .child_by_field_name("value")
+                            .and_then(|n| compact_node_text(&n, source));
                         let cond = match (pat, val) {
                             (Some(p), Some(v)) => Some(format!("{p} in {v}")),
                             (Some(p), None) => Some(p),
@@ -639,7 +663,9 @@ fn extract_control_flow(
                         next_branch_depth = branch_depth.saturating_add(1);
                     }
                     "while_expression" => {
-                        let cond = node.child_by_field_name("condition").and_then(|n| compact_node_text(&n, source));
+                        let cond = node
+                            .child_by_field_name("condition")
+                            .and_then(|n| compact_node_text(&n, source));
                         out.push(ControlFlowBranch {
                             kind: BranchKind::WhileLoop,
                             condition: cond,
@@ -734,7 +760,8 @@ fn extract_call_sites(
             let target_node = if kind == "macro_invocation" {
                 node.child_by_field_name("macro").or_else(|| node.child(0))
             } else {
-                node.child_by_field_name("function").or_else(|| node.child(0))
+                node.child_by_field_name("function")
+                    .or_else(|| node.child(0))
             };
 
             if let Some(target) = target_node {
@@ -895,7 +922,12 @@ fn detect_route_binding(decorators: &[String], lang: SupportedLanguage) -> Optio
                     return Some(RouteBinding {
                         kind: "CLI_COMMAND".to_string(),
                         path: quoted_path.unwrap_or_else(|| "command".to_string()),
-                        framework: if lower.contains("typer") { "Typer" } else { "Click" }.to_string(),
+                        framework: if lower.contains("typer") {
+                            "Typer"
+                        } else {
+                            "Click"
+                        }
+                        .to_string(),
                     });
                 }
             }
@@ -942,10 +974,7 @@ fn first_outcome_preview(block: &Node<'_>, source: &[u8]) -> Option<String> {
         let kind = child.kind();
         if matches!(
             kind,
-            "return_statement"
-                | "return_expression"
-                | "raise_statement"
-                | "expression_statement"
+            "return_statement" | "return_expression" | "raise_statement" | "expression_statement"
         ) {
             if let Some(txt) = compact_node_text(&child, source) {
                 return Some(txt);
@@ -957,10 +986,7 @@ fn first_outcome_preview(block: &Node<'_>, source: &[u8]) -> Option<String> {
 
 pub(crate) fn compact_node_text(node: &Node<'_>, source: &[u8]) -> Option<String> {
     let raw = node.utf8_text(source).ok()?;
-    let collapsed = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
     }
@@ -995,10 +1021,10 @@ impl InternerHintExt for StringInterner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyzer::SemanticAnalyzer;
     use std::sync::Arc;
     use tarkik_language::LanguageRegistry;
     use tarkik_parser::ParserPool;
-    use crate::analyzer::SemanticAnalyzer;
 
     #[test]
     fn test_python_defaults_args_conditions_and_route_extraction() {
@@ -1031,7 +1057,9 @@ if __name__ == "__main__":
 "#;
 
         let file_id = FileId::new(1);
-        let parsed = pool.parse_source(SupportedLanguage::Python, code).expect("parse");
+        let parsed = pool
+            .parse_source(SupportedLanguage::Python, code)
+            .expect("parse");
         let summary = analyzer
             .analyze_file(file_id, &parsed, code.as_bytes())
             .expect("analyze");
@@ -1051,19 +1079,43 @@ if __name__ == "__main__":
             .iter()
             .find(|d| d.route.is_some())
             .expect("route detected on create_order");
-        assert_eq!(create_det.route.as_ref().map(|r| r.kind.as_str()), Some("POST"));
-        assert_eq!(create_det.route.as_ref().map(|r| r.path.as_str()), Some("/orders"));
+        assert_eq!(
+            create_det.route.as_ref().map(|r| r.kind.as_str()),
+            Some("POST")
+        );
+        assert_eq!(
+            create_det.route.as_ref().map(|r| r.path.as_str()),
+            Some("/orders")
+        );
         assert_eq!(create_det.parameters.len(), 3);
         assert!(create_det.parameters[0].required);
-        assert_eq!(create_det.parameters[1].default_value.as_deref(), Some("\"normal\""));
+        assert_eq!(
+            create_det.parameters[1].default_value.as_deref(),
+            Some("\"normal\"")
+        );
         assert!(!create_det.parameters[1].required);
-        assert_eq!(create_det.parameters[2].default_value.as_deref(), Some("False"));
+        assert_eq!(
+            create_det.parameters[2].default_value.as_deref(),
+            Some("False")
+        );
 
         // Conditions check: if, elif, else, return
-        assert!(create_det.conditions.iter().any(|c| c.kind == BranchKind::If));
-        assert!(create_det.conditions.iter().any(|c| c.kind == BranchKind::Elif));
-        assert!(create_det.conditions.iter().any(|c| c.kind == BranchKind::Else));
-        assert!(create_det.conditions.iter().any(|c| c.kind == BranchKind::EarlyReturn));
+        assert!(create_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::If));
+        assert!(create_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::Elif));
+        assert!(create_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::Else));
+        assert!(create_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::EarlyReturn));
 
         // Call-site arguments check
         let notify_call = details
@@ -1073,7 +1125,10 @@ if __name__ == "__main__":
             .expect("notify_admin call site");
         assert_eq!(notify_call.passed_arguments.len(), 2);
         assert_eq!(notify_call.passed_arguments[0].expression, "user_id");
-        assert_eq!(notify_call.passed_arguments[1].keyword.as_deref(), Some("level"));
+        assert_eq!(
+            notify_call.passed_arguments[1].keyword.as_deref(),
+            Some("level")
+        );
         assert_eq!(notify_call.passed_arguments[1].expression, "5");
 
         let main_call = details
@@ -1082,7 +1137,10 @@ if __name__ == "__main__":
             .find(|c| c.is_module_entrypoint_call && c.callee_name == "create_order")
             .expect("__main__ call site");
         assert_eq!(main_call.passed_arguments[0].expression, "42");
-        assert_eq!(main_call.passed_arguments[1].keyword.as_deref(), Some("priority"));
+        assert_eq!(
+            main_call.passed_arguments[1].keyword.as_deref(),
+            Some("priority")
+        );
     }
 
     #[test]
@@ -1109,7 +1167,9 @@ fn parse_claims(raw: &str) -> Result<Option<&str>, String> {
 }
 "#;
         let file_id = FileId::new(2);
-        let parsed = pool.parse_source(SupportedLanguage::Rust, code).expect("parse");
+        let parsed = pool
+            .parse_source(SupportedLanguage::Rust, code)
+            .expect("parse");
         let summary = analyzer
             .analyze_file(file_id, &parsed, code.as_bytes())
             .expect("analyze");
@@ -1128,11 +1188,25 @@ fn parse_claims(raw: &str) -> Result<Option<&str>, String> {
             .iter()
             .find(|d| d.parameters.iter().any(|p| p.name == "token"))
             .expect("verify_token details");
-        assert!(verify_det.conditions.iter().any(|c| c.kind == BranchKind::If));
-        assert!(verify_det.conditions.iter().any(|c| c.kind == BranchKind::EarlyReturn));
-        assert!(verify_det.conditions.iter().any(|c| c.kind == BranchKind::Match));
-        assert!(verify_det.conditions.iter().any(|c| c.kind == BranchKind::CaseArm));
-        assert!(verify_det.conditions.iter().any(|c| c.kind == BranchKind::ErrorPropagate));
+        assert!(verify_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::If));
+        assert!(verify_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::EarlyReturn));
+        assert!(verify_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::Match));
+        assert!(verify_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::CaseArm));
+        assert!(verify_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::ErrorPropagate));
     }
 }
-

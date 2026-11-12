@@ -208,7 +208,12 @@ impl ExplorerEngine {
         let interner_ref = &interner;
         parsed_entries.par_iter_mut().for_each(|entry| {
             if let Some(ref mut sem) = entry.semantic {
-                resolver.resolve_all(&mut sem.references, &sem.scope_tree, &entry.imports, interner_ref);
+                resolver.resolve_all(
+                    &mut sem.references,
+                    &sem.scope_tree,
+                    &entry.imports,
+                    interner_ref,
+                );
 
                 let mut conf = 0;
                 let mut inf = 0;
@@ -236,7 +241,11 @@ impl ExplorerEngine {
         }
 
         let validated_root = match root_file {
-            Some(rf) => Some(resolve_validated_root_path(&canonical_root, &path_to_id, rf)?),
+            Some(rf) => Some(resolve_validated_root_path(
+                &canonical_root,
+                &path_to_id,
+                rf,
+            )?),
             None => None,
         };
 
@@ -245,12 +254,8 @@ impl ExplorerEngine {
         // Index initial search documents into Tantivy RAM index
         Self::populate_search_index(&search_index, &store, &symbol_table, &interner)?;
 
-        let chosen_root = validated_root.or_else(|| {
-            store
-                .root_candidates
-                .first()
-                .map(|c| c.file_path.clone())
-        });
+        let chosen_root =
+            validated_root.or_else(|| store.root_candidates.first().map(|c| c.file_path.clone()));
 
         Ok(Arc::new(Self {
             repo_root: canonical_root,
@@ -343,13 +348,16 @@ impl ExplorerEngine {
             }
         }
 
-        let analyzer = SemanticAnalyzer::new(Arc::clone(&self.symbol_table), Arc::clone(&self.interner));
+        let analyzer =
+            SemanticAnalyzer::new(Arc::clone(&self.symbol_table), Arc::clone(&self.interner));
 
         for (rel, full_path) in modified_rel {
             let Ok(meta) = fs::metadata(&full_path) else {
                 continue;
             };
-            if meta.len() > MAX_SQL_FILE_BYTES && full_path.extension().and_then(|e| e.to_str()) == Some("sql") {
+            if meta.len() > MAX_SQL_FILE_BYTES
+                && full_path.extension().and_then(|e| e.to_str()) == Some("sql")
+            {
                 continue;
             }
             let Ok(content) = fs::read_to_string(&full_path) else {
@@ -363,9 +371,9 @@ impl ExplorerEngine {
                 .is_some_and(|e| e.eq_ignore_ascii_case("sql"));
 
             if is_sql {
-                let fid = *path_to_id
-                    .entry(rel.clone())
-                    .or_insert_with(|| FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed)));
+                let fid = *path_to_id.entry(rel.clone()).or_insert_with(|| {
+                    FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed))
+                });
                 let schemas = parse_sql_ddl_document(fid, &content);
                 files_map.insert(
                     fid,
@@ -441,7 +449,8 @@ impl ExplorerEngine {
                 &self.symbol_table,
                 &self.interner,
             );
-            let db_ext = extract_file_database_artifacts(fid, &parsed, content.as_bytes(), &semantic);
+            let db_ext =
+                extract_file_database_artifacts(fid, &parsed, content.as_bytes(), &semantic);
             sync_call_sites_with_references(&mut rich.call_sites, &semantic);
 
             touched_file_ids.push(fid);
@@ -610,7 +619,9 @@ impl ExplorerEngine {
                 ctx.visited_layer.insert(root_sym_raw, 0);
                 ctx.queue.push_back((root_sym_raw, 0));
             } else {
-                notice = Some(format!("Requested root symbol {root_sym_raw} was not found."));
+                notice = Some(format!(
+                    "Requested root symbol {root_sym_raw} was not found."
+                ));
             }
         } else if let Some(ref root_rel) = chosen_root_file {
             if let Some(&fid) = store.path_to_id.get(root_rel) {
@@ -651,9 +662,14 @@ impl ExplorerEngine {
                                 condition_count: 0,
                                 db_read_count: reads,
                                 db_write_count: writes,
-                                callee_count: mod_calls.iter().filter(|c| c.callee_symbol.is_some()).count(),
+                                callee_count: mod_calls
+                                    .iter()
+                                    .filter(|c| c.callee_symbol.is_some())
+                                    .count(),
                                 caller_count: 0,
-                                summary: Some("Top-level module / __main__ execution flow".to_string()),
+                                summary: Some(
+                                    "Top-level module / __main__ execution flow".to_string(),
+                                ),
                                 has_more_children: false,
                                 confidence: Confidence::Confirmed,
                             },
@@ -685,12 +701,15 @@ impl ExplorerEngine {
                             let raw = sid.as_u64();
                             if ctx.visited_layer.contains_key(&raw) {
                                 // Promote entrypoint status if already visited at layer 1 from __main__
-                                if let Some(existing) = ctx.nodes_map.get_mut(&format!("sym:{raw}")) {
+                                if let Some(existing) = ctx.nodes_map.get_mut(&format!("sym:{raw}"))
+                                {
                                     existing.is_entrypoint = true;
                                 }
                                 continue;
                             }
-                            if let Some(dto) = self.make_symbol_node_dto(&store, sid, 0, true, false) {
+                            if let Some(dto) =
+                                self.make_symbol_node_dto(&store, sid, 0, true, false)
+                            {
                                 ctx.nodes_map.insert(dto.id.clone(), dto);
                                 ctx.visited_layer.insert(raw, 0);
                                 ctx.queue.push_back((raw, 0));
@@ -708,7 +727,8 @@ impl ExplorerEngine {
                 notice = Some(format!("Root file '{root_rel}' was not found in index."));
             }
         } else {
-            notice = Some("No Python or Rust entrypoints found yet in this repository.".to_string());
+            notice =
+                Some("No Python or Rust entrypoints found yet in this repository.".to_string());
         }
 
         // BFS expansion across call graph up to `depth_limit` and node budget
@@ -763,7 +783,12 @@ impl ExplorerEngine {
         }
 
         let mut nodes: Vec<WorkflowNodeDto> = ctx.nodes_map.into_values().collect();
-        nodes.sort_by(|a, b| a.layer.cmp(&b.layer).then(a.line.cmp(&b.line)).then(a.label.cmp(&b.label)));
+        nodes.sort_by(|a, b| {
+            a.layer
+                .cmp(&b.layer)
+                .then(a.line.cmp(&b.line))
+                .then(a.label.cmp(&b.label))
+        });
 
         WorkflowGraphResponse {
             revision: rev,
@@ -810,9 +835,7 @@ impl ExplorerEngine {
             .map(|d| d.decorators.iter().cloned().collect())
             .unwrap_or_default();
         let route = details.and_then(|d| d.route.clone());
-        let conditions = details
-            .map(|d| d.conditions.clone())
-            .unwrap_or_default();
+        let conditions = details.map(|d| d.conditions.clone()).unwrap_or_default();
 
         // Build incoming callers with passed arguments
         let incoming_callers = store
@@ -853,14 +876,21 @@ impl ExplorerEngine {
             &store.processed_reports,
             &store.cycles,
         );
-        let impact = impact_analyzer.analyze_symbol(sid, 4).ok().map(|rep| ImpactPreviewDto {
-            severity: rep.severity.to_string(),
-            risk_score: rep.risk_score,
-            direct_callers: rep.direct_callers.len(),
-            transitive_callers: rep.transitive_callers.len(),
-            affected_tests: rep.affected_tests.into_iter().map(|t| t.test_name).collect(),
-            recommended_test_command: rep.recommended_test_command,
-        });
+        let impact = impact_analyzer
+            .analyze_symbol(sid, 4)
+            .ok()
+            .map(|rep| ImpactPreviewDto {
+                severity: rep.severity.to_string(),
+                risk_score: rep.risk_score,
+                direct_callers: rep.direct_callers.len(),
+                transitive_callers: rep.transitive_callers.len(),
+                affected_tests: rep
+                    .affected_tests
+                    .into_iter()
+                    .map(|t| t.test_name)
+                    .collect(),
+                recommended_test_command: rep.recommended_test_command,
+            });
 
         let source_snippet = file_entry
             .map(|f| slice_lines(&f.content, record.span.start.line, record.span.end.line))
@@ -903,7 +933,12 @@ impl ExplorerEngine {
         let outgoing_calls = store
             .module_calls_by_file
             .get(&fid)
-            .map(|sites| sites.iter().map(|s| self.to_outgoing_dto(&store, s)).collect())
+            .map(|sites| {
+                sites
+                    .iter()
+                    .map(|s| self.to_outgoing_dto(&store, s))
+                    .collect()
+            })
             .unwrap_or_default();
 
         let database_operations = store
@@ -1178,7 +1213,12 @@ impl ExplorerEngine {
                     }
                 }
 
-                let ek = (source_key.to_string(), target_key.clone(), "CALLS".to_string(), call.line);
+                let ek = (
+                    source_key.to_string(),
+                    target_key.clone(),
+                    "CALLS".to_string(),
+                    call.line,
+                );
                 if ctx.edge_seen.insert(ek) {
                     ctx.edges_vec.push(WorkflowEdgeDto {
                         id: format!("e:{source_key}->{target_key}:{}", call.line),
@@ -1227,7 +1267,12 @@ impl ExplorerEngine {
                         confidence: Confidence::Unresolved,
                     });
                 }
-                let ek = (source_key.to_string(), target_key.clone(), "UNRESOLVED_CALL".to_string(), call.line);
+                let ek = (
+                    source_key.to_string(),
+                    target_key.clone(),
+                    "UNRESOLVED_CALL".to_string(),
+                    call.line,
+                );
                 if ctx.edge_seen.insert(ek) {
                     ctx.edges_vec.push(WorkflowEdgeDto {
                         id: format!("e:{source_key}->{target_key}:{}", call.line),
@@ -1254,38 +1299,37 @@ impl ExplorerEngine {
     ) {
         let db_layer = source_layer + 1;
         for op in ops {
-            let (db_key, schema_id, label, qname, file_path, line, field_count) =
-                if let Some(sid) = op.matched_schema_id.and_then(|id| ctx.schema_by_id.get(&id).copied()) {
-                    let fpath = ctx
-                        .store
-                        .files
-                        .get(&sid.file_id)
-                        .map(|f| f.relative_path.clone())
-                        .unwrap_or_default();
-                    let lbl = sid
-                        .table_name
-                        .clone()
-                        .unwrap_or_else(|| sid.name.clone());
-                    (
-                        format!("db:{}", sid.id),
-                        Some(sid.id),
-                        lbl,
-                        format!("{} ({:?})", sid.name, sid.kind),
-                        fpath,
-                        sid.line,
-                        sid.fields.len(),
-                    )
-                } else {
-                    (
-                        format!("db_unres:{}", op.table_or_model.to_ascii_lowercase()),
-                        None,
-                        op.table_or_model.clone(),
-                        "Unresolved Table / Model".to_string(),
-                        "unknown schema".to_string(),
-                        op.line,
-                        op.columns.len(),
-                    )
-                };
+            let (db_key, schema_id, label, qname, file_path, line, field_count) = if let Some(sid) =
+                op.matched_schema_id
+                    .and_then(|id| ctx.schema_by_id.get(&id).copied())
+            {
+                let fpath = ctx
+                    .store
+                    .files
+                    .get(&sid.file_id)
+                    .map(|f| f.relative_path.clone())
+                    .unwrap_or_default();
+                let lbl = sid.table_name.clone().unwrap_or_else(|| sid.name.clone());
+                (
+                    format!("db:{}", sid.id),
+                    Some(sid.id),
+                    lbl,
+                    format!("{} ({:?})", sid.name, sid.kind),
+                    fpath,
+                    sid.line,
+                    sid.fields.len(),
+                )
+            } else {
+                (
+                    format!("db_unres:{}", op.table_or_model.to_ascii_lowercase()),
+                    None,
+                    op.table_or_model.clone(),
+                    "Unresolved Table / Model".to_string(),
+                    "unknown schema".to_string(),
+                    op.line,
+                    op.columns.len(),
+                )
+            };
 
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 ctx.nodes_map.entry(db_key.clone())
@@ -1323,7 +1367,12 @@ impl ExplorerEngine {
             } else {
                 "READS_FROM"
             };
-            let ek = (source_key.to_string(), db_key.clone(), rel_kind.to_string(), op.line);
+            let ek = (
+                source_key.to_string(),
+                db_key.clone(),
+                rel_kind.to_string(),
+                op.line,
+            );
             if ctx.edge_seen.insert(ek) {
                 ctx.edges_vec.push(WorkflowEdgeDto {
                     id: format!("e:{source_key}->{db_key}:{}:{rel_kind}", op.line),
@@ -1367,7 +1416,12 @@ impl ExplorerEngine {
         let det = store.symbol_details.get(&sid);
         let param_count = det.map(|d| d.parameters.len()).unwrap_or(0);
         let default_param_count = det
-            .map(|d| d.parameters.iter().filter(|p| p.default_value.is_some()).count())
+            .map(|d| {
+                d.parameters
+                    .iter()
+                    .filter(|p| p.default_value.is_some())
+                    .count()
+            })
             .unwrap_or(0);
         let condition_count = det.map(|d| d.conditions.len()).unwrap_or(0);
         let route = det.and_then(|d| d.route.clone());
@@ -1384,11 +1438,7 @@ impl ExplorerEngine {
             .get(&sid)
             .map(|v| v.iter().filter(|c| c.callee_symbol.is_some()).count())
             .unwrap_or(0);
-        let caller_count = store
-            .incoming_calls
-            .get(&sid)
-            .map(Vec::len)
-            .unwrap_or(0);
+        let caller_count = store.incoming_calls.get(&sid).map(Vec::len).unwrap_or(0);
 
         let summary = rec
             .docstring
@@ -1445,7 +1495,10 @@ impl ExplorerEngine {
             }
             None => ("<module>".to_string(), Some("__module__".to_string()), None),
         };
-        let file_path = store.files.get(&site.file_id).map(|f| f.relative_path.clone());
+        let file_path = store
+            .files
+            .get(&site.file_id)
+            .map(|f| f.relative_path.clone());
         CallSiteDto {
             symbol_id: sym_raw,
             name,
@@ -1535,7 +1588,10 @@ impl ExplorerEngine {
                 if let Some(caller) = call.caller_symbol {
                     outgoing_calls.entry(caller).or_default().push(call.clone());
                 } else if call.is_module_entrypoint_call {
-                    module_calls_by_file.entry(f.file_id).or_default().push(call.clone());
+                    module_calls_by_file
+                        .entry(f.file_id)
+                        .or_default()
+                        .push(call.clone());
                 }
                 if let Some(callee) = call.callee_symbol {
                     incoming_calls.entry(callee).or_default().push(call.clone());
@@ -1572,12 +1628,18 @@ impl ExplorerEngine {
             total_source_lines: processed_reports.iter().map(|r| r.line_count).sum(),
             total_source_bytes: processed_reports.iter().map(|r| r.size_bytes).sum(),
             total_symbols_indexed,
-            total_scopes_created: processed_reports.iter().map(|r| r.semantic.scope_tree.len()).sum(),
+            total_scopes_created: processed_reports
+                .iter()
+                .map(|r| r.semantic.scope_tree.len())
+                .sum(),
             total_references: total_refs,
             confirmed_references: confirmed_refs,
             inferred_references: inferred_refs,
             unresolved_references: unresolved_refs,
-            total_syntax_errors: processed_reports.iter().map(|r| r.syntax_errors_count).sum(),
+            total_syntax_errors: processed_reports
+                .iter()
+                .map(|r| r.syntax_errors_count)
+                .sum(),
             files: Vec::new(),
             scan_duration: Default::default(),
             parse_duration: Default::default(),
@@ -1664,7 +1726,11 @@ impl ExplorerEngine {
                     .resolve(rec.qualified_name)
                     .map(|s| s.to_string())
                     .unwrap_or_default();
-                let snippet = slice_lines(&file.content, rec.span.start.line, (rec.span.start.line + 12).min(rec.span.end.line));
+                let snippet = slice_lines(
+                    &file.content,
+                    rec.span.start.line,
+                    (rec.span.start.line + 12).min(rec.span.end.line),
+                );
                 docs.push(SearchDoc {
                     symbol_id: rec.id,
                     file_id: file.file_id,
@@ -1710,7 +1776,14 @@ fn detect_roots_and_entrypoints(
 
         if matches!(
             file_name.as_str(),
-            "main.py" | "app.py" | "manage.py" | "wsgi.py" | "asgi.py" | "__main__.py" | "main.rs" | "run.py"
+            "main.py"
+                | "app.py"
+                | "manage.py"
+                | "wsgi.py"
+                | "asgi.py"
+                | "__main__.py"
+                | "main.rs"
+                | "run.py"
         ) {
             score += 60;
             reasons.push("conventional entrypoint file");
@@ -1782,7 +1855,11 @@ fn detect_roots_and_entrypoints(
 
                 if let Some(ref r) = route {
                     score += 35;
-                    let ek = if r.kind == "CLI_COMMAND" { "CliCommand" } else { "Route" };
+                    let ek = if r.kind == "CLI_COMMAND" {
+                        "CliCommand"
+                    } else {
+                        "Route"
+                    };
                     if !reasons.contains(&"API routes / CLI commands") {
                         reasons.push("API routes / CLI commands");
                     }
@@ -1806,7 +1883,10 @@ fn detect_roots_and_entrypoints(
         }
 
         // Penalize test files so tests don't beat real app entrypoints
-        if path_lower.contains("/tests/") || path_lower.starts_with("tests/") || file_name.starts_with("test_") {
+        if path_lower.contains("/tests/")
+            || path_lower.starts_with("tests/")
+            || file_name.starts_with("test_")
+        {
             score = score.saturating_sub(80);
         }
 
@@ -1849,7 +1929,10 @@ fn resolve_validated_root_path(
     path_to_id: &HashMap<String, FileId>,
     requested: &str,
 ) -> ExplorerResult<String> {
-    let trimmed = requested.trim().trim_start_matches("./").trim_start_matches(".\\");
+    let trimmed = requested
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches(".\\");
     if trimmed.is_empty() {
         return Err(ExplorerError::InvalidRootFile(
             requested.to_string(),
@@ -2090,27 +2173,49 @@ if __name__ == "__main__":
         assert!(wf.nodes.iter().any(|n| n.label == "bootstrap"));
         assert!(wf.nodes.iter().any(|n| n.label == "register_user"));
         assert!(wf.nodes.iter().any(|n| n.label == "insert_user"));
-        assert!(wf.nodes.iter().any(|n| n.node_kind == "database" && n.label == "users"));
+        assert!(wf
+            .nodes
+            .iter()
+            .any(|n| n.node_kind == "database" && n.label == "users"));
         assert!(wf.edges.iter().any(|e| e.kind == "WRITES_TO"));
 
         // Click register_user -> verify defaults, incoming passed args, conditions
-        let reg_node = wf.nodes.iter().find(|n| n.label == "register_user").unwrap();
-        let detail = engine.get_symbol_detail(reg_node.symbol_id.unwrap()).unwrap();
+        let reg_node = wf
+            .nodes
+            .iter()
+            .find(|n| n.label == "register_user")
+            .unwrap();
+        let detail = engine
+            .get_symbol_detail(reg_node.symbol_id.unwrap())
+            .unwrap();
         assert_eq!(detail.parameters.len(), 2);
-        assert_eq!(detail.parameters[1].default_value.as_deref(), Some("\"pro\""));
+        assert_eq!(
+            detail.parameters[1].default_value.as_deref(),
+            Some("\"pro\"")
+        );
         assert!(!detail.incoming_callers.is_empty());
         assert_eq!(detail.incoming_callers[0].passed_arguments.len(), 2);
         assert_eq!(
-            detail.incoming_callers[0].passed_arguments[1].keyword.as_deref(),
+            detail.incoming_callers[0].passed_arguments[1]
+                .keyword
+                .as_deref(),
             Some("plan")
         );
-        assert!(detail.conditions.iter().any(|c| format!("{:?}", c.kind) == "If"));
+        assert!(detail
+            .conditions
+            .iter()
+            .any(|c| format!("{:?}", c.kind) == "If"));
 
         // Click insert_user -> verify DB query + expected schema fields
         let ins_node = wf.nodes.iter().find(|n| n.label == "insert_user").unwrap();
-        let ins_det = engine.get_symbol_detail(ins_node.symbol_id.unwrap()).unwrap();
+        let ins_det = engine
+            .get_symbol_detail(ins_node.symbol_id.unwrap())
+            .unwrap();
         assert_eq!(ins_det.database_operations.len(), 1);
-        assert_eq!(ins_det.database_operations[0].expected_data[0].name, "email");
+        assert_eq!(
+            ins_det.database_operations[0].expected_data[0].name,
+            "email"
+        );
         assert!(!ins_det.database_operations[0].expected_data[0].nullable);
 
         // Reject path traversal cleanly

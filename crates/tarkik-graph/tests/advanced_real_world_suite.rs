@@ -12,7 +12,7 @@ use tarkik_core::{
 };
 use tarkik_graph::{
     detect_cycles, detect_recursion, extract_subgraph, is_reachable, shortest_path,
-    topological_sort, TarkikGraph, GraphBuilder, GraphEdge, GraphError, GraphNode,
+    topological_sort, GraphBuilder, GraphEdge, GraphError, GraphNode, TarkikGraph,
 };
 use tarkik_language::LanguageRegistry;
 use tarkik_semantic::SemanticPipeline;
@@ -96,10 +96,7 @@ pub fn global_unaffiliated() {
         .semantic
         .references
         .iter()
-        .find(|r| {
-            interner.resolve(r.name).as_deref() == Some("verify")
-                && r.span.start.line > 20
-        })
+        .find(|r| interner.resolve(r.name).as_deref() == Some("verify") && r.span.start.line > 20)
         .expect("must find verify call in global_unaffiliated");
 
     assert_eq!(
@@ -131,10 +128,18 @@ fn test_file_purging_and_incremental_invalidation() {
 
     // Edges: N1 -> N2 -> N3
     graph
-        .add_edge(n1, n2, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed))
+        .add_edge(
+            n1,
+            n2,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
         .unwrap();
     graph
-        .add_edge(n2, n3, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed))
+        .add_edge(
+            n2,
+            n3,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
         .unwrap();
 
     assert_eq!(graph.node_count(), 3);
@@ -172,10 +177,34 @@ fn test_diamond_dependencies_and_subgraph() {
 
     // Diamond: Root -> Branch A -> Leaf
     //          Root -> Branch B -> Leaf
-    graph.add_edge(root, branch_a, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(root, branch_b, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(branch_a, leaf, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(branch_b, leaf, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            root,
+            branch_a,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            root,
+            branch_b,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            branch_a,
+            leaf,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            branch_b,
+            leaf,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     assert_eq!(graph.edge_count(), 4);
     assert!(is_reachable(&graph, root, leaf));
@@ -259,23 +288,77 @@ fn test_complex_scc_cycle_invariants() {
     }
 
     // Cycle 1
-    graph.add_edge(SymbolId::new(1), SymbolId::new(2), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(SymbolId::new(2), SymbolId::new(3), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(SymbolId::new(3), SymbolId::new(1), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(1),
+            SymbolId::new(2),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(2),
+            SymbolId::new(3),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(3),
+            SymbolId::new(1),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     // Bridge
-    graph.add_edge(SymbolId::new(3), SymbolId::new(4), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(3),
+            SymbolId::new(4),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     // Cycle 2
-    graph.add_edge(SymbolId::new(4), SymbolId::new(5), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(SymbolId::new(5), SymbolId::new(4), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(4),
+            SymbolId::new(5),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(5),
+            SymbolId::new(4),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     // DAG
-    graph.add_edge(SymbolId::new(6), SymbolId::new(7), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(SymbolId::new(7), SymbolId::new(8), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(6),
+            SymbolId::new(7),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(7),
+            SymbolId::new(8),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     // Self loop
-    graph.add_edge(SymbolId::new(9), SymbolId::new(9), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(9),
+            SymbolId::new(9),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     // 1. Tarjan's SCC cycle detection
     let cycles = detect_cycles(&graph);
@@ -338,9 +421,7 @@ class Engine:
         .semantic
         .references
         .iter()
-        .find(|r| {
-            interner.resolve(r.name).as_deref() == Some("helper")
-        })
+        .find(|r| interner.resolve(r.name).as_deref() == Some("helper"))
         .expect("must extract helper call");
 
     assert_eq!(helper_call.confidence, Confidence::Confirmed);
@@ -434,7 +515,11 @@ pub fn query_user() -> bool {
     assert!(is_reachable(&graph, handle_req_sym, query_user_sym));
 
     // Find FileId for repo.rs
-    let repo_file = summary.files.iter().find(|f| f.relative_path.ends_with("repo.rs")).unwrap();
+    let repo_file = summary
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("repo.rs"))
+        .unwrap();
     let repo_file_id = repo_file.semantic.file_id;
 
     // Incremental Edit: developer edits repo.rs to call cache instead of db
@@ -499,7 +584,11 @@ pub fn fetch_cache() -> bool {
         .id;
 
     // After edit, handle_request reaches fetch_cache, NOT query_user
-    assert!(is_reachable(&updated_graph, new_handle_req_sym, fetch_cache_sym));
+    assert!(is_reachable(
+        &updated_graph,
+        new_handle_req_sym,
+        fetch_cache_sym
+    ));
 }
 
 #[test]

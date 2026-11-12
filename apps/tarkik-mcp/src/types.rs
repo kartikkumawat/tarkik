@@ -95,9 +95,10 @@ impl CallToolResult {
     /// Creates an error tool result with an explanatory message.
     pub fn error(message: impl Into<String>) -> Self {
         Self {
-            content: vec![ContentItem::Text { text: message.into() }],
+            content: vec![ContentItem::Text {
+                text: message.into(),
+            }],
             is_error: Some(true),
         }
     }
 }
-

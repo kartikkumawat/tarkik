@@ -11,6 +11,7 @@ members = [
     "crates/tarkik-incremental",
     "crates/tarkik-context",
     "crates/tarkik-impact",
+    "crates/tarkik-analyzer",
     "crates/tarkik-explorer",
     "crates/tarkik-python",
     "apps/tarkik-cli",
@@ -37,6 +38,7 @@ tarkik-storage = { path = "crates/tarkik-storage" }
 tarkik-incremental = { path = "crates/tarkik-incremental" }
 tarkik-context = { path = "crates/tarkik-context" }
 tarkik-impact = { path = "crates/tarkik-impact" }
+tarkik-analyzer = { path = "crates/tarkik-analyzer" }
 tarkik-explorer = { path = "crates/tarkik-explorer" }
 tarkik-python = { path = "crates/tarkik-python" }
 
@@ -95,16 +97,23 @@ tempfile = "3.13"
 
 # --- Fast Dev Build Configuration ---
 [profile.dev]
-debug = "line-tables-only"     # smaller debug info, significantly faster builds
+opt-level = 1
+debug = true
+overflow-checks = true
 incremental = true
 
 [profile.dev.package."*"]
 opt-level = 2                  # optimize dependencies once; they rarely change
 
-# --- Release Configuration ---
+# --- High-Performance Release Configuration (C/C++ Speed) ---
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
-strip = true
+panic = "abort"
+strip = "symbols"
+
+# --- Release Profile with Unwind (for PyO3 / FFI exception handling) ---
+[profile.release-unwind]
+inherits = "release"
 panic = "unwind"

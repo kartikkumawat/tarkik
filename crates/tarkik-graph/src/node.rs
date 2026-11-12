@@ -1,7 +1,9 @@
 //! Graph node definitions representing code entities in the call graph.
 
-use tarkik_core::{Confidence, FileId, RevisionId, Span, StringId, SymbolId, SymbolKind, Visibility};
 use serde::{Deserialize, Serialize};
+use tarkik_core::{
+    Confidence, FileId, RevisionId, Span, StringId, SymbolId, SymbolKind, Visibility,
+};
 
 /// A node within the `TarkikGraph` representing a declaration, module, or code entity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,4 +82,3 @@ impl GraphNode {
         self
     }
 }
-

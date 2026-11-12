@@ -1,8 +1,8 @@
 //! Content-Addressed Storage (CAS) for source code deduplication across revisions.
 
-use rusqlite::{params, Connection, OptionalExtension};
 use crate::compression::{compress, decompress, DEFAULT_COMPRESSION_LEVEL};
 use crate::error::StorageResult;
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// Content-Addressed Storage engine backed by BLAKE3 hashes and SQLite blob storage.
 pub struct ContentAddressedStore;
@@ -14,11 +14,10 @@ impl ContentAddressedStore {
     pub fn store_content(conn: &Connection, content: &[u8]) -> StorageResult<String> {
         let hash = blake3::hash(content).to_hex().to_string();
 
-        let mut stmt = conn.prepare(
-            "SELECT ref_count FROM blobs WHERE hash = ?1"
-        )?;
+        let mut stmt = conn.prepare("SELECT ref_count FROM blobs WHERE hash = ?1")?;
 
-        let existing_ref: Option<i64> = stmt.query_row(params![hash], |row| row.get(0)).optional()?;
+        let existing_ref: Option<i64> =
+            stmt.query_row(params![hash], |row| row.get(0)).optional()?;
 
         if let Some(count) = existing_ref {
             conn.execute(
@@ -44,7 +43,8 @@ impl ContentAddressedStore {
     /// Retrieves uncompressed source content by its BLAKE3 hash.
     pub fn get_content(conn: &Connection, hash: &str) -> StorageResult<Option<Vec<u8>>> {
         let mut stmt = conn.prepare("SELECT content FROM blobs WHERE hash = ?1")?;
-        let compressed: Option<Vec<u8>> = stmt.query_row(params![hash], |row| row.get(0)).optional()?;
+        let compressed: Option<Vec<u8>> =
+            stmt.query_row(params![hash], |row| row.get(0)).optional()?;
 
         match compressed {
             Some(blob) => {
@@ -66,7 +66,10 @@ impl ContentAddressedStore {
                 Ok(true)
             }
             Some(c) => {
-                conn.execute("UPDATE blobs SET ref_count = ?1 WHERE hash = ?2", params![c - 1, hash])?;
+                conn.execute(
+                    "UPDATE blobs SET ref_count = ?1 WHERE hash = ?2",
+                    params![c - 1, hash],
+                )?;
                 Ok(false)
             }
             None => Ok(false),
@@ -81,8 +84,9 @@ impl ContentAddressedStore {
 
     /// Returns the total uncompressed bytes represented across all unique blobs.
     pub fn total_uncompressed_bytes(conn: &Connection) -> StorageResult<u64> {
-        let total: Option<i64> = conn.query_row("SELECT SUM(size_bytes) FROM blobs", [], |r| r.get(0)).optional()?;
+        let total: Option<i64> = conn
+            .query_row("SELECT SUM(size_bytes) FROM blobs", [], |r| r.get(0))
+            .optional()?;
         Ok(total.unwrap_or(0).max(0) as u64)
     }
 }
-

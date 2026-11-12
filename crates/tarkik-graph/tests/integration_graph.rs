@@ -183,7 +183,10 @@ pub fn independent_starter() {
 
     // Mutual recursion cycle detection
     let cycles = detect_cycles(&graph);
-    assert!(!cycles.is_empty(), "Cycle must be detected between ping and pong");
+    assert!(
+        !cycles.is_empty(),
+        "Cycle must be detected between ping and pong"
+    );
 
     let mutual_cycle = cycles
         .iter()

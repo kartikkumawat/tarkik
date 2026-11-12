@@ -1,8 +1,8 @@
 //! Tantivy search schema definition and document representations.
 
-use tarkik_core::{FileId, SymbolId};
 use tantivy::schema::{Field, Schema, FAST, INDEXED, STORED, STRING, TEXT};
 use tantivy::TantivyDocument;
+use tarkik_core::{FileId, SymbolId};
 
 /// Tantivy schema definition for TarkikGraph full-text and lexical search.
 #[derive(Clone)]

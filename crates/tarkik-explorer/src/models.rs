@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use tarkik_core::Confidence;
 use tarkik_semantic::{
-    ControlFlowBranch, ExpectedFieldShape, ParameterSpec, PassedArgument, RouteBinding, SchemaField,
-    SchemaKind,
+    ControlFlowBranch, ExpectedFieldShape, ParameterSpec, PassedArgument, RouteBinding,
+    SchemaField, SchemaKind,
 };
 
 /// Ranked root-file or entrypoint candidate detected automatically in the repository.
@@ -372,4 +372,3 @@ pub struct SearchHitDto {
     /// Short description/docstring preview.
     pub preview: Option<String>,
 }
-

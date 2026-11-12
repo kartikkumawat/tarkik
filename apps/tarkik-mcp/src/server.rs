@@ -1,14 +1,16 @@
 //! MCP Server dispatch engine handling JSON-RPC 2.0 requests over stdio or memory streams.
 
+use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
-use serde_json::{json, Value};
 use tracing::{debug, info};
 
 use crate::protocol::{error_codes, JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 use crate::state::McpState;
 use crate::tools::{call_tool, list_tools};
-use crate::types::{InitializeResult, ServerCapabilities, ServerInfo, ToolsCapability, ToolsListResult};
+use crate::types::{
+    InitializeResult, ServerCapabilities, ServerInfo, ToolsCapability, ToolsListResult,
+};
 
 /// JSON-RPC Model Context Protocol server.
 pub struct McpServer {
@@ -113,13 +115,19 @@ impl McpServer {
                 })?;
 
                 let name = p.get("name").and_then(|v| v.as_str()).ok_or_else(|| {
-                    JsonRpcError::new(error_codes::INVALID_PARAMS, "Missing 'name' field in tools/call")
+                    JsonRpcError::new(
+                        error_codes::INVALID_PARAMS,
+                        "Missing 'name' field in tools/call",
+                    )
                 })?;
 
                 let args = p.get("arguments").cloned().unwrap_or(json!({}));
 
                 let tool_result = call_tool(&self.state, name, &args).map_err(|e| {
-                    JsonRpcError::new(error_codes::INTERNAL_ERROR, format!("Tool execution failed: {e}"))
+                    JsonRpcError::new(
+                        error_codes::INTERNAL_ERROR,
+                        format!("Tool execution failed: {e}"),
+                    )
                 })?;
 
                 let val = serde_json::to_value(tool_result)
@@ -163,16 +171,13 @@ impl McpServer {
                         }
                     }
                 }
-                Err(e) => {
-                    match e.kind() {
-                        std::io::ErrorKind::UnexpectedEof
-                        | std::io::ErrorKind::ConnectionReset => {
-                            debug!("MCP input stream closed unexpectedly. Terminating server loop.");
-                            break;
-                        }
-                        _ => return Err(e),
+                Err(e) => match e.kind() {
+                    std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset => {
+                        debug!("MCP input stream closed unexpectedly. Terminating server loop.");
+                        break;
                     }
-                }
+                    _ => return Err(e),
+                },
             }
         }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tarkik_core::{Confidence, SymbolKind, Visibility};
 use tarkik_filesystem::scanner::RepositoryScanner;
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
-use tarkik_parser::{TarkikParser, ParserPool};
+use tarkik_parser::{ParserPool, TarkikParser};
 use tempfile::tempdir;
 
 #[test]
@@ -83,8 +83,11 @@ def calculate_checksum(data: bytes) -> str:
             assert_eq!(parsed.syntax_health(), 1.0);
 
             if lang == SupportedLanguage::Rust {
-                let decl_names: Vec<&str> =
-                    parsed.declarations.iter().map(|d| d.name.as_str()).collect();
+                let decl_names: Vec<&str> = parsed
+                    .declarations
+                    .iter()
+                    .map(|d| d.name.as_str())
+                    .collect();
                 assert!(decl_names.contains(&"RestoreService"));
                 assert!(decl_names.contains(&"restore_file"));
                 assert!(decl_names.contains(&"internal_cleanup"));
@@ -101,8 +104,11 @@ def calculate_checksum(data: bytes) -> str:
                 assert_eq!(restore_fn.parameters.len(), 2);
                 assert_eq!(restore_fn.parameters[0].name, "file_id");
             } else if lang == SupportedLanguage::Python {
-                let decl_names: Vec<&str> =
-                    parsed.declarations.iter().map(|d| d.name.as_str()).collect();
+                let decl_names: Vec<&str> = parsed
+                    .declarations
+                    .iter()
+                    .map(|d| d.name.as_str())
+                    .collect();
                 assert!(decl_names.contains(&"IngestionManager"));
                 assert!(decl_names.contains(&"run_batch"));
                 assert!(decl_names.contains(&"calculate_checksum"));

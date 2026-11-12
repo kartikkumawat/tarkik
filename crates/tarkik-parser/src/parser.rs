@@ -1,9 +1,9 @@
 //! Primary parser instance and AST declaration extraction engine.
 
+use smallvec::SmallVec;
 use std::sync::Arc;
 use tarkik_core::SymbolKind;
 use tarkik_language::{ImportInfo, LanguageAdapter, NodeCategory, SupportedLanguage};
-use smallvec::SmallVec;
 use tree_sitter::{Parser, Tree};
 
 use crate::declaration::ParsedDeclaration;
@@ -121,10 +121,9 @@ impl TarkikParser {
         source: &[u8],
         old_tree: Option<&Tree>,
     ) -> ParserResult<ParsedFile> {
-        let tree = self
-            .parser
-            .parse(source, old_tree)
-            .ok_or_else(|| ParserError::ParseFailed("Parser produced no syntax tree".to_string()))?;
+        let tree = self.parser.parse(source, old_tree).ok_or_else(|| {
+            ParserError::ParseFailed("Parser produced no syntax tree".to_string())
+        })?;
 
         let mut declarations = Vec::new();
         let mut imports = Vec::new();
@@ -442,7 +441,11 @@ def calculate_all(items: list) -> int:
         assert_eq!(parsed.imports.len(), 2);
 
         // Check declarations
-        let decl_names: Vec<&str> = parsed.declarations.iter().map(|d| d.name.as_str()).collect();
+        let decl_names: Vec<&str> = parsed
+            .declarations
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
         assert!(decl_names.contains(&"MathEngine"));
         assert!(decl_names.contains(&"compute"));
         assert!(decl_names.contains(&"calculate_all"));
@@ -482,7 +485,11 @@ impl IndexStore {
         assert_eq!(parsed.syntax_health(), 1.0);
         assert_eq!(parsed.imports.len(), 1);
 
-        let open_decl = parsed.declarations.iter().find(|d| d.name == "open").unwrap();
+        let open_decl = parsed
+            .declarations
+            .iter()
+            .find(|d| d.name == "open")
+            .unwrap();
         assert_eq!(open_decl.kind, SymbolKind::Method);
         assert_eq!(open_decl.qualified_name, "IndexStore::open");
         assert_eq!(open_decl.return_type.as_deref(), Some("Self"));

@@ -1,10 +1,10 @@
 //! Core Change Impact Analysis and Blast Radius calculation engine.
 
 use std::collections::{HashMap, HashSet};
+use tarkik_core::StringInterner;
 use tarkik_core::{Confidence, FileId, SymbolId, Visibility};
 use tarkik_graph::{detect_recursion, TarkikGraph};
 use tarkik_semantic::{ProcessedFileReport, SymbolRecord, SymbolTable};
-use tarkik_core::StringInterner;
 
 use crate::error::{ImpactError, ImpactResult};
 use crate::test_linkage::{
@@ -74,7 +74,11 @@ impl<'a> ImpactAnalyzer<'a> {
     }
 
     /// Evaluates the complete change impact and blast radius for a specific symbol by ID.
-    pub fn analyze_symbol(&self, symbol_id: SymbolId, max_depth: usize) -> ImpactResult<ImpactReport> {
+    pub fn analyze_symbol(
+        &self,
+        symbol_id: SymbolId,
+        max_depth: usize,
+    ) -> ImpactResult<ImpactReport> {
         let depth = max_depth.clamp(1, 100);
 
         let target_record = self
@@ -239,13 +243,15 @@ impl<'a> ImpactAnalyzer<'a> {
             -(affected_tests.len() as f64 * 3.0).min(20.0)
         };
 
-        let risk_score = (base_score + caller_score + file_score + cycle_score + test_mod).clamp(0.0, 100.0);
+        let risk_score =
+            (base_score + caller_score + file_score + cycle_score + test_mod).clamp(0.0, 100.0);
 
         let recommended_test_command = format_batch_command(&affected_tests);
 
         // Generate summary
         let test_summary = if affected_tests.is_empty() {
-            "Warning: No linked test cases exercise this code path directly or transitively.".to_string()
+            "Warning: No linked test cases exercise this code path directly or transitively."
+                .to_string()
         } else {
             format!(
                 "Linked to {} test(s). Recommended test runner: {}",
@@ -287,13 +293,20 @@ impl<'a> ImpactAnalyzer<'a> {
     }
 
     /// Evaluates impact by symbol name (qualified name or simple name query).
-    pub fn analyze_symbol_by_name(&self, query: &str, max_depth: usize) -> ImpactResult<ImpactReport> {
+    pub fn analyze_symbol_by_name(
+        &self,
+        query: &str,
+        max_depth: usize,
+    ) -> ImpactResult<ImpactReport> {
         let trimmed = query.trim();
 
         // 1. Try exact qualified name
         let mut candidates: Vec<SymbolRecord> = Vec::new();
         self.symbol_table.for_each_record(|rec| {
-            let qname = self.interner.resolve(rec.qualified_name).unwrap_or_default();
+            let qname = self
+                .interner
+                .resolve(rec.qualified_name)
+                .unwrap_or_default();
             if qname.as_ref() == trimmed {
                 candidates.push(rec.clone());
             }
@@ -313,7 +326,11 @@ impl<'a> ImpactAnalyzer<'a> {
         if candidates.is_empty() {
             let lower = trimmed.to_lowercase();
             self.symbol_table.for_each_record(|rec| {
-                let name = self.interner.resolve(rec.name).unwrap_or_default().to_lowercase();
+                let name = self
+                    .interner
+                    .resolve(rec.name)
+                    .unwrap_or_default()
+                    .to_lowercase();
                 if name.contains(&lower) {
                     candidates.push(rec.clone());
                 }
@@ -334,7 +351,11 @@ impl<'a> ImpactAnalyzer<'a> {
     }
 
     /// Evaluates impact across all symbols declared in a file.
-    pub fn analyze_file(&self, file_path: &str, max_depth: usize) -> ImpactResult<FileImpactReport> {
+    pub fn analyze_file(
+        &self,
+        file_path: &str,
+        max_depth: usize,
+    ) -> ImpactResult<FileImpactReport> {
         let norm_path = file_path.replace('\\', "/");
 
         let file_id = self
@@ -374,7 +395,10 @@ impl<'a> ImpactAnalyzer<'a> {
                 downstream_files: Vec::new(),
                 recommended_test_command: None,
                 symbol_reports: Vec::new(),
-                summary: format!("File '{}' has 0 modified symbols to analyze.", reference_path),
+                summary: format!(
+                    "File '{}' has 0 modified symbols to analyze.",
+                    reference_path
+                ),
             });
         }
 

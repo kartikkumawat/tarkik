@@ -26,7 +26,9 @@ mod tests {
 
     #[test]
     fn test_zstd_compression_roundtrip() {
-        let original = b"pub fn calculate_hash() -> u64 { 42 } // Repeated repetitive source code content. ".repeat(100);
+        let original =
+            b"pub fn calculate_hash() -> u64 { 42 } // Repeated repetitive source code content. "
+                .repeat(100);
         let compressed = compress(&original, DEFAULT_COMPRESSION_LEVEL).unwrap();
         assert!(compressed.len() < original.len());
 
@@ -34,4 +36,3 @@ mod tests {
         assert_eq!(decompressed, original);
     }
 }
-

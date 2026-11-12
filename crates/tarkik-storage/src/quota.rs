@@ -1,8 +1,8 @@
 //! Storage quota enforcement, disk accounting, and automatic cache eviction.
 
-use std::path::Path;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 use crate::error::StorageResult;
 
@@ -66,7 +66,10 @@ pub struct StorageQuotaManager;
 
 impl StorageQuotaManager {
     /// Measures current disk storage consumption across the database and WAL files.
-    pub fn calculate_accounting(conn: &Connection, db_path: Option<&Path>) -> StorageResult<StorageAccounting> {
+    pub fn calculate_accounting(
+        conn: &Connection,
+        db_path: Option<&Path>,
+    ) -> StorageResult<StorageAccounting> {
         let mut accounting = StorageAccounting::default();
 
         if let Some(path) = db_path {
@@ -81,32 +84,29 @@ impl StorageQuotaManager {
         }
 
         // Snapshot volume
-        let snap_sum: Option<i64> = conn.query_row(
-            "SELECT SUM(compressed_size) FROM snapshots",
-            [],
-            |r| r.get(0),
-        ).unwrap_or(None);
+        let snap_sum: Option<i64> = conn
+            .query_row("SELECT SUM(compressed_size) FROM snapshots", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(None);
         accounting.snapshot_bytes = snap_sum.unwrap_or(0).max(0) as u64;
 
         // Delta volume
-        let delta_sum: Option<i64> = conn.query_row(
-            "SELECT SUM(compressed_size) FROM deltas",
-            [],
-            |r| r.get(0),
-        ).unwrap_or(None);
+        let delta_sum: Option<i64> = conn
+            .query_row("SELECT SUM(compressed_size) FROM deltas", [], |r| r.get(0))
+            .unwrap_or(None);
         accounting.delta_bytes = delta_sum.unwrap_or(0).max(0) as u64;
 
         // Blob volume
-        let blob_sum: Option<i64> = conn.query_row(
-            "SELECT SUM(LENGTH(content)) FROM blobs",
-            [],
-            |r| r.get(0),
-        ).unwrap_or(None);
+        let blob_sum: Option<i64> = conn
+            .query_row("SELECT SUM(LENGTH(content)) FROM blobs", [], |r| r.get(0))
+            .unwrap_or(None);
         accounting.blob_bytes = blob_sum.unwrap_or(0).max(0) as u64;
 
         accounting.total_bytes = accounting.database_bytes + accounting.wal_bytes;
         if accounting.total_bytes == 0 {
-            accounting.total_bytes = accounting.snapshot_bytes + accounting.delta_bytes + accounting.blob_bytes;
+            accounting.total_bytes =
+                accounting.snapshot_bytes + accounting.delta_bytes + accounting.blob_bytes;
         }
 
         Ok(accounting)
@@ -120,7 +120,8 @@ impl StorageQuotaManager {
         config: &StorageQuotaConfig,
     ) -> StorageResult<EvictionReport> {
         let accounting = Self::calculate_accounting(conn, db_path)?;
-        let threshold_bytes = (config.total_quota_bytes as f64 * config.eviction_threshold_ratio) as u64;
+        let threshold_bytes =
+            (config.total_quota_bytes as f64 * config.eviction_threshold_ratio) as u64;
 
         if accounting.total_bytes < threshold_bytes {
             return Ok(EvictionReport::default());
@@ -130,7 +131,7 @@ impl StorageQuotaManager {
 
         // 1. Purge oldest deltas (preserve checkpoint boundaries)
         let mut stmt = conn.prepare(
-            "SELECT delta_id, compressed_size FROM deltas ORDER BY created_at ASC LIMIT 100"
+            "SELECT delta_id, compressed_size FROM deltas ORDER BY created_at ASC LIMIT 100",
         )?;
 
         let delta_rows: Vec<(i64, i64)> = stmt
@@ -154,4 +155,3 @@ impl StorageQuotaManager {
         Ok(report)
     }
 }
-

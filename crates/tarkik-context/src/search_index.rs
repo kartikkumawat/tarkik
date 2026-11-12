@@ -6,14 +6,14 @@
 //! - Incremental document updates & $O(1)$ deletions without full re-indexing (Principle 3).
 //! - Thread-safe concurrent readers with debounced index writers.
 
+use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
-use tarkik_core::{FileId, SymbolId};
-use parking_lot::Mutex;
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
 use tantivy::schema::Value;
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Term};
+use tarkik_core::{FileId, SymbolId};
 
 use crate::error::{ContextError, ContextResult};
 use crate::schema::{ContextSchema, SearchDoc};
@@ -265,14 +265,21 @@ impl SearchIndex {
     }
 
     /// Performs a prefix or exact match search against symbol identifier names only.
-    pub fn search_symbols_by_name(&self, pattern: &str, limit: usize) -> ContextResult<Vec<SearchResult>> {
+    pub fn search_symbols_by_name(
+        &self,
+        pattern: &str,
+        limit: usize,
+    ) -> ContextResult<Vec<SearchResult>> {
         let trimmed = pattern.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
 
         let searcher = self.reader.searcher();
-        let query_parser = QueryParser::for_index(&self.index, vec![self.schema.name, self.schema.qualified_name]);
+        let query_parser = QueryParser::for_index(
+            &self.index,
+            vec![self.schema.name, self.schema.qualified_name],
+        );
         let query = query_parser.parse_query(trimmed)?;
 
         let top_docs = searcher.search(&query, &TopDocs::with_limit(limit))?;

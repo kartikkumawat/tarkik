@@ -1,12 +1,12 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use ignore::WalkBuilder;
-use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use tarkik_core::RevisionId;
 use crate::error::FilesystemError;
 use crate::hasher::ContentHasher;
 use crate::path::normalize_relative_path;
+use ignore::WalkBuilder;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tarkik_core::RevisionId;
 
 /// Metadata for an indexed source file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,9 +87,14 @@ impl RepositoryScanner {
     }
 
     /// Recursively scan repository root, filtering and computing BLAKE3 hashes with parallel work-stealing.
-    pub fn scan_repository(&self, repo_root: &Path) -> Result<Vec<DiscoveredFile>, FilesystemError> {
+    pub fn scan_repository(
+        &self,
+        repo_root: &Path,
+    ) -> Result<Vec<DiscoveredFile>, FilesystemError> {
         if !repo_root.is_dir() {
-            return Err(FilesystemError::InvalidRepositoryRoot(repo_root.to_path_buf()));
+            return Err(FilesystemError::InvalidRepositoryRoot(
+                repo_root.to_path_buf(),
+            ));
         }
 
         let mut builder = WalkBuilder::new(repo_root);
@@ -133,7 +138,8 @@ impl RepositoryScanner {
                             if size <= collector.max_file_size {
                                 let path = entry.path();
                                 if let Ok((_, revision)) = ContentHasher::hash_file(path) {
-                                    let relative_path = normalize_relative_path(collector.repo_root, path);
+                                    let relative_path =
+                                        normalize_relative_path(collector.repo_root, path);
                                     collector.local_batch.push(DiscoveredFile {
                                         absolute_path: path.to_path_buf(),
                                         relative_path,
@@ -170,7 +176,9 @@ impl RepositoryScanner {
         sender: crossbeam_channel::Sender<DiscoveredFile>,
     ) -> Result<usize, FilesystemError> {
         if !repo_root.is_dir() {
-            return Err(FilesystemError::InvalidRepositoryRoot(repo_root.to_path_buf()));
+            return Err(FilesystemError::InvalidRepositoryRoot(
+                repo_root.to_path_buf(),
+            ));
         }
 
         let mut builder = WalkBuilder::new(repo_root);
@@ -242,8 +250,8 @@ impl Default for RepositoryScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn test_scanner_discovers_and_hashes_files() {
@@ -259,4 +267,3 @@ mod tests {
         assert!(!files[0].revision.as_str().is_empty());
     }
 }
-

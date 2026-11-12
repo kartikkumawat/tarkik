@@ -10,8 +10,8 @@
 //! - `TC-MCP-07`: Level 5 source code evidence extraction & path traversal defense (`get_source_code`).
 //! - `TC-MCP-08`: Token-budget progressive context bundle generation (`build_context`).
 
-use std::sync::Arc;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tempfile::tempdir;
 
 use tarkik_mcp::{McpServer, McpState};
@@ -50,7 +50,8 @@ fn main() {
 "#;
     std::fs::write(src_dir.join("main.rs"), main_rs).unwrap();
 
-    let state = McpState::initialize(tmp.path(), None).expect("Failed to initialize test MCP state");
+    let state =
+        McpState::initialize(tmp.path(), None).expect("Failed to initialize test MCP state");
     let server = Arc::new(McpServer::new(Arc::new(state)));
     (tmp, server)
 }
@@ -71,7 +72,9 @@ fn test_mcp_handshake_and_ping() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&init_req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&init_req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     assert_eq!(resp["jsonrpc"], "2.0");
@@ -94,7 +97,9 @@ fn test_mcp_handshake_and_ping() {
         "id": 2,
         "method": "ping"
     });
-    let ping_resp_str = server.handle_line(&serde_json::to_string(&ping_req).unwrap()).unwrap();
+    let ping_resp_str = server
+        .handle_line(&serde_json::to_string(&ping_req).unwrap())
+        .unwrap();
     let ping_resp: Value = serde_json::from_str(&ping_resp_str).unwrap();
     assert_eq!(ping_resp["id"], 2);
     assert!(ping_resp["result"].is_object());
@@ -110,10 +115,14 @@ fn test_mcp_tools_list() {
         "method": "tools/list"
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
-    let tools = resp["result"]["tools"].as_array().expect("Tools must be an array");
+    let tools = resp["result"]["tools"]
+        .as_array()
+        .expect("Tools must be an array");
     assert_eq!(tools.len(), 11);
 
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -144,7 +153,9 @@ fn test_mcp_tool_get_project_overview() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -172,7 +183,9 @@ fn test_mcp_tool_search_symbols() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -201,7 +214,9 @@ fn test_mcp_tool_get_file_context() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -230,9 +245,12 @@ fn test_mcp_tool_get_function_context_and_call_graph() {
         }
     });
 
-    let fn_resp_str = server.handle_line(&serde_json::to_string(&fn_req).unwrap()).unwrap();
+    let fn_resp_str = server
+        .handle_line(&serde_json::to_string(&fn_req).unwrap())
+        .unwrap();
     let fn_resp: Value = serde_json::from_str(&fn_resp_str).unwrap();
-    let fn_data: Value = serde_json::from_str(fn_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fn_data: Value =
+        serde_json::from_str(fn_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
     let results = fn_data["results"].as_array().unwrap();
     assert_eq!(results.len(), 1);
@@ -253,9 +271,12 @@ fn test_mcp_tool_get_function_context_and_call_graph() {
         }
     });
 
-    let cg_resp_str = server.handle_line(&serde_json::to_string(&cg_req).unwrap()).unwrap();
+    let cg_resp_str = server
+        .handle_line(&serde_json::to_string(&cg_req).unwrap())
+        .unwrap();
     let cg_resp: Value = serde_json::from_str(&cg_resp_str).unwrap();
-    let cg_data: Value = serde_json::from_str(cg_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let cg_data: Value =
+        serde_json::from_str(cg_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
     assert_eq!(cg_data["root_symbol"], "compute_total");
     assert_eq!(cg_data["direction"], "callees");
@@ -278,7 +299,9 @@ fn test_mcp_tool_get_source_code_and_path_defense() {
         }
     });
 
-    let bad_resp_str = server.handle_line(&serde_json::to_string(&bad_req).unwrap()).unwrap();
+    let bad_resp_str = server
+        .handle_line(&serde_json::to_string(&bad_req).unwrap())
+        .unwrap();
     let bad_resp: Value = serde_json::from_str(&bad_resp_str).unwrap();
     assert_eq!(bad_resp["result"]["isError"], true);
 
@@ -297,14 +320,20 @@ fn test_mcp_tool_get_source_code_and_path_defense() {
         }
     });
 
-    let good_resp_str = server.handle_line(&serde_json::to_string(&good_req).unwrap()).unwrap();
+    let good_resp_str = server
+        .handle_line(&serde_json::to_string(&good_req).unwrap())
+        .unwrap();
     let good_resp: Value = serde_json::from_str(&good_resp_str).unwrap();
-    let good_data: Value = serde_json::from_str(good_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let good_data: Value =
+        serde_json::from_str(good_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
     assert_eq!(good_data["start_line"], 2);
     assert_eq!(good_data["end_line"], 5);
     assert!(good_data["content_hash"].is_string());
-    assert!(good_data["source"].as_str().unwrap().contains("OrderCalculator"));
+    assert!(good_data["source"]
+        .as_str()
+        .unwrap()
+        .contains("OrderCalculator"));
 }
 
 #[test]
@@ -325,7 +354,9 @@ fn test_mcp_tool_build_context_token_budget() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
 
     let text = resp["result"]["content"][0]["text"].as_str().unwrap();
@@ -359,9 +390,12 @@ fn test_mcp_tool_search_symbols_regex_and_or_conditions() {
             }
         }
     });
-    let resp_str = server.handle_line(&serde_json::to_string(&regex_req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&regex_req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
-    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let data: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let symbols = data["symbols"].as_array().unwrap();
     assert!(!symbols.is_empty());
     assert_eq!(symbols[0]["name"], "compute_total");
@@ -378,9 +412,12 @@ fn test_mcp_tool_search_symbols_regex_and_or_conditions() {
             }
         }
     });
-    let resp_str = server.handle_line(&serde_json::to_string(&or_req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&or_req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
-    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let data: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let symbols = data["symbols"].as_array().unwrap();
     assert_eq!(symbols.len(), 1);
     assert_eq!(symbols[0]["name"], "compute_total");
@@ -398,9 +435,12 @@ fn test_mcp_tool_search_symbols_regex_and_or_conditions() {
             }
         }
     });
-    let resp_str = server.handle_line(&serde_json::to_string(&doc_req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&doc_req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
-    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let data: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let symbols = data["symbols"].as_array().unwrap();
     assert!(!symbols.is_empty());
     assert_eq!(symbols[0]["name"], "OrderCalculator");
@@ -423,14 +463,20 @@ fn test_mcp_tool_grep_source() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
-    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let data: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
     let matches = data["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0]["line_number"], 7);
-    assert!(matches[0]["line_content"].as_str().unwrap().contains("pub fn compute_total"));
+    assert!(matches[0]["line_content"]
+        .as_str()
+        .unwrap()
+        .contains("pub fn compute_total"));
 }
 
 #[test]
@@ -450,9 +496,12 @@ fn test_mcp_tool_analyze_change_impact() {
         }
     });
 
-    let resp_str = server.handle_line(&serde_json::to_string(&req).unwrap()).unwrap();
+    let resp_str = server
+        .handle_line(&serde_json::to_string(&req).unwrap())
+        .unwrap();
     let resp: Value = serde_json::from_str(&resp_str).unwrap();
-    let data: Value = serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let data: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
     assert_eq!(data["target_name"], "compute_total");
     assert!(data["risk_score"].as_f64().unwrap() > 0.0);

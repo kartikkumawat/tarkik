@@ -1,5 +1,7 @@
 //! Python-accessible domain types, representations, and serializations.
 
+use std::collections::HashMap;
+
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -362,7 +364,10 @@ impl PySourceExcerpt {
     fn __repr__(&self) -> String {
         format!(
             "<SourceExcerpt file='{}:{}..{}' hash='{}'>",
-            self.file_path, self.start_line, self.end_line, &self.content_hash[..8]
+            self.file_path,
+            self.start_line,
+            self.end_line,
+            &self.content_hash[..8]
         )
     }
 }
@@ -691,6 +696,127 @@ impl PyFileImpactReport {
             self.severity,
             self.risk_score,
             self.affected_tests.len()
+        )
+    }
+}
+
+/// Python representation of an optimization suggestion or diagnostic issue.
+#[pyclass(name = "OptimizationSuggestion", module = "tarkik")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyOptimizationSuggestion {
+    /// Optimization category.
+    #[pyo3(get)]
+    pub category: String,
+    /// Unique rule identifier (e.g., OPT001-ALLOC-IN-LOOP).
+    #[pyo3(get)]
+    pub rule_id: String,
+    /// Diagnostic severity (Error, Warning, Suggestion).
+    #[pyo3(get)]
+    pub severity: String,
+    /// Source file path where detected.
+    #[pyo3(get)]
+    pub file_path: String,
+    /// 1-based starting line.
+    #[pyo3(get)]
+    pub start_line: usize,
+    /// 1-based starting column.
+    #[pyo3(get)]
+    pub start_col: usize,
+    /// 1-based ending line.
+    #[pyo3(get)]
+    pub end_line: usize,
+    /// 1-based ending column.
+    #[pyo3(get)]
+    pub end_col: usize,
+    /// Containing function name, if detected.
+    #[pyo3(get)]
+    pub enclosing_symbol: Option<String>,
+    /// Description of the issue detected.
+    #[pyo3(get)]
+    pub message: String,
+    /// Actionable recommendation.
+    #[pyo3(get)]
+    pub recommended_fix: String,
+    /// Principle 5 confidence score.
+    #[pyo3(get)]
+    pub confidence: String,
+    /// Relevant code snippet.
+    #[pyo3(get)]
+    pub snippet: Option<String>,
+}
+
+#[pymethods]
+impl PyOptimizationSuggestion {
+    /// Returns the suggestion serialized as JSON text.
+    #[pyo3(signature = (pretty = None))]
+    pub fn to_json(&self, pretty: Option<bool>) -> PyResult<String> {
+        let res = if pretty.unwrap_or(false) {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string(self)
+        };
+        res.map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("JSON serialization error: {e}"))
+        })
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<OptimizationSuggestion rule='{}' severity='{}' file='{}:{}'>",
+            self.rule_id, self.severity, self.file_path, self.start_line
+        )
+    }
+}
+
+/// Python representation of a repository-wide static code and memory audit report.
+#[pyclass(name = "AnalysisReport", module = "tarkik")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PyAnalysisReport {
+    /// Canonical repository path analyzed.
+    #[pyo3(get)]
+    pub target_path: String,
+    /// Total number of source files scanned.
+    #[pyo3(get)]
+    pub files_analyzed: usize,
+    /// Total source code lines analyzed.
+    #[pyo3(get)]
+    pub lines_analyzed: usize,
+    /// Execution time in milliseconds.
+    #[pyo3(get)]
+    pub elapsed_ms: f64,
+    /// Calculated code health score (0.0 to 100.0).
+    #[pyo3(get)]
+    pub health_score: f64,
+    /// Detected suggestions and diagnostic issues.
+    #[pyo3(get)]
+    pub suggestions: Vec<PyOptimizationSuggestion>,
+    /// Suggestion counts grouped by optimization category.
+    #[pyo3(get)]
+    pub category_counts: HashMap<String, usize>,
+}
+
+#[pymethods]
+impl PyAnalysisReport {
+    /// Returns the analysis report serialized as JSON text.
+    #[pyo3(signature = (pretty = None))]
+    pub fn to_json(&self, pretty: Option<bool>) -> PyResult<String> {
+        let res = if pretty.unwrap_or(false) {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string(self)
+        };
+        res.map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("JSON serialization error: {e}"))
+        })
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<AnalysisReport files={} lines={} score={:.1} suggestions={}>",
+            self.files_analyzed,
+            self.lines_analyzed,
+            self.health_score,
+            self.suggestions.len()
         )
     }
 }

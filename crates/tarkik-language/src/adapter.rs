@@ -1,8 +1,8 @@
 //! Language adapter trait and AST extraction definitions.
 
+use smallvec::SmallVec;
 use std::fmt;
 use tarkik_core::Visibility;
-use smallvec::SmallVec;
 use tree_sitter::{Language, Node};
 
 use crate::supported::SupportedLanguage;
@@ -111,7 +111,11 @@ pub trait LanguageAdapter: Send + Sync {
     fn extract_doc_comment<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<String>;
 
     /// Extracts parameter declarations for a function or method node.
-    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[ParameterInfo; 4]>;
+    fn extract_parameters<'a>(
+        &self,
+        node: &Node<'a>,
+        source: &'a [u8],
+    ) -> SmallVec<[ParameterInfo; 4]>;
 
     /// Extracts return type annotation if available.
     fn extract_return_type<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<String>;
@@ -137,4 +141,3 @@ pub trait LanguageAdapter: Send + Sync {
         None
     }
 }
-

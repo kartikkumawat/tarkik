@@ -18,9 +18,11 @@ pub mod traversal;
 
 pub use declaration::ParsedDeclaration;
 pub use error::{ParserError, ParserResult};
-pub use parser::{TarkikParser, ParsedFile};
+pub use parser::{ParsedFile, TarkikParser};
 pub use pipeline::{count_source_lines, IngestionPipeline, IngestionSummary, ParsedFileSummary};
 pub use pool::ParserPool;
 pub use span_utils::node_to_span;
 pub use syntax_error::SyntaxError;
-pub use traversal::{walk_ast_iterative, AstStackFrame, TraversalControl, DEFAULT_MAX_TRAVERSAL_DEPTH};
+pub use traversal::{
+    walk_ast_iterative, AstStackFrame, TraversalControl, DEFAULT_MAX_TRAVERSAL_DEPTH,
+};

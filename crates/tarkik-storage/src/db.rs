@@ -1,9 +1,9 @@
 //! Primary SQLite storage engine managing persistent graphs, snapshots, and deltas.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use tarkik_core::{FileId, SymbolId};
 use tarkik_graph::TarkikGraph;
@@ -95,7 +95,11 @@ impl StorageEngine {
     // --- Snapshot Management ---
 
     /// Persists a full compressed checkpoint snapshot of the specified `TarkikGraph`.
-    pub fn save_snapshot(&self, revision_id: &str, graph: &TarkikGraph) -> StorageResult<SnapshotMetadata> {
+    pub fn save_snapshot(
+        &self,
+        revision_id: &str,
+        graph: &TarkikGraph,
+    ) -> StorageResult<SnapshotMetadata> {
         let (compressed, meta) = SnapshotEngine::create_snapshot(revision_id, graph)?;
         let conn = self.conn.lock();
 
@@ -138,8 +142,11 @@ impl StorageEngine {
     /// Loads and restores a complete `TarkikGraph` from a compressed checkpoint snapshot.
     pub fn load_snapshot(&self, revision_id: &str) -> StorageResult<TarkikGraph> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT compressed_graph FROM snapshots WHERE revision_id = ?1")?;
-        let compressed: Option<Vec<u8>> = stmt.query_row(params![revision_id], |r| r.get(0)).optional()?;
+        let mut stmt =
+            conn.prepare("SELECT compressed_graph FROM snapshots WHERE revision_id = ?1")?;
+        let compressed: Option<Vec<u8>> = stmt
+            .query_row(params![revision_id], |r| r.get(0))
+            .optional()?;
 
         match compressed {
             Some(bytes) => SnapshotEngine::restore_snapshot(&bytes),
@@ -186,13 +193,19 @@ impl StorageEngine {
     }
 
     /// Loads and restores an incremental `GraphDelta` connecting two revisions.
-    pub fn load_delta(&self, from_revision: &str, to_revision: &str) -> StorageResult<Option<GraphDelta>> {
+    pub fn load_delta(
+        &self,
+        from_revision: &str,
+        to_revision: &str,
+    ) -> StorageResult<Option<GraphDelta>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT compressed_delta FROM deltas WHERE from_revision = ?1 AND to_revision = ?2 ORDER BY delta_id DESC LIMIT 1"
         )?;
 
-        let compressed: Option<Vec<u8>> = stmt.query_row(params![from_revision, to_revision], |r| r.get(0)).optional()?;
+        let compressed: Option<Vec<u8>> = stmt
+            .query_row(params![from_revision, to_revision], |r| r.get(0))
+            .optional()?;
         match compressed {
             Some(bytes) => Ok(Some(GraphDelta::from_compressed_bytes(&bytes)?)),
             None => Ok(None),
@@ -296,7 +309,11 @@ impl StorageEngine {
     }
 
     /// Synchronizes a `SymbolTable` to SQLite in a single transaction.
-    pub fn sync_symbols(&self, symbol_table: &SymbolTable, interner: &tarkik_core::StringInterner) -> StorageResult<usize> {
+    pub fn sync_symbols(
+        &self,
+        symbol_table: &SymbolTable,
+        interner: &tarkik_core::StringInterner,
+    ) -> StorageResult<usize> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
 
@@ -328,7 +345,7 @@ impl StorageEngine {
                     is_async = excluded.is_async,
                     signature = excluded.signature,
                     docstring = excluded.docstring
-                "#
+                "#,
             )?;
 
             let mut seen_files = std::collections::HashSet::new();
@@ -371,7 +388,11 @@ impl StorageEngine {
     }
 
     /// Synchronizes a `TarkikGraph`'s edges to SQLite in a single transaction.
-    pub fn sync_graph_edges(&self, graph: &TarkikGraph, revision_id: Option<&str>) -> StorageResult<usize> {
+    pub fn sync_graph_edges(
+        &self,
+        graph: &TarkikGraph,
+        revision_id: Option<&str>,
+    ) -> StorageResult<usize> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
 
@@ -401,7 +422,15 @@ impl StorageEngine {
             )?;
 
             for (src, tgt, edge) in graph.all_edges() {
-                let (cs_start, cs_end) = edge.call_site_span.map(|s| (Some(s.start.byte_offset as i64), Some(s.end.byte_offset as i64))).unwrap_or((None, None));
+                let (cs_start, cs_end) = edge
+                    .call_site_span
+                    .map(|s| {
+                        (
+                            Some(s.start.byte_offset as i64),
+                            Some(s.end.byte_offset as i64),
+                        )
+                    })
+                    .unwrap_or((None, None));
                 stmt.execute(params![
                     src.as_u64() as i64,
                     tgt.as_u64() as i64,
@@ -420,7 +449,10 @@ impl StorageEngine {
     }
 
     /// Queries symbols matching a name pattern.
-    pub fn query_symbols_by_name(&self, pattern: &str) -> StorageResult<Vec<(SymbolId, String, String, String)>> {
+    pub fn query_symbols_by_name(
+        &self,
+        pattern: &str,
+    ) -> StorageResult<Vec<(SymbolId, String, String, String)>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT symbol_id, name, qualified_name, kind FROM symbols WHERE name LIKE ?1 ORDER BY name ASC LIMIT 100"

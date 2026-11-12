@@ -8,11 +8,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::bounded;
+use parking_lot::Mutex;
 use tarkik_core::RevisionId;
 use tarkik_filesystem::{DiscoveredFile, RepositoryScanner, ScannerConfig};
 use tarkik_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
-use crossbeam_channel::bounded;
-use parking_lot::Mutex;
 
 use crate::declaration::ParsedDeclaration;
 use crate::error::{ParserError, ParserResult};
@@ -150,9 +150,8 @@ impl IngestionPipeline {
         let root_buf = repo_root.to_path_buf();
 
         let scan_start = Instant::now();
-        let scan_handle = std::thread::spawn(move || {
-            scanner.scan_repository_streaming(&root_buf, tx)
-        });
+        let scan_handle =
+            std::thread::spawn(move || scanner.scan_repository_streaming(&root_buf, tx));
 
         // Concurrently parse discovered source files as they stream from the channel
         let parse_start = Instant::now();

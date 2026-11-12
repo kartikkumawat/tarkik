@@ -1,8 +1,8 @@
+use anyhow::{bail, Context, Result};
 use std::env;
 use std::io::{self, BufReader, BufWriter};
 use std::path::PathBuf;
 use std::sync::Arc;
-use anyhow::{bail, Context, Result};
 use tracing::info;
 
 use tarkik_mcp::{McpServer, McpState};
@@ -152,8 +152,14 @@ mod tests {
 
     #[test]
     fn test_mcp_cli_help_and_version() {
-        assert_eq!(parse_args(to_args(&["tarkik-mcp", "--help"])).unwrap(), McpCliAction::Help);
-        assert_eq!(parse_args(to_args(&["tarkik-mcp", "-V"])).unwrap(), McpCliAction::Version);
+        assert_eq!(
+            parse_args(to_args(&["tarkik-mcp", "--help"])).unwrap(),
+            McpCliAction::Help
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik-mcp", "-V"])).unwrap(),
+            McpCliAction::Version
+        );
     }
 
     #[test]
@@ -168,4 +174,3 @@ mod tests {
         assert!(parse_args(to_args(&["tarkik-mcp", "--unknown"])).is_err());
     }
 }
-

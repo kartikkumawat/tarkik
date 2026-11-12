@@ -1,8 +1,8 @@
 //! Compact revision deltas tracking incremental graph changes.
 
-use tarkik_core::{RelationshipKind, SymbolId};
-use tarkik_graph::{TarkikGraph, GraphEdge, GraphNode};
 use serde::{Deserialize, Serialize};
+use tarkik_core::{RelationshipKind, SymbolId};
+use tarkik_graph::{GraphEdge, GraphNode, TarkikGraph};
 
 use crate::compression::{compress, decompress, DEFAULT_COMPRESSION_LEVEL};
 use crate::error::StorageResult;
@@ -90,4 +90,3 @@ impl GraphDelta {
         }
     }
 }
-

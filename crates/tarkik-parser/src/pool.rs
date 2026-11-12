@@ -3,13 +3,13 @@
 //! Avoids per-file parser allocation overhead in multi-core Rayon workloads
 //! and ensures thread-safety under Python 3.13+ Free-Threaded (PEP 703) environments.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
-use parking_lot::Mutex;
 
 use crate::error::{ParserError, ParserResult};
-use crate::parser::{TarkikParser, ParsedFile};
+use crate::parser::{ParsedFile, TarkikParser};
 
 /// Thread-safe pool of reusable `TarkikParser` instances indexed by language.
 pub struct ParserPool {
@@ -89,4 +89,3 @@ mod tests {
         assert_eq!(parsed2.declarations[0].name, "second");
     }
 }
-

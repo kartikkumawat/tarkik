@@ -59,4 +59,3 @@ mod tests {
         assert_eq!(AnalysisFreshness::Complete.as_str(), "COMPLETE");
     }
 }
-

@@ -16,13 +16,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tempfile::tempdir;
 
-use tarkik_core::{Confidence, FileId, Position, RelationshipKind, Span, StringInterner, SymbolId, SymbolKind, Visibility};
-use tarkik_graph::{TarkikGraph, GraphEdge, GraphNode};
-use tarkik_semantic::{ScopeId, SymbolRecord, SymbolTable};
 use tarkik_context::{
-    ContextBundleBuilder, ContextRanker, SearchDoc, SearchIndex,
-    TokenBudgetEngine,
+    ContextBundleBuilder, ContextRanker, SearchDoc, SearchIndex, TokenBudgetEngine,
 };
+use tarkik_core::{
+    Confidence, FileId, Position, RelationshipKind, Span, StringInterner, SymbolId, SymbolKind,
+    Visibility,
+};
+use tarkik_graph::{GraphEdge, GraphNode, TarkikGraph};
+use tarkik_semantic::{ScopeId, SymbolRecord, SymbolTable};
 
 #[allow(clippy::too_many_arguments)]
 fn create_sample_doc(
@@ -58,8 +60,28 @@ fn test_ctx_01_persistent_disk_index_reopen() {
     // 1. Create persistent index and index 2 documents
     {
         let index = SearchIndex::create_in_dir(&index_path).unwrap();
-        let doc1 = create_sample_doc(1, 10, "init_database", "db::init_database", "Function", "src/db.rs", Some("Initializes SQLite pool"), None, None);
-        let doc2 = create_sample_doc(2, 10, "query_user", "db::query_user", "Function", "src/db.rs", Some("Queries user by ID"), None, None);
+        let doc1 = create_sample_doc(
+            1,
+            10,
+            "init_database",
+            "db::init_database",
+            "Function",
+            "src/db.rs",
+            Some("Initializes SQLite pool"),
+            None,
+            None,
+        );
+        let doc2 = create_sample_doc(
+            2,
+            10,
+            "query_user",
+            "db::query_user",
+            "Function",
+            "src/db.rs",
+            Some("Queries user by ID"),
+            None,
+            None,
+        );
         index.index_symbol(&doc1).unwrap();
         index.index_symbol(&doc2).unwrap();
         index.commit().unwrap();
@@ -82,28 +104,55 @@ fn test_ctx_02_multi_field_bm25_weighted_scoring() {
 
     // doc_exact: exact identifier match
     let doc_exact = create_sample_doc(
-        1, 1, "authenticate_user", "auth::authenticate_user", "Function", "src/auth.rs",
-        Some("Verifies user credentials"), Some("pub fn authenticate_user(token: &str) -> bool"), None,
+        1,
+        1,
+        "authenticate_user",
+        "auth::authenticate_user",
+        "Function",
+        "src/auth.rs",
+        Some("Verifies user credentials"),
+        Some("pub fn authenticate_user(token: &str) -> bool"),
+        None,
     );
 
     // doc_docstring: identifier is generic, but docstring matches query
     let doc_docstring = create_sample_doc(
-        2, 1, "verify", "auth::verify", "Function", "src/auth.rs",
-        Some("Authenticates user session and token"), Some("pub fn verify()"), None,
+        2,
+        1,
+        "verify",
+        "auth::verify",
+        "Function",
+        "src/auth.rs",
+        Some("Authenticates user session and token"),
+        Some("pub fn verify()"),
+        None,
     );
 
     // doc_token: keyword only in code tokens
     let doc_token = create_sample_doc(
-        3, 1, "session_check", "auth::session_check", "Function", "src/auth.rs",
-        Some("Generic check"), None, Some("call authenticate_user here"),
+        3,
+        1,
+        "session_check",
+        "auth::session_check",
+        "Function",
+        "src/auth.rs",
+        Some("Generic check"),
+        None,
+        Some("call authenticate_user here"),
     );
 
-    index.index_symbols_batch(&[doc_exact, doc_docstring, doc_token]).unwrap();
+    index
+        .index_symbols_batch(&[doc_exact, doc_docstring, doc_token])
+        .unwrap();
     index.commit().unwrap();
 
     let hits = index.search("authenticate_user", 10).unwrap();
     println!("Hits count: {}, hits: {:?}", hits.len(), hits);
-    assert!(hits.len() >= 2, "Expected at least 2 hits, got {}", hits.len());
+    assert!(
+        hits.len() >= 2,
+        "Expected at least 2 hits, got {}",
+        hits.len()
+    );
 
     // Exact name match should have highest BM25 score due to 4.0x field boost
     assert_eq!(hits[0].symbol_id, SymbolId::new(1));
@@ -125,7 +174,9 @@ fn test_ctx_03_natural_language_docstring_concept_search() {
     index.commit().unwrap();
 
     // Query uses concepts from docstring that don't appear in the function name
-    let hits = index.search("reclaims storage space quota exceeded", 5).unwrap();
+    let hits = index
+        .search("reclaims storage space quota exceeded", 5)
+        .unwrap();
     assert!(!hits.is_empty());
     assert_eq!(hits[0].symbol_id, SymbolId::new(42));
     assert_eq!(hits[0].name, "evict_oldest_chunks");
@@ -160,21 +211,87 @@ fn test_ctx_04_multi_signal_context_ranking() {
     });
 
     // Ingest into graph
-    let node1 = GraphNode::new(sym1, interner.intern("checkout"), interner.intern("Billing::checkout"), SymbolKind::Function, Visibility::Public, FileId::new(1), dummy_span, Confidence::Confirmed, false);
-    let node2 = GraphNode::new(sym2, interner.intern("ui_handler"), interner.intern("ui::ui_handler"), SymbolKind::Function, Visibility::Public, FileId::new(2), dummy_span, Confidence::Confirmed, false);
-    let node3 = GraphNode::new(sym3, interner.intern("api_handler"), interner.intern("api::api_handler"), SymbolKind::Function, Visibility::Public, FileId::new(3), dummy_span, Confidence::Confirmed, false);
+    let node1 = GraphNode::new(
+        sym1,
+        interner.intern("checkout"),
+        interner.intern("Billing::checkout"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(1),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
+    let node2 = GraphNode::new(
+        sym2,
+        interner.intern("ui_handler"),
+        interner.intern("ui::ui_handler"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(2),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
+    let node3 = GraphNode::new(
+        sym3,
+        interner.intern("api_handler"),
+        interner.intern("api::api_handler"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(3),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
 
     graph.add_node(node1);
     graph.add_node(node2);
     graph.add_node(node3);
 
     // Callers: ui_handler -> checkout, api_handler -> checkout (in-degree = 2)
-    graph.add_edge(sym2, sym1, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(sym3, sym1, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            sym2,
+            sym1,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            sym3,
+            sym1,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     let index = SearchIndex::create_in_ram().unwrap();
-    index.index_symbol(&create_sample_doc(10, 1, "checkout", "Billing::checkout", "Function", "src/billing.rs", Some("Processes order checkout"), None, None)).unwrap();
-    index.index_symbol(&create_sample_doc(20, 2, "ui_handler", "ui::ui_handler", "Function", "src/ui.rs", Some("UI checkout button handler"), None, None)).unwrap();
+    index
+        .index_symbol(&create_sample_doc(
+            10,
+            1,
+            "checkout",
+            "Billing::checkout",
+            "Function",
+            "src/billing.rs",
+            Some("Processes order checkout"),
+            None,
+            None,
+        ))
+        .unwrap();
+    index
+        .index_symbol(&create_sample_doc(
+            20,
+            2,
+            "ui_handler",
+            "ui::ui_handler",
+            "Function",
+            "src/ui.rs",
+            Some("UI checkout button handler"),
+            None,
+            None,
+        ))
+        .unwrap();
     index.commit().unwrap();
 
     let hits = index.search("checkout", 10).unwrap();
@@ -191,11 +308,43 @@ fn test_ctx_04_multi_signal_context_ranking() {
 fn test_ctx_05_file_level_incremental_purging() {
     let index = SearchIndex::create_in_ram().unwrap();
 
-    let doc_file1_a = create_sample_doc(1, 10, "func_1a", "mod1::func_1a", "Function", "src/mod1.rs", None, None, None);
-    let doc_file1_b = create_sample_doc(2, 10, "func_1b", "mod1::func_1b", "Function", "src/mod1.rs", None, None, None);
-    let doc_file2 = create_sample_doc(3, 20, "func_2", "mod2::func_2", "Function", "src/mod2.rs", None, None, None);
+    let doc_file1_a = create_sample_doc(
+        1,
+        10,
+        "func_1a",
+        "mod1::func_1a",
+        "Function",
+        "src/mod1.rs",
+        None,
+        None,
+        None,
+    );
+    let doc_file1_b = create_sample_doc(
+        2,
+        10,
+        "func_1b",
+        "mod1::func_1b",
+        "Function",
+        "src/mod1.rs",
+        None,
+        None,
+        None,
+    );
+    let doc_file2 = create_sample_doc(
+        3,
+        20,
+        "func_2",
+        "mod2::func_2",
+        "Function",
+        "src/mod2.rs",
+        None,
+        None,
+        None,
+    );
 
-    index.index_symbols_batch(&[doc_file1_a, doc_file1_b, doc_file2]).unwrap();
+    index
+        .index_symbols_batch(&[doc_file1_a, doc_file1_b, doc_file2])
+        .unwrap();
     index.commit().unwrap();
     assert_eq!(index.num_docs(), 3);
 
@@ -247,7 +396,8 @@ fn test_ctx_07_08_progressive_context_assembly_and_budget_truncation() {
     );
     sources.insert(
         "src/bank.rs".to_string(),
-        "pub fn charge(id: u64) -> bool {\n    println!(\"charging {}\", id);\n    true\n}\n".to_string(),
+        "pub fn charge(id: u64) -> bool {\n    println!(\"charging {}\", id);\n    true\n}\n"
+            .to_string(),
     );
 
     let sym_order = SymbolId::new(1);
@@ -283,14 +433,64 @@ fn test_ctx_07_08_progressive_context_assembly_and_budget_truncation() {
         docstring: Some("Executes payment charge".to_string()),
     });
 
-    let n1 = GraphNode::new(sym_order, interner.intern("process_order"), interner.intern("payment::process_order"), SymbolKind::Function, Visibility::Public, FileId::new(1), dummy_span, Confidence::Confirmed, false);
-    let n2 = GraphNode::new(sym_charge, interner.intern("charge"), interner.intern("bank::charge"), SymbolKind::Function, Visibility::Public, FileId::new(2), dummy_span, Confidence::Confirmed, false);
+    let n1 = GraphNode::new(
+        sym_order,
+        interner.intern("process_order"),
+        interner.intern("payment::process_order"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(1),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
+    let n2 = GraphNode::new(
+        sym_charge,
+        interner.intern("charge"),
+        interner.intern("bank::charge"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(2),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
     graph.add_node(n1);
     graph.add_node(n2);
-    graph.add_edge(sym_order, sym_charge, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            sym_order,
+            sym_charge,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
-    index.index_symbol(&create_sample_doc(1, 1, "process_order", "payment::process_order", "Function", "src/payment.rs", Some("Processes customer order and charges payment"), Some("pub fn process_order(id: u64) -> bool"), None)).unwrap();
-    index.index_symbol(&create_sample_doc(2, 2, "charge", "bank::charge", "Function", "src/bank.rs", Some("Executes payment charge"), Some("pub fn charge(id: u64) -> bool"), None)).unwrap();
+    index
+        .index_symbol(&create_sample_doc(
+            1,
+            1,
+            "process_order",
+            "payment::process_order",
+            "Function",
+            "src/payment.rs",
+            Some("Processes customer order and charges payment"),
+            Some("pub fn process_order(id: u64) -> bool"),
+            None,
+        ))
+        .unwrap();
+    index
+        .index_symbol(&create_sample_doc(
+            2,
+            2,
+            "charge",
+            "bank::charge",
+            "Function",
+            "src/bank.rs",
+            Some("Executes payment charge"),
+            Some("pub fn charge(id: u64) -> bool"),
+            None,
+        ))
+        .unwrap();
     index.commit().unwrap();
 
     // 1. Ample Budget: verify all 5 levels populate
@@ -309,7 +509,11 @@ fn test_ctx_07_08_progressive_context_assembly_and_budget_truncation() {
     let builder_tight = ContextBundleBuilder::new("process_order", 50);
     let tight_bundle = builder_tight.build(&index, &graph, &symbol_table, &interner, &sources);
 
-    assert!(tight_bundle.budget_report.tokens_used <= 50, "Tokens used was {} > 50", tight_bundle.budget_report.tokens_used);
+    assert!(
+        tight_bundle.budget_report.tokens_used <= 50,
+        "Tokens used was {} > 50",
+        tight_bundle.budget_report.tokens_used
+    );
     assert!(tight_bundle.budget_report.is_truncated);
 }
 
@@ -320,8 +524,15 @@ fn test_ctx_09_concurrent_search_pep703() {
     // Index 10 seed documents
     for i in 1..=10 {
         let doc = create_sample_doc(
-            i, 1, &format!("worker_fn_{}", i), &format!("workers::worker_fn_{}", i),
-            "Function", "src/workers.rs", Some(&format!("Worker background process {}", i)), None, None,
+            i,
+            1,
+            &format!("worker_fn_{}", i),
+            &format!("workers::worker_fn_{}", i),
+            "Function",
+            "src/workers.rs",
+            Some(&format!("Worker background process {}", i)),
+            None,
+            None,
         );
         index.index_symbol(&doc).unwrap();
     }
@@ -372,7 +583,8 @@ pub fn authenticate_user(token: &str) -> bool {
 pub fn verify_jwt(token: &str) -> bool {
     !token.is_empty()
 }
-"#.to_string(),
+"#
+        .to_string(),
     );
 
     sources.insert(
@@ -383,7 +595,8 @@ class BillingEngine:
     def process_invoice(self, user_token: str, amount: float) -> bool:
         auth_ok = authenticate_user(user_token)
         return auth_ok and amount > 0
-"#.to_string(),
+"#
+        .to_string(),
     );
 
     sources.insert(
@@ -393,7 +606,8 @@ pub fn read_blob(key: &str) -> Vec<u8> {
     println!("reading blob {}", key);
     vec![1, 2, 3]
 }
-"#.to_string(),
+"#
+        .to_string(),
     );
 
     let sym_auth = SymbolId::new(100);
@@ -443,8 +657,12 @@ pub fn read_blob(key: &str) -> Vec<u8> {
         span: dummy_span,
         confidence: Confidence::Confirmed,
         is_async: false,
-        signature: Some("def process_invoice(self, user_token: str, amount: float) -> bool".to_string()),
-        docstring: Some("Processes recurring customer invoice and validates authorization".to_string()),
+        signature: Some(
+            "def process_invoice(self, user_token: str, amount: float) -> bool".to_string(),
+        ),
+        docstring: Some(
+            "Processes recurring customer invoice and validates authorization".to_string(),
+        ),
     });
 
     symbol_table.insert(SymbolRecord {
@@ -463,10 +681,50 @@ pub fn read_blob(key: &str) -> Vec<u8> {
     });
 
     // Ingest nodes & directed edges in Tarkik
-    let n1 = GraphNode::new(sym_auth, interner.intern("authenticate_user"), interner.intern("auth::authenticate_user"), SymbolKind::Function, Visibility::Public, FileId::new(1), dummy_span, Confidence::Confirmed, false);
-    let n2 = GraphNode::new(sym_jwt, interner.intern("verify_jwt"), interner.intern("auth::verify_jwt"), SymbolKind::Function, Visibility::Public, FileId::new(1), dummy_span, Confidence::Confirmed, false);
-    let n3 = GraphNode::new(sym_billing, interner.intern("process_invoice"), interner.intern("BillingEngine::process_invoice"), SymbolKind::Method, Visibility::Public, FileId::new(2), dummy_span, Confidence::Confirmed, false);
-    let n4 = GraphNode::new(sym_storage, interner.intern("read_blob"), interner.intern("storage::read_blob"), SymbolKind::Function, Visibility::Public, FileId::new(3), dummy_span, Confidence::Confirmed, false);
+    let n1 = GraphNode::new(
+        sym_auth,
+        interner.intern("authenticate_user"),
+        interner.intern("auth::authenticate_user"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(1),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
+    let n2 = GraphNode::new(
+        sym_jwt,
+        interner.intern("verify_jwt"),
+        interner.intern("auth::verify_jwt"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(1),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
+    let n3 = GraphNode::new(
+        sym_billing,
+        interner.intern("process_invoice"),
+        interner.intern("BillingEngine::process_invoice"),
+        SymbolKind::Method,
+        Visibility::Public,
+        FileId::new(2),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
+    let n4 = GraphNode::new(
+        sym_storage,
+        interner.intern("read_blob"),
+        interner.intern("storage::read_blob"),
+        SymbolKind::Function,
+        Visibility::Public,
+        FileId::new(3),
+        dummy_span,
+        Confidence::Confirmed,
+        false,
+    );
 
     graph.add_node(n1);
     graph.add_node(n2);
@@ -474,16 +732,74 @@ pub fn read_blob(key: &str) -> Vec<u8> {
     graph.add_node(n4);
 
     // Call edges: process_invoice -> authenticate_user -> read_blob, authenticate_user -> verify_jwt
-    graph.add_edge(sym_billing, sym_auth, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(sym_auth, sym_storage, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(sym_auth, sym_jwt, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            sym_billing,
+            sym_auth,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            sym_auth,
+            sym_storage,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            sym_auth,
+            sym_jwt,
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     // Index documents into Tantivy
     let docs = vec![
-        create_sample_doc(100, 1, "authenticate_user", "auth::authenticate_user", "Function", "services/auth.rs", Some("Validates security tokens and verifies credentials"), Some("pub fn authenticate_user(token: &str) -> bool"), Some("verify_jwt read_blob")),
-        create_sample_doc(101, 1, "verify_jwt", "auth::verify_jwt", "Function", "services/auth.rs", None, Some("pub fn verify_jwt(token: &str) -> bool"), None),
-        create_sample_doc(200, 2, "process_invoice", "BillingEngine::process_invoice", "Method", "services/billing.py", Some("Processes recurring customer invoice and validates authorization"), Some("def process_invoice(self, user_token: str, amount: float) -> bool"), Some("authenticate_user")),
-        create_sample_doc(300, 3, "read_blob", "storage::read_blob", "Function", "services/storage.rs", Some("Reads persistent blob storage data"), Some("pub fn read_blob(key: &str) -> Vec<u8>"), None),
+        create_sample_doc(
+            100,
+            1,
+            "authenticate_user",
+            "auth::authenticate_user",
+            "Function",
+            "services/auth.rs",
+            Some("Validates security tokens and verifies credentials"),
+            Some("pub fn authenticate_user(token: &str) -> bool"),
+            Some("verify_jwt read_blob"),
+        ),
+        create_sample_doc(
+            101,
+            1,
+            "verify_jwt",
+            "auth::verify_jwt",
+            "Function",
+            "services/auth.rs",
+            None,
+            Some("pub fn verify_jwt(token: &str) -> bool"),
+            None,
+        ),
+        create_sample_doc(
+            200,
+            2,
+            "process_invoice",
+            "BillingEngine::process_invoice",
+            "Method",
+            "services/billing.py",
+            Some("Processes recurring customer invoice and validates authorization"),
+            Some("def process_invoice(self, user_token: str, amount: float) -> bool"),
+            Some("authenticate_user"),
+        ),
+        create_sample_doc(
+            300,
+            3,
+            "read_blob",
+            "storage::read_blob",
+            "Function",
+            "services/storage.rs",
+            Some("Reads persistent blob storage data"),
+            Some("pub fn read_blob(key: &str) -> Vec<u8>"),
+            None,
+        ),
     ];
     index.index_symbols_batch(&docs).unwrap();
     index.commit().unwrap();
@@ -494,8 +810,15 @@ pub fn read_blob(key: &str) -> Vec<u8> {
     let bundle = builder.build(&index, &graph, &symbol_table, &interner, &sources);
     let elapsed = start.elapsed();
 
-    println!("Context generation latency: {:.3} ms", elapsed.as_secs_f64() * 1000.0);
-    assert!(elapsed.as_millis() < 50, "Context assembly took too long: {:?}", elapsed);
+    println!(
+        "Context generation latency: {:.3} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    assert!(
+        elapsed.as_millis() < 50,
+        "Context assembly took too long: {:?}",
+        elapsed
+    );
 
     // Verify all 5 context tiers populated
     assert!(bundle.level1_overview.is_some());

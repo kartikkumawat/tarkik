@@ -1,8 +1,8 @@
 //! Semantic analysis and scope error types.
 
-use thiserror::Error;
-use tarkik_core::SymbolId;
 use crate::scope::ScopeId;
+use tarkik_core::SymbolId;
+use thiserror::Error;
 
 /// Errors occurring during semantic analysis, scope management, or reference resolution.
 #[derive(Debug, Error)]
@@ -30,4 +30,3 @@ pub enum SemanticError {
 
 /// Specialized `Result` alias for semantic analysis operations.
 pub type SemanticResult<T> = Result<T, SemanticError>;
-

@@ -6,19 +6,19 @@
 //! Phase 8 Tantivy BM25 Full-Text & Lexical Search Index, Multi-Signal Context Ranking,
 //! and 5-Tier Token Budget Engine for the **Tarkik Engine**.
 
+pub mod builder;
 pub mod error;
+pub mod ranking;
 pub mod schema;
 pub mod search_index;
-pub mod ranking;
 pub mod token_budget;
-pub mod builder;
 
+pub use builder::{ContextBundle, ContextBundleBuilder};
 pub use error::{ContextError, ContextResult};
+pub use ranking::{ContextRanker, RankedCandidate};
 pub use schema::{ContextSchema, SearchDoc};
 pub use search_index::{SearchIndex, SearchResult};
-pub use ranking::{ContextRanker, RankedCandidate};
-pub use token_budget::{TokenBudget, TokenBudgetEngine, BudgetReport};
-pub use builder::{ContextBundle, ContextBundleBuilder};
+pub use token_budget::{BudgetReport, TokenBudget, TokenBudgetEngine};
 
 #[cfg(test)]
 mod tests {
@@ -36,7 +36,9 @@ mod tests {
             qualified_name: "BillingService::process_payment".to_string(),
             kind: "Method".to_string(),
             file_path: "src/billing.rs".to_string(),
-            docstring: Some("Processes customer credit card charges and handles refunds".to_string()),
+            docstring: Some(
+                "Processes customer credit card charges and handles refunds".to_string(),
+            ),
             signature: Some("pub fn process_payment(&self, amount: f64) -> Result<()>".to_string()),
             code_tokens: Some("let stripe_token = self.token; charge(amount)".to_string()),
             revision: "rev_001".to_string(),
@@ -119,7 +121,11 @@ pub fn calculate_metrics(values: &[f64]) -> Result<MetricsSummary> {
 
         let tokens = TokenBudgetEngine::estimate_tokens(code);
         // Code has ~40-80 sub-tokens including syntax punctuation
-        assert!((25..=100).contains(&tokens), "Estimated tokens was: {}", tokens);
+        assert!(
+            (25..=100).contains(&tokens),
+            "Estimated tokens was: {}",
+            tokens
+        );
 
         let mut budget = TokenBudget::new(50);
         assert!(budget.can_fit(30));

@@ -1,8 +1,8 @@
 //! Test linkage engine: discovers test symbols, maps call chains, and formats execution commands.
 
+use crate::types::{AffectedTest, TestFramework};
 use std::collections::HashSet;
 use std::path::Path;
-use crate::types::{AffectedTest, TestFramework};
 
 /// Identifies whether a given symbol is a test function or test class.
 pub fn is_test_symbol(
@@ -143,4 +143,3 @@ pub fn format_batch_command(tests: &[AffectedTest]) -> Option<String> {
         Some(parts.join(" && "))
     }
 }
-

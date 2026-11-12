@@ -1,7 +1,7 @@
 //! Rust language adapter implementation.
 
-use tarkik_core::Visibility;
 use smallvec::SmallVec;
+use tarkik_core::Visibility;
 use tree_sitter::{Language, Node};
 
 use crate::adapter::{ImportInfo, LanguageAdapter, NodeCategory, ParameterInfo};
@@ -49,14 +49,8 @@ impl LanguageAdapter for RustAdapter {
 
     fn extract_name<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<&'a str> {
         match node.kind() {
-            "function_item"
-            | "struct_item"
-            | "enum_item"
-            | "trait_item"
-            | "type_item"
-            | "const_item"
-            | "static_item"
-            | "macro_definition" => node
+            "function_item" | "struct_item" | "enum_item" | "trait_item" | "type_item"
+            | "const_item" | "static_item" | "macro_definition" => node
                 .child_by_field_name("name")
                 .and_then(|n| Self::text(&n, source)),
             "impl_item" => {
@@ -89,10 +83,7 @@ impl LanguageAdapter for RustAdapter {
             } else if sibling.kind() == "block_comment" {
                 if let Some(text) = Self::text(&sibling, source) {
                     if text.starts_with("/**") {
-                        let clean = text
-                            .trim_start_matches("/**")
-                            .trim_end_matches("*/")
-                            .trim();
+                        let clean = text.trim_start_matches("/**").trim_end_matches("*/").trim();
                         comments.push(clean.to_string());
                     }
                 }
@@ -111,7 +102,11 @@ impl LanguageAdapter for RustAdapter {
         }
     }
 
-    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[ParameterInfo; 4]> {
+    fn extract_parameters<'a>(
+        &self,
+        node: &Node<'a>,
+        source: &'a [u8],
+    ) -> SmallVec<[ParameterInfo; 4]> {
         let Some(params_node) = node.child_by_field_name("parameters") else {
             return SmallVec::new();
         };
@@ -258,7 +253,10 @@ mod tests {
         let mut child_kinds = Vec::new();
         let mut cursor = fn_node.walk();
         for child in fn_node.children(&mut cursor) {
-            child_kinds.push((child.kind().to_string(), child.utf8_text(code.as_bytes()).unwrap_or("").to_string()));
+            child_kinds.push((
+                child.kind().to_string(),
+                child.utf8_text(code.as_bytes()).unwrap_or("").to_string(),
+            ));
         }
         println!("Child kinds: {:?}", child_kinds);
         assert!(adapter.is_async(&fn_node, code.as_bytes()));

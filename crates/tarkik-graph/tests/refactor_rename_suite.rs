@@ -11,9 +11,12 @@
 use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
-use tarkik_core::{Confidence, FileId, Position, RelationshipKind, Span, StringId, SymbolId, SymbolKind, Visibility};
+use tarkik_core::{
+    Confidence, FileId, Position, RelationshipKind, Span, StringId, SymbolId, SymbolKind,
+    Visibility,
+};
 use tarkik_graph::{
-    detect_cycles, detect_recursion, is_reachable, TarkikGraph, GraphBuilder, GraphEdge, GraphNode,
+    detect_cycles, detect_recursion, is_reachable, GraphBuilder, GraphEdge, GraphNode, TarkikGraph,
 };
 use tarkik_language::LanguageRegistry;
 use tarkik_semantic::SemanticPipeline;
@@ -192,8 +195,16 @@ pub fn run_calc() -> i32 {
 
     let graph1 = GraphBuilder::build(&summary1, pipeline.symbol_table());
 
-    let client_file = summary1.files.iter().find(|f| f.relative_path.ends_with("client.rs")).unwrap();
-    let api_file = summary1.files.iter().find(|f| f.relative_path.ends_with("math_api.rs")).unwrap();
+    let client_file = summary1
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("client.rs"))
+        .unwrap();
+    let api_file = summary1
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("math_api.rs"))
+        .unwrap();
 
     let run_calc_id = client_file.semantic.symbols[0].id;
     let multiply_id = api_file.semantic.symbols[0].id;
@@ -221,7 +232,11 @@ pub fn product(a: i32, b: i32) -> i32 {
     let summary2 = pipeline.ingest_repository(root).unwrap();
     let graph2 = GraphBuilder::build(&summary2, pipeline.symbol_table());
 
-    let client_file2 = summary2.files.iter().find(|f| f.relative_path.ends_with("client.rs")).unwrap();
+    let client_file2 = summary2
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("client.rs"))
+        .unwrap();
     let broken_ref = client_file2
         .semantic
         .references
@@ -258,8 +273,16 @@ pub fn run_calc() -> i32 {
     let summary3 = pipeline.ingest_repository(root).unwrap();
     let graph3 = GraphBuilder::build(&summary3, pipeline.symbol_table());
 
-    let client_file3 = summary3.files.iter().find(|f| f.relative_path.ends_with("client.rs")).unwrap();
-    let api_file3 = summary3.files.iter().find(|f| f.relative_path.ends_with("math_api.rs")).unwrap();
+    let client_file3 = summary3
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("client.rs"))
+        .unwrap();
+    let api_file3 = summary3
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("math_api.rs"))
+        .unwrap();
 
     let fixed_run_calc_id = client_file3.semantic.symbols[0].id;
     let product_id = api_file3.semantic.symbols[0].id;
@@ -343,7 +366,9 @@ pub fn global_unaffiliated() {
     )
     .unwrap();
 
-    pipeline.symbol_table().remove_file(summary1.files[0].semantic.file_id);
+    pipeline
+        .symbol_table()
+        .remove_file(summary1.files[0].semantic.file_id);
     let summary2 = pipeline.ingest_repository(root).unwrap();
 
     let global_call2 = summary2.files[0]
@@ -357,9 +382,18 @@ pub fn global_unaffiliated() {
     assert_eq!(global_call2.confidence, Confidence::Confirmed);
     assert!(global_call2.is_resolved());
 
-    let resolved_record = pipeline.symbol_table().get(global_call2.resolved_symbol.unwrap()).unwrap();
-    assert_eq!(interner.resolve(resolved_record.name).as_deref(), Some("charge_card"));
-    assert_eq!(interner.resolve(resolved_record.qualified_name).as_deref(), Some("StripeProcessor::charge_card"));
+    let resolved_record = pipeline
+        .symbol_table()
+        .get(global_call2.resolved_symbol.unwrap())
+        .unwrap();
+    assert_eq!(
+        interner.resolve(resolved_record.name).as_deref(),
+        Some("charge_card")
+    );
+    assert_eq!(
+        interner.resolve(resolved_record.qualified_name).as_deref(),
+        Some("StripeProcessor::charge_card")
+    );
 }
 
 #[test]
@@ -397,7 +431,11 @@ def login_endpoint():
     let summary1 = pipeline.ingest_repository(root).unwrap();
     let interner = pipeline.interner();
 
-    let app_file1 = summary1.files.iter().find(|f| f.relative_path.ends_with("app.py")).unwrap();
+    let app_file1 = summary1
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("app.py"))
+        .unwrap();
     let auth_call1 = app_file1
         .semantic
         .references
@@ -436,7 +474,11 @@ def login_endpoint():
     }
 
     let summary2 = pipeline.ingest_repository(root).unwrap();
-    let app_file2 = summary2.files.iter().find(|f| f.relative_path.ends_with("app.py")).unwrap();
+    let app_file2 = summary2
+        .files
+        .iter()
+        .find(|f| f.relative_path.ends_with("app.py"))
+        .unwrap();
 
     let session_call = app_file2
         .semantic
@@ -448,9 +490,18 @@ def login_endpoint():
     assert_eq!(session_call.confidence, Confidence::Confirmed);
     assert!(session_call.is_resolved());
 
-    let resolved_record = pipeline.symbol_table().get(session_call.resolved_symbol.unwrap()).unwrap();
-    assert_eq!(interner.resolve(resolved_record.name).as_deref(), Some("validate_session"));
-    assert_eq!(interner.resolve(resolved_record.qualified_name).as_deref(), Some("SessionManager.validate_session"));
+    let resolved_record = pipeline
+        .symbol_table()
+        .get(session_call.resolved_symbol.unwrap())
+        .unwrap();
+    assert_eq!(
+        interner.resolve(resolved_record.name).as_deref(),
+        Some("validate_session")
+    );
+    assert_eq!(
+        interner.resolve(resolved_record.qualified_name).as_deref(),
+        Some("SessionManager.validate_session")
+    );
 }
 
 #[test]
@@ -464,8 +515,20 @@ fn test_recursive_cycle_preserved_under_rename() {
     graph.add_node(n1);
     graph.add_node(n2);
 
-    graph.add_edge(SymbolId::new(1), SymbolId::new(2), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-    graph.add_edge(SymbolId::new(2), SymbolId::new(1), GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(1),
+            SymbolId::new(2),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
+    graph
+        .add_edge(
+            SymbolId::new(2),
+            SymbolId::new(1),
+            GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+        )
+        .unwrap();
 
     assert_eq!(detect_cycles(&graph).len(), 1);
     assert!(detect_recursion(&graph, SymbolId::new(1)));
@@ -532,7 +595,11 @@ fn test_mass_rename_stress_benchmark() {
 
     assert_eq!(graph.node_count(), 100);
     assert_eq!(graph.edge_count(), 99);
-    assert!(is_reachable(&graph, SymbolId::new(10_000), SymbolId::new(10_099)));
+    assert!(is_reachable(
+        &graph,
+        SymbolId::new(10_000),
+        SymbolId::new(10_099)
+    ));
 
     // Mass removal + 100 node insertions + 99 edge linkings must complete in under 5 milliseconds
     assert!(

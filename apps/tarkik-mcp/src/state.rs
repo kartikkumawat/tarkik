@@ -1,12 +1,12 @@
 //! In-memory state and analysis snapshot powering the MCP server.
 
+use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use anyhow::{Context, Result};
 
 use tarkik_context::{SearchDoc, SearchIndex};
 use tarkik_core::SymbolId;
-use tarkik_graph::{detect_cycles, TarkikGraph, GraphBuilder};
+use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_language::LanguageRegistry;
 use tarkik_semantic::{SemanticIngestionSummary, SemanticPipeline};
 use tarkik_storage::{SnapshotMetadata, StorageEngine};
@@ -36,7 +36,10 @@ pub struct McpState {
 impl McpState {
     /// Ingests a target repository root path and builds the complete 5-phase analysis state.
     pub fn initialize<P: AsRef<Path>>(repo_root: P, persist_db: Option<&Path>) -> Result<Self> {
-        let root = repo_root.as_ref().canonicalize().context("Failed to canonicalize repository root")?;
+        let root = repo_root
+            .as_ref()
+            .canonicalize()
+            .context("Failed to canonicalize repository root")?;
         let registry = Arc::new(LanguageRegistry::new());
         let pipeline = SemanticPipeline::new(Arc::clone(&registry));
 
@@ -53,7 +56,8 @@ impl McpState {
         let storage = if let Some(db_path) = persist_db {
             StorageEngine::open(db_path).context("Failed to open persistent SQLite storage")?
         } else {
-            StorageEngine::open_in_memory().context("Failed to initialize in-memory SQLite storage")?
+            StorageEngine::open_in_memory()
+                .context("Failed to initialize in-memory SQLite storage")?
         };
 
         // Upsert files in a single SQLite transaction
@@ -78,13 +82,18 @@ impl McpState {
             .context("Failed to save Zstandard checkpoint snapshot")?;
 
         // Phase 8: Tantivy BM25 Search Indexing
-        let search_index = Arc::new(SearchIndex::create_in_ram().context("Failed to initialize Tantivy search index")?);
+        let search_index = Arc::new(
+            SearchIndex::create_in_ram().context("Failed to initialize Tantivy search index")?,
+        );
         let mut docs = Vec::new();
         for f in &summary.files {
             for sym_span in &f.semantic.symbols {
                 if let Some(record) = pipeline.symbol_table().get(sym_span.id) {
                     let name = pipeline.interner().resolve(record.name).unwrap_or_default();
-                    let qname = pipeline.interner().resolve(record.qualified_name).unwrap_or_default();
+                    let qname = pipeline
+                        .interner()
+                        .resolve(record.qualified_name)
+                        .unwrap_or_default();
                     let code_tokens = format!(
                         "{} {} {}",
                         name,
@@ -106,8 +115,12 @@ impl McpState {
                 }
             }
         }
-        search_index.index_symbols_batch(&docs).context("Failed to batch index symbols into Tantivy")?;
-        search_index.commit().context("Failed to commit Tantivy index")?;
+        search_index
+            .index_symbols_batch(&docs)
+            .context("Failed to batch index symbols into Tantivy")?;
+        search_index
+            .commit()
+            .context("Failed to commit Tantivy index")?;
 
         Ok(Self {
             root_path: root,
@@ -122,4 +135,3 @@ impl McpState {
         })
     }
 }
-

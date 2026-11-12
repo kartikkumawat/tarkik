@@ -6,9 +6,9 @@
 //! - Acyclic dependency linearization via topological sorting.
 //! - Subgraph extraction for Progressive Context Retrieval (Level 4: Relationships & Blast Radius).
 
+use petgraph::algo::{has_path_connecting, tarjan_scc, toposort};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tarkik_core::SymbolId;
-use petgraph::algo::{has_path_connecting, tarjan_scc, toposort};
 
 use crate::edge::GraphEdge;
 use crate::error::{GraphError, GraphResult};
@@ -16,10 +16,9 @@ use crate::graph::TarkikGraph;
 
 /// Determines whether a directed path exists from `source` to `target`.
 pub fn is_reachable(graph: &TarkikGraph, source: SymbolId, target: SymbolId) -> bool {
-    let (Some(src_idx), Some(tgt_idx)) = (
-        graph.get_node_index(source),
-        graph.get_node_index(target),
-    ) else {
+    let (Some(src_idx), Some(tgt_idx)) =
+        (graph.get_node_index(source), graph.get_node_index(target))
+    else {
         return false;
     };
 
@@ -102,10 +101,7 @@ pub fn detect_cycles(graph: &TarkikGraph) -> Vec<Vec<SymbolId>> {
             let node_idx = scc[0];
             if let Some(sym_id) = graph.get_symbol_id(node_idx) {
                 // Check for self-loop
-                let has_self_loop = graph
-                    .get_callees(sym_id)
-                    .iter()
-                    .any(|e| e.target == sym_id);
+                let has_self_loop = graph.get_callees(sym_id).iter().any(|e| e.target == sym_id);
                 if has_self_loop {
                     cycles.push(vec![sym_id]);
                 }
@@ -151,11 +147,7 @@ pub fn topological_sort(graph: &TarkikGraph) -> GraphResult<Vec<SymbolId>> {
 ///
 /// Traverses both outgoing (callees) and incoming (callers) relationships to capture
 /// the complete blast radius and dependency neighborhood for Progressive Context Retrieval.
-pub fn extract_subgraph(
-    graph: &TarkikGraph,
-    roots: &[SymbolId],
-    max_depth: usize,
-) -> TarkikGraph {
+pub fn extract_subgraph(graph: &TarkikGraph, roots: &[SymbolId], max_depth: usize) -> TarkikGraph {
     let mut included_symbols = HashSet::new();
 
     for &root in roots {
@@ -175,7 +167,8 @@ pub fn extract_subgraph(
         }
     }
 
-    let mut subgraph = TarkikGraph::with_capacity(included_symbols.len(), included_symbols.len() * 2);
+    let mut subgraph =
+        TarkikGraph::with_capacity(included_symbols.len(), included_symbols.len() * 2);
 
     // 1. Copy nodes
     for &sym_id in &included_symbols {
@@ -203,8 +196,10 @@ pub fn extract_subgraph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tarkik_core::{Confidence, FileId, Position, RelationshipKind, Span, StringId, SymbolKind, Visibility};
     use crate::node::GraphNode;
+    use tarkik_core::{
+        Confidence, FileId, Position, RelationshipKind, Span, StringId, SymbolKind, Visibility,
+    };
 
     fn make_test_node(id: u64) -> GraphNode {
         GraphNode::new(
@@ -233,9 +228,27 @@ mod tests {
         graph.add_node(make_test_node(3));
         graph.add_node(make_test_node(4));
 
-        graph.add_edge(n1, n2, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-        graph.add_edge(n2, n3, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-        graph.add_edge(n1, n3, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap(); // direct shortcut
+        graph
+            .add_edge(
+                n1,
+                n2,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap();
+        graph
+            .add_edge(
+                n2,
+                n3,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap();
+        graph
+            .add_edge(
+                n1,
+                n3,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap(); // direct shortcut
 
         assert!(is_reachable(&graph, n1, n3));
         assert!(!is_reachable(&graph, n3, n1));
@@ -258,9 +271,27 @@ mod tests {
         graph.add_node(make_test_node(30));
 
         // A -> B -> C -> A (mutual recursion cycle)
-        graph.add_edge(a, b, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-        graph.add_edge(b, c, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
-        graph.add_edge(c, a, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+        graph
+            .add_edge(
+                a,
+                b,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap();
+        graph
+            .add_edge(
+                b,
+                c,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap();
+        graph
+            .add_edge(
+                c,
+                a,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap();
 
         let cycles = detect_cycles(&graph);
         assert_eq!(cycles.len(), 1);
@@ -281,7 +312,13 @@ mod tests {
         graph.add_node(make_test_node(99));
 
         // Self-loop
-        graph.add_edge(rec, rec, GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed)).unwrap();
+        graph
+            .add_edge(
+                rec,
+                rec,
+                GraphEdge::new(RelationshipKind::Calls, Confidence::Confirmed),
+            )
+            .unwrap();
 
         let cycles = detect_cycles(&graph);
         assert_eq!(cycles.len(), 1);

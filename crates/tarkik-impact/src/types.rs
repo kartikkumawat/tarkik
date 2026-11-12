@@ -1,8 +1,8 @@
 //! Data types and schemas for Change Impact Analysis and Test Linkage.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use tarkik_core::{Confidence, RelationshipKind, SymbolId, SymbolKind, Visibility};
-use serde::{Deserialize, Serialize};
 
 /// Classification of change impact severity and blast radius scope.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -176,4 +176,3 @@ pub struct FileImpactReport {
     /// Concise human- and AI-readable summary.
     pub summary: String,
 }
-

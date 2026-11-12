@@ -1,12 +1,14 @@
-use std::fmt;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// Confidence level of extracted entities and relationships.
 ///
 /// Principle 5 of Tarkik Engine enforces:
 /// "Unknown information must remain unknown. The engine must not invent
 /// relationships when static analysis cannot resolve them."
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
     /// Definitive evidence confirmed by direct syntax parsing, AST bindings, or exact compiler resolution.
@@ -88,4 +90,3 @@ mod tests {
         assert_eq!(Confidence::Unresolved.score(), 0.0);
     }
 }
-

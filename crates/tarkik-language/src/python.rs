@@ -1,7 +1,7 @@
 //! Python language adapter implementation.
 
-use tarkik_core::Visibility;
 use smallvec::SmallVec;
+use tarkik_core::Visibility;
 use tree_sitter::{Language, Node};
 
 use crate::adapter::{ImportInfo, LanguageAdapter, NodeCategory, ParameterInfo};
@@ -89,7 +89,11 @@ impl LanguageAdapter for PythonAdapter {
         None
     }
 
-    fn extract_parameters<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> SmallVec<[ParameterInfo; 4]> {
+    fn extract_parameters<'a>(
+        &self,
+        node: &Node<'a>,
+        source: &'a [u8],
+    ) -> SmallVec<[ParameterInfo; 4]> {
         let target = if node.kind() == "decorated_definition" {
             node.child_by_field_name("definition").unwrap_or(*node)
         } else {
@@ -265,13 +269,19 @@ impl LanguageAdapter for PythonAdapter {
                         "wildcard_import" => {
                             is_glob = true;
                         }
-                        "dotted_name" if child != node.child_by_field_name("module_name").unwrap_or(child) => {
+                        "dotted_name"
+                            if child
+                                != node.child_by_field_name("module_name").unwrap_or(child) =>
+                        {
                             if let Some(s) = Self::text(&child, source) {
                                 symbols.push(s.to_string());
                             }
                         }
                         "aliased_import" => {
-                            if let Some(n) = child.child_by_field_name("name").and_then(|n| Self::text(&n, source)) {
+                            if let Some(n) = child
+                                .child_by_field_name("name")
+                                .and_then(|n| Self::text(&n, source))
+                            {
                                 symbols.push(n.to_string());
                             }
                         }

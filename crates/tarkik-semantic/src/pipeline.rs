@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::bounded;
+use parking_lot::Mutex;
+use rayon::prelude::*;
 use tarkik_core::{Confidence, FileId, RevisionId, StringInterner};
 use tarkik_filesystem::{DiscoveredFile, RepositoryScanner, ScannerConfig};
 use tarkik_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
 use tarkik_parser::{count_source_lines, ParserPool};
-use crossbeam_channel::bounded;
-use parking_lot::Mutex;
-use rayon::prelude::*;
 
 use crate::analyzer::{SemanticAnalyzer, SemanticFileSummary};
 use crate::error::{SemanticError, SemanticResult};
@@ -87,7 +87,8 @@ impl SemanticIngestionSummary {
         if self.total_references == 0 {
             1.0
         } else {
-            (self.confirmed_references + self.inferred_references) as f32 / self.total_references as f32
+            (self.confirmed_references + self.inferred_references) as f32
+                / self.total_references as f32
         }
     }
 
@@ -202,9 +203,8 @@ impl SemanticPipeline {
 
         // Phase 1: Background streaming scanner
         let scan_start = Instant::now();
-        let scan_handle = std::thread::spawn(move || {
-            scanner.scan_repository_streaming(&root_buf, tx)
-        });
+        let scan_handle =
+            std::thread::spawn(move || scanner.scan_repository_streaming(&root_buf, tx));
 
         // Phase 2 + Phase 3.1: Concurrent Streaming Parse & Symbol Registration
         let parse_start = Instant::now();
@@ -234,7 +234,9 @@ impl SemanticPipeline {
                                     let file_id = self.next_file_id();
 
                                     // Build scope tree, register symbols, and extract AST references
-                                    if let Ok(semantic) = analyzer.analyze_file(file_id, &parsed, source.as_bytes()) {
+                                    if let Ok(semantic) =
+                                        analyzer.analyze_file(file_id, &parsed, source.as_bytes())
+                                    {
                                         let report = ProcessedFileReport {
                                             relative_path: discovered.relative_path,
                                             revision: discovered.revision,
@@ -352,4 +354,3 @@ impl SemanticPipeline {
         })
     }
 }
-
