@@ -1,30 +1,31 @@
 # Tarkik Engine: Comprehensive Technical Specification
 
-**Document Version:** 1.0  
+**Document Version:** 1.2  
 **Status:** Approved & Implemented  
 **Classification:** Technical Architecture & System Specification  
-**Crates & Targets:** 13 Workspace Crates (139 passing tests, 0 compiler warnings, 0 clippy warnings)
+**Crates & Targets:** 15 Workspace Crates & Apps (166 passing tests, 0 compiler warnings, 0 clippy warnings)
 
 ---
 
 ## 1. System Overview & Core Philosophy
 
-Tarkik Engine is an industrial-grade code intelligence and knowledge graph platform designed for large-scale software repositories. Built in high-performance Rust with zero-overhead Python bindings (PyO3) and standard Model Context Protocol (MCP) server support, Tarkik transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
+Tarkik Engine is an industrial-grade code intelligence and knowledge graph platform designed for large-scale software repositories. Built in high-performance Rust with zero-overhead Python bindings (PyO3), Model Context Protocol (MCP) server support, and an interactive pure-Rust browser workflow explorer (`tarkik ui`), Tarkik transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
 
-Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autonomous agents) to blindly read thousands of source files—wasting context tokens and inducing hallucinations—Tarkik Engine provides layered, token-efficient architectural context, fast BM25 symbol search, sub-millisecond incremental updates, and transitive change impact analysis.
+Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autonomous agents) or human developers to blindly read thousands of source files—wasting context tokens and inducing hallucinations—Tarkik Engine provides layered, token-efficient architectural context, interactive root-to-DB workflow visualization, fast BM25 symbol search, sub-millisecond incremental updates, and transitive change impact analysis.
 
 ```mermaid
 flowchart TD
     subgraph Ingestion [Phases 1-3: Streaming Ingestion & Semantics]
         FS[tarkik-filesystem: Ignore + BLAKE3] --> Streaming[Bounded Crossbeam Channel]
         Streaming --> Parser[tarkik-parser: Tree-sitter ParserPool]
-        Parser --> Semantic[tarkik-semantic: Scopes & SymbolTable]
+        Parser --> Semantic[tarkik-semantic: Scopes, SymbolTable, Details & DB Schemas]
     end
 
-    subgraph Intelligence [Phases 4 & 7-10: Graph & Intelligence]
+    subgraph Intelligence [Phases 4, 7-8, 10-11: Graph & Intelligence]
         Semantic --> Graph[tarkik-graph: Petgraph Call Graph]
         Graph --> Incremental[tarkik-incremental: Salsa Early Cutoff]
         Graph --> Impact[tarkik-impact: Blast Radius & Test Linkage]
+        Graph --> Analyzer[tarkik-analyzer: 12 Static Code & Memory Rules]
         Semantic --> Search[tarkik-context: Tantivy BM25 + Budget]
     end
 
@@ -33,12 +34,17 @@ flowchart TD
         Graph --> Zstd[tarkik-storage: Zstandard L7 Snapshots]
     end
 
-    subgraph Interfaces [Phases 6 & 9: External AI Interfaces]
+    subgraph Interfaces [Phases 6, 9 & 12: AI & Human Interfaces]
         Search --> MCP[tarkik-mcp: 11 Tools over JSON-RPC 2.0]
         Impact --> MCP
         Graph --> MCP
         Search --> PySDK[tarkik-python: PyO3 0.22 + PEP 703]
         Impact --> PySDK
+        Analyzer --> PySDK
+        Graph --> Explorer[tarkik-explorer: Loopback HTTP/SSE + DAG UI]
+        Semantic --> Explorer
+        Search --> Explorer
+        Impact --> Explorer
     end
 ```
 
@@ -104,11 +110,13 @@ To minimize LLM token bloat and eliminate context pollution, Tarkik Engine organ
 - **Syntax Health:** Computes a continuous ratio:
   $$\text{SyntaxHealth} = 1.0 - \min\left(1.0, \frac{\text{SyntaxErrors}}{\max(1, \text{LineCount})}\right)$$
 
-### 4.4 `tarkik-semantic`: Lexical Scopes & Symbol Resolution
+### 4.4 `tarkik-semantic`: Lexical Scopes, Rich Function Details & DB Schemas
 - **Spatial Scope Tree:** Hierarchical tree tracking scope boundaries (`Function`, `Method`, `Class`, `Block`, `Module`). `find_innermost_scope` resolves in $O(\log S)$ time.
 - **Multi-Indexed `SymbolTable`:** Concurrent read-write locked table indexed by `SymbolId`, `name` (`StringId`), `qualified_name` (`StringId`), `file_id`, and `(file_id, scope_id)`.
 - **Zero-Allocation Traversals:** Supports `for_each_record` and `try_for_each_record` closures streaming records under a single read lock without cloning.
-- **Principle 5 Resolution Engine:** Resolves syntactic identifier references against lexical scopes, parent scopes, and imported module exports. Tags unambiguous matches as `Confirmed`, single project candidates as `Inferred`, and external/dynamic targets as `Unresolved`.
+- **Principle 5 Resolution Engine:** Resolves syntactic identifier references against lexical scopes, parent scopes, and imported module exports (supporting both Rust `::` paths and Python dotted imports). Tags unambiguous matches as `Confirmed`, single project candidates as `Inferred`, and external/dynamic targets as `Unresolved`.
+- **Rich Function & Flow Details (`details.rs`):** Captures declared parameter specs & default values (`ParameterSpec`), positional/keyword call-site arguments (`CallSiteRecord`), intra-function control-flow branches (`if`/`elif`/`else`, `match`/`case`, loops, `try`/`except`, early returns/`?`), decorators/attributes, and HTTP/CLI route bindings (`RouteBinding`).
+- **Database Schema & SQL Correlation (`database.rs`):** Extracts schemas (`SchemaModel`) from SQL DDL `CREATE TABLE`, Python ORM models (SQLAlchemy, Django ORM, Pydantic, SQLModel), and Rust structs, correlating SQL/`rusqlite`/`sqlx`/ORM queries inside functions to expected field types, nullability, defaults, and constraints.
 
 ### 4.5 `tarkik-graph`: Petgraph Call Graph & Cycle Intelligence
 - **Graph Topology:** Directed `StableGraph<GraphNode, GraphEdge>` indexed by `SymbolId`.
@@ -160,13 +168,21 @@ To minimize LLM token bloat and eliminate context pollution, Tarkik Engine organ
 - **Top-K Match Sorting:** Replaced allocating hundreds of JSON DOMs with 12-byte integer tuple sorting `(score, SymbolId)`, serializing only the requested `limit` results.
 - **Targeted Source Loading:** In `build_context`, only reads files corresponding to search candidates from disk, replacing whole-repository scans.
 
+### 4.12 `tarkik-analyzer`: 12-Rule Static Code & Memory Audit
+- **Rule Engine:** Tree-sitter AST visitor + call-graph inspection detecting allocation-in-loop (`OPT001`), excessive cloning (`OPT002`), primitive heap boxing (`OPT003`), indexed bounds checks (`OPT004`), repeated calculations (`OPT005`), pass-by-value buffers (`OPT006`), pointer indirection (`OPT007`), dynamic dispatch (`OPT008`), mutex contention (`OPT009`), memory leaks (`OPT010`), complex/cyclic hot functions (`OPT011`), and generic monomorphization bloat (`OPT012`).
+- **Scoring:** Produces a calibrated repository Code Health Score ($0.0 \dots 100.0$) and line-level optimization suggestions exposed via `tarkik audit` and Python `audit_code_quality()`.
+
+### 4.13 `tarkik-explorer`: Pure-Rust Live Workflow & Schema Explorer
+- **Embedded Loopback Server:** Zero-new-dependency HTTP/1.1 + SSE server strictly bound to `127.0.0.1` (`ExplorerServer`) with bounded thread pool workers and `notify` live file watching.
+- **Workflow & Schema Projection (`ExplorerEngine`):** Auto-ranks entrypoint files (`main.py`, `main.rs`, routes, CLI commands), constructs depth-bounded root-to-callee + database DAGs (`WorkflowGraphResponse`), surfaces defaults/passed arguments/conditions/DB expectations per symbol (`SymbolDetailResponse`), integrates Tantivy BM25 search & `tarkik-impact` blast radius, and generates portable standalone HTML snapshots (`export_standalone_html`).
+
 ---
 
 ## 5. Quantitative Benchmarks & Production Validation
 
 ### 5.1 Verification Test Suite
-- **Total Crates in Workspace:** 13
-- **Total Passing Tests:** 139 passing (0 failing, 0 ignored)
+- **Total Crates & Apps in Workspace:** 15
+- **Total Passing Tests:** 166 passing (0 failing, 0 ignored)
 - **Clippy Deep Lints:** Clean across all targets with **0 warnings**
 - **Compiler Warnings:** Clean across all targets with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`
 

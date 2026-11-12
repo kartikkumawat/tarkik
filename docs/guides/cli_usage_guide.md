@@ -58,7 +58,7 @@ Usage:
   tarkik [TARGET_DIRECTORY] [--persist]
   tarkik audit [TARGET_DIRECTORY]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
-  tarkik ui [TARGET_DIRECTORY] [--root-file=PATH] [--port=PORT] [--depth=N] [--no-open] [--export-html=PATH]
+  tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--export-html <PATH>]
   tarkik --help | -h
   tarkik --version | -V
 ```
@@ -70,8 +70,13 @@ Usage:
 | `TARGET_DIRECTORY` | Positional | `.` (Current Directory) | Absolute or relative path to the repository root to be analyzed. |
 | `audit [DIR]` | Positional | `.` (Current Directory) | Evaluates 12 static compiler optimization and safety rules, outputting category counts and a Code Health Score ($0.0 \dots 100.0$). |
 | `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/tarkik-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
-| `ui [DIR]` | Positional | `.` (Current Directory) | Starts the real-time interactive Rust web explorer with DAG visualization and live file watching. |
+| `ui [DIR]` | Positional | `.` (Current Directory) | Starts the real-time interactive Rust web explorer with DAG visualization, schema inspector, and live SSE file watching. |
 | `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.tarkik/tarkik.db`. |
+| `--root-file <PATH>` | Option (`ui`) | Auto-detected | Initial root/entrypoint file for workflow exploration (alias: `--main-file <PATH>`). Accepts both `--flag value` and `--flag=value`. |
+| `--port <PORT>` | Option (`ui`) | `0` (Auto ephemeral) | Loopback TCP port (`127.0.0.1:<PORT>`) for the interactive HTTP/SSE UI server. |
+| `--depth <N>` | Option (`ui`) | `8` | Initial / `--export-html` call-graph traversal depth (must be $\ge 1$). |
+| `--no-open` | Flag (`ui`) | Disabled | Starts the loopback explorer server without automatically opening a browser tab. |
+| `--export-html <PATH>` | Option (`ui`) | Disabled | Writes a standalone, self-contained HTML workflow snapshot and exits without starting the server. |
 | `-h`, `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
 | `-V`, `--version` | Flag | N/A | Displays the CLI binary version (`tarkik 0.1.0`). |
 
@@ -163,6 +168,22 @@ Executes the automated 5-phase PGO build pipeline to compile an LLVM profile-opt
 ```
 
 Achieves **214,709 lines/sec** pipeline throughput and **180 ms** total ingestion time.
+
+### Example 7: Interactive Browser Workflow & Database Schema Explorer (`tarkik ui`)
+Launches a self-contained pure-Rust HTTP/SSE server (`127.0.0.1`) with live file watching, interactive zoomable call workflow DAG, function defaults/passed args/conditions drawer, and ORM/SQL schema inspector — or exports an offline single-file HTML snapshot:
+
+```powershell
+# Launch live browser explorer rooted at an application entrypoint
+.\target\release\tarkik.exe ui "D:\projects\my-backend" --root-file app/main.py
+
+# --main-file is an alias for --root-file; pin port and skip auto-opening browser
+.\target\release\tarkik.exe ui . --main-file src/main.rs --port 7432 --no-open
+
+# Export standalone zero-server HTML snapshot for sharing or offline inspection
+.\target\release\tarkik.exe ui . --root-file apps/tarkik-cli/src/main.rs --depth 8 --export-html workflow.html
+```
+
+See the [**Workflow & Schema Explorer Guide**](explorer_ui_guide.md) for all canvas controls, 4-tab symbol inspector details, and `/api/*` endpoints.
 
 ---
 

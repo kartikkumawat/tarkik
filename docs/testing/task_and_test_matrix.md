@@ -1,8 +1,8 @@
 # Tarkik Engine: Task Status & Test Cases Matrix
 
-**Document Version:** 11.0  
+**Document Version:** 12.0  
 **Generated:** 2026-11-12  
-**Overall Project Completion:** Phase 1 through Phase 11 Complete (158 passing tests, 0 failed, 0 warnings across workspace)
+**Overall Project Completion:** Phase 1 through Phase 12 Complete (166 passing tests, 0 failed, 0 warnings across workspace)
 
 ---
 
@@ -64,6 +64,11 @@
 │ [x] Phase 11: 12 Static Optimization Rules (crates/tarkik-analyzer)[100% DONE]│
 │ [x] Phase 11: CLI `audit` Subcommand & Python `audit_code_quality` [100% DONE]│
 │ [x] Phase 11: Linux Python 3.11 & 3.14 (PEP 703) Native Testing  [100% DONE]│
+├─────────────────────────────────────────────────────────────────────────────┤
+│ [x] Phase 12: Rich Semantic Details (Defaults, Args, Flow)       [100% DONE]│
+│ [x] Phase 12: DB Schema & SQL Correlation (ORM, DDL, Rust DB)    [100% DONE]│
+│ [x] Phase 12: Pure-Rust Loopback HTTP/SSE Explorer (`tarkik ui`) [100% DONE]│
+│ [x] Phase 12: Zoomable Workflow DAG UI & Offline HTML Export     [100% DONE]│
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -139,11 +144,19 @@
 - [x] **`TASK-045`**: Expose `audit_code_quality` in `crates/tarkik-python` with GIL release and PEP 703 Free-Threaded compatibility. *(Status: COMPLETED)*
 - [x] **`TASK-046`**: Execute Linux native benchmarks under Python 3.11 and Python 3.14 (Free-Threaded), recording sub-millisecond query latencies and zero data races. *(Status: COMPLETED)*
 
+### Phase 12: Human Developer Workflow & Schema Explorer (`tarkik ui`)
+- [x] **`TASK-047`**: Extract parameter defaults, call-site passed arguments, intra-function control-flow branches, decorators, and route bindings in `crates/tarkik-semantic/src/details.rs`. *(Status: COMPLETED)*
+- [x] **`TASK-048`**: Extract SQL DDL tables, Python ORM/data schemas (SQLAlchemy, Django ORM, Pydantic, SQLModel), Rust structs, and SQL/`rusqlite`/`sqlx` query correlations in `crates/tarkik-semantic/src/database.rs`. *(Status: COMPLETED)*
+- [x] **`TASK-049`**: Build `crates/tarkik-explorer` (`ExplorerEngine`) with entrypoint candidate ranking, depth-bounded workflow DAGs, 4-tab symbol details, Tantivy search, impact preview, and offline HTML export. *(Status: COMPLETED)*
+- [x] **`TASK-050`**: Implement pure-Rust loopback HTTP/1.1 + SSE server (`ExplorerServer`) with `notify` live file watching and embedded single-file SPA assets (`index.html`, `styles.css`, `app.js`). *(Status: COMPLETED)*
+- [x] **`TASK-051`**: Wire `tarkik ui` CLI subcommand (`--root-file`, `--main-file`, `--port`, `--depth`, `--no-open`, `--export-html`) and loopback URL security checks in `apps/tarkik-cli/src/main.rs`. *(Status: COMPLETED)*
+- [x] **`TASK-052`**: Establish `.agent/rules/dogfooding_and_backlog.md`, track Priority 1/2 work in `docs/BACKLOG.md`, and complete self-dogfooding audit on `codegraph-engine`. *(Status: COMPLETED)*
+
 ---
 
 ## 3. Test Cases Matrix
 
-### 3.1 Passing Test Cases (Current Workspace: 158 Passed, 0 Failed, 0 Warnings)
+### 3.1 Passing Test Cases (Current Workspace: 166 Passed, 0 Failed, 0 Warnings)
 
 | Test ID | Crate / Suite | Test Function | Purpose / Validation Checked | Result |
 | :---: | :--- | :--- | :--- | :---: |
@@ -288,6 +301,14 @@
 | **`TC-ANALYZER-11`** | `tarkik-analyzer` | `test_rule_11_slow_functions_and_cycles` | Detects recursive call cycles and functions with high cyclomatic complexity. | **PASS** |
 | **`TC-ANALYZER-12`** | `tarkik-analyzer` | `test_rule_12_large_binary_monomorphization` | Detects over-generic functions without `#[inline]` thresholds causing code bloat. | **PASS** |
 | **`TC-ANALYZER-13`** | `tarkik-analyzer` | `test_repository_analysis_and_health_score` | Runs repository-wide static analysis, calculates Code Health Score, and groups findings by category. | **PASS** |
+| **`TC-SEM-12`** | `tarkik-semantic` | `test_python_defaults_args_conditions_and_route_extraction` | Extracts Python parameter defaults, call-site positional/keyword arguments, control-flow branches, and FastAPI route bindings. | **PASS** |
+| **`TC-SEM-13`** | `tarkik-semantic` | `test_rust_conditions_and_error_propagation` | Extracts Rust `match`/`if`/loop branches and `?` early-return error propagation paths. | **PASS** |
+| **`TC-SEM-14`** | `tarkik-semantic` | `test_sqlalchemy_pydantic_and_sql_query_correlation` | Extracts SQLAlchemy/Pydantic models and correlates Python queries to expected schema columns and nullability. | **PASS** |
+| **`TC-SEM-15`** | `tarkik-semantic` | `test_sql_ddl_and_rust_rusqlite_insert_expected_fields` | Parses `CREATE TABLE` SQL DDL and links Rust `rusqlite` `INSERT` statements to expected table field shapes. | **PASS** |
+| **`TC-EXP-01`** | `tarkik-explorer` | `test_explorer_engine_python_project_workflow_and_schemas` | Validates root entrypoint ranking, workflow DAG generation, 4-tab symbol inspection, DB schemas, and HTML export. | **PASS** |
+| **`TC-EXP-02`** | `tarkik-explorer` | `test_http_server_endpoints_end_to_end` | Tests live `127.0.0.1` TCP HTTP server responses for `/api/overview` and `/api/workflow`. | **PASS** |
+| **`TC-CLI-07`** | `tarkik-cli` | `test_cli_ui_subcommand_flags_and_validation` | Validates `tarkik ui` flags (`--root-file`, `--main-file`, `--port`, `--depth`, `--no-open`, `--export-html`) and error bounds. | **PASS** |
+| **`TC-CLI-08`** | `tarkik-cli` | `test_validate_loopback_url_security` | Enforces strict `http://127.0.0.1:` loopback prefix validation and rejects whitespace/shell control injection before browser launch. | **PASS** |
 
 ---
 
@@ -298,7 +319,7 @@
 | **`TC-INT-01`** | `apps/tarkik-cli` | `cargo run -p tarkik-cli -- . --persist` | Live full-stack 5-phase pipeline: **95 files** discovered in 156.26ms, **67 source files** parsed in 156.21ms, **487 symbols** indexed, **617 scopes** created, **4,148 references** extracted, **1,234 graph edges** built (**991 Confirmed**, **243 Inferred**), **42 recursive SCC cycles** detected, **10.3% Zstd L7 compression ratio** (587.77 KB $\to$ 60.29 KB), and SQLite WAL persistence in **302.63ms** total elapsed time (**58,577.12 lines/sec**). | **PASS** |
 | **`TC-HYG-01`** | Full Workspace | `cargo check --workspace --all-targets` | Compiles in 1.73s with **0 warnings** under `#![warn(missing_docs)]` and `#![forbid(unsafe_code)]`. | **PASS** |
 | **`TC-HYG-02`** | Linking Engine | `.cargo/config.toml` | Validates MSVC linking via `rust-lld.exe` without toolchain errors. | **PASS** |
-| **`TC-HYG-03`** | Clippy Deep Lints | `cargo clippy --workspace --all-targets` | Passes deep static analysis across all 13 workspace crates with **0 warnings**; verified zero redundant allocations, simplified regex queries, and idiomatic pattern matching. | **PASS** |
+| **`TC-HYG-03`** | Clippy Deep Lints | `cargo clippy --workspace --all-targets` | Passes deep static analysis across all 15 workspace crates & apps with **0 warnings**; verified zero redundant allocations, simplified regex queries, and idiomatic pattern matching. | **PASS** |
 
 ---
 
