@@ -6,12 +6,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tarkik_analyzer::StaticAnalyzer;
+use tarkik_core::SymbolId;
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
-use tarkik_graph::{detect_cycles, GraphBuilder};
+use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::ImpactAnalyzer;
 use tarkik_language::LanguageRegistry;
-use tarkik_semantic::SemanticPipeline;
-use tarkik_storage::StorageEngine;
+use tarkik_semantic::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
+use tarkik_storage::{SnapshotMetadata, StorageEngine};
 
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
@@ -327,18 +328,16 @@ fn run_audit(target_dir_opt: Option<PathBuf>) -> Result<()> {
 fn main() -> Result<()> {
     let action = parse_args(env::args())?;
 
-    let (target_dir_opt, impact_target, persist_flag) = match action {
+    match action {
         CliAction::Help => {
             print_help();
-            return Ok(());
+            Ok(())
         }
         CliAction::Version => {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            Ok(())
         }
-        CliAction::Audit { target_dir } => {
-            return run_audit(target_dir);
-        }
+        CliAction::Audit { target_dir } => run_audit(target_dir),
         CliAction::Ui {
             target_dir,
             root_file,
@@ -346,32 +345,25 @@ fn main() -> Result<()> {
             depth,
             no_open,
             export_html,
-        } => {
-            return run_ui(target_dir, root_file, port, depth, no_open, export_html);
-        }
+        } => run_ui(target_dir, root_file, port, depth, no_open, export_html),
         CliAction::Run {
             target_dir,
             impact_target,
             persist,
-        } => (target_dir, impact_target, persist),
-    };
+        } => run_pipeline(target_dir, impact_target, persist),
+    }
+}
 
+fn run_pipeline(
+    target_dir_opt: Option<PathBuf>,
+    impact_target: Option<String>,
+    persist_flag: bool,
+) -> Result<()> {
     tracing_subscriber::fmt::init();
 
-    let target_dir = match target_dir_opt {
-        Some(dir) => dir,
-        None => env::current_dir().context("failed to determine current directory")?,
-    };
-    if !target_dir.is_dir() {
-        bail!(
-            "Target directory does not exist or is not a directory: {}",
-            target_dir.display()
-        );
-    }
-
+    let target_dir = resolve_target_dir(target_dir_opt)?;
     let db_path = if persist_flag {
-        let default_db = target_dir.join(".tarkik").join("tarkik.db");
-        Some(default_db)
+        Some(target_dir.join(".tarkik").join("tarkik.db"))
     } else {
         None
     };
@@ -445,6 +437,44 @@ fn main() -> Result<()> {
 
     let storage_duration = storage_start.elapsed();
 
+    print_pipeline_summary(&PipelineStats {
+        summary: &summary,
+        graph: &graph,
+        cycles_count: cycles.len(),
+        snapshot_meta: &snapshot_meta,
+        synced_symbols,
+        synced_edges,
+        graph_duration,
+        storage_duration,
+    });
+
+    if let Some(target) = impact_target {
+        run_impact_reporting(&graph, &pipeline, &summary.files, &cycles, &target);
+    }
+
+    Ok(())
+}
+
+struct PipelineStats<'a> {
+    summary: &'a SemanticIngestionSummary,
+    graph: &'a TarkikGraph,
+    cycles_count: usize,
+    snapshot_meta: &'a SnapshotMetadata,
+    synced_symbols: usize,
+    synced_edges: usize,
+    graph_duration: Duration,
+    storage_duration: Duration,
+}
+
+fn print_pipeline_summary(stats: &PipelineStats<'_>) {
+    let summary = stats.summary;
+    let graph = stats.graph;
+    let snapshot_meta = stats.snapshot_meta;
+    let cycles_count = stats.cycles_count;
+    let synced_symbols = stats.synced_symbols;
+    let synced_edges = stats.synced_edges;
+    let graph_duration = stats.graph_duration;
+    let storage_duration = stats.storage_duration;
     println!(
         "Phase 1 (Filesystem):  {} files discovered in {:.2?}",
         summary.total_scanned_files, summary.scan_duration
@@ -510,7 +540,7 @@ fn main() -> Result<()> {
     println!(" - Inferred Edges:     {}", graph.inferred_edge_count());
     println!(
         "Recursive Cycles:      {} strongly connected components",
-        cycles.len()
+        cycles_count
     );
     println!("------------------------------------------------------------");
     println!(
@@ -542,102 +572,106 @@ fn main() -> Result<()> {
         summary.total_duration + graph_duration + storage_duration
     );
     println!("============================================================");
+}
 
-    if let Some(target) = impact_target {
-        println!("\n============================================================");
-        println!(" CHANGE IMPACT ANALYSIS & BLAST RADIUS");
-        println!(" Target Query:         {}", target);
-        println!("============================================================");
+fn run_impact_reporting(
+    graph: &TarkikGraph,
+    pipeline: &SemanticPipeline,
+    files: &[ProcessedFileReport],
+    cycles: &[Vec<SymbolId>],
+    target: &str,
+) {
+    println!("\n============================================================");
+    println!(" CHANGE IMPACT ANALYSIS & BLAST RADIUS");
+    println!(" Target Query:         {}", target);
+    println!("============================================================");
 
-        let analyzer = ImpactAnalyzer::new(
-            &graph,
-            pipeline.symbol_table(),
-            pipeline.interner(),
-            &summary.files,
-            &cycles,
-        );
+    let analyzer = ImpactAnalyzer::new(
+        graph,
+        pipeline.symbol_table(),
+        pipeline.interner(),
+        files,
+        cycles,
+    );
 
-        if target.contains('/')
-            || target.contains('\\')
-            || target.ends_with(".rs")
-            || target.ends_with(".py")
-        {
-            match analyzer.analyze_file(&target, 5) {
-                Ok(file_report) => {
-                    println!("File Analyzed:         {}", file_report.file_path);
-                    println!("Symbols Analyzed:      {}", file_report.symbols_analyzed);
-                    println!("Blast Severity:        {}", file_report.severity);
+    if target.contains('/')
+        || target.contains('\\')
+        || target.ends_with(".rs")
+        || target.ends_with(".py")
+    {
+        match analyzer.analyze_file(target, 5) {
+            Ok(file_report) => {
+                println!("File Analyzed:         {}", file_report.file_path);
+                println!("Symbols Analyzed:      {}", file_report.symbols_analyzed);
+                println!("Blast Severity:        {}", file_report.severity);
+                println!(
+                    "Risk Score:            {:.1} / 100.0",
+                    file_report.risk_score
+                );
+                println!("Impacted Callers:      {}", file_report.all_callers.len());
+                println!(
+                    "Downstream Files:      {}",
+                    file_report.downstream_files.len()
+                );
+                for df in &file_report.downstream_files {
                     println!(
-                        "Risk Score:            {:.1} / 100.0",
-                        file_report.risk_score
+                        " - {} ({} symbol(s) affected)",
+                        df.file_path, df.impacted_symbols_count
                     );
-                    println!("Impacted Callers:      {}", file_report.all_callers.len());
-                    println!(
-                        "Downstream Files:      {}",
-                        file_report.downstream_files.len()
-                    );
-                    for df in &file_report.downstream_files {
-                        println!(
-                            " - {} ({} symbol(s) affected)",
-                            df.file_path, df.impacted_symbols_count
-                        );
-                    }
-                    println!(
-                        "Affected Tests:        {}",
-                        file_report.affected_tests.len()
-                    );
-                    for t in &file_report.affected_tests {
-                        println!(
-                            " * [{}] {} (hop: {})",
-                            t.framework, t.test_name, t.hop_distance
-                        );
-                    }
-                    if let Some(cmd) = file_report.recommended_test_command {
-                        println!("------------------------------------------------------------");
-                        println!("RECOMMENDED TEST COMMAND:\n  > {}", cmd);
-                    }
                 }
-                Err(e) => eprintln!("Impact analysis failed: {e}"),
-            }
-        } else {
-            match analyzer.analyze_symbol_by_name(&target, 5) {
-                Ok(report) => {
+                println!(
+                    "Affected Tests:        {}",
+                    file_report.affected_tests.len()
+                );
+                for t in &file_report.affected_tests {
                     println!(
-                        "Target Symbol:         {} ({})",
-                        report.target_name, report.target_kind
+                        " * [{}] {} (hop: {})",
+                        t.framework, t.test_name, t.hop_distance
                     );
-                    println!("Qualified Name:        {}", report.target_qualified_name);
-                    println!("Enclosing File:        {}", report.target_file);
-                    println!("Declared Visibility:   {:?}", report.target_visibility);
-                    println!("Blast Severity:        {}", report.severity);
-                    println!("Risk Score:            {:.1} / 100.0", report.risk_score);
-                    println!("Direct Callers (d=1):  {}", report.direct_callers.len());
-                    for c in &report.direct_callers {
-                        println!(" - {} ({}) in {}", c.name, c.relationship, c.file_path);
-                    }
-                    println!("Transitive Callers:    {}", report.transitive_callers.len());
-                    for c in &report.transitive_callers {
-                        println!(" - {} (depth: {}, in {})", c.name, c.depth, c.file_path);
-                    }
-                    println!("Affected Tests:        {}", report.affected_tests.len());
-                    for t in &report.affected_tests {
-                        println!(
-                            " * [{}] {} (command: {})",
-                            t.framework, t.test_name, t.run_command
-                        );
-                    }
-                    if let Some(cmd) = report.recommended_test_command {
-                        println!("------------------------------------------------------------");
-                        println!("RECOMMENDED TEST COMMAND:\n  > {}", cmd);
-                    }
                 }
-                Err(e) => eprintln!("Impact analysis failed: {e}"),
+                if let Some(cmd) = file_report.recommended_test_command {
+                    println!("------------------------------------------------------------");
+                    println!("RECOMMENDED TEST COMMAND:\n  > {}", cmd);
+                }
             }
+            Err(e) => eprintln!("Impact analysis failed: {e}"),
         }
-        println!("============================================================");
+    } else {
+        match analyzer.analyze_symbol_by_name(target, 5) {
+            Ok(report) => {
+                println!(
+                    "Target Symbol:         {} ({})",
+                    report.target_name, report.target_kind
+                );
+                println!("Qualified Name:        {}", report.target_qualified_name);
+                println!("Enclosing File:        {}", report.target_file);
+                println!("Declared Visibility:   {:?}", report.target_visibility);
+                println!("Blast Severity:        {}", report.severity);
+                println!("Risk Score:            {:.1} / 100.0", report.risk_score);
+                println!("Direct Callers (d=1):  {}", report.direct_callers.len());
+                for c in &report.direct_callers {
+                    println!(" - {} ({}) in {}", c.name, c.relationship, c.file_path);
+                }
+                println!("Transitive Callers:    {}", report.transitive_callers.len());
+                for c in &report.transitive_callers {
+                    println!(" - {} (depth: {}, in {})", c.name, c.depth, c.file_path);
+                }
+                println!("Affected Tests:        {}", report.affected_tests.len());
+                for t in &report.affected_tests {
+                    println!(
+                        " * [{}] {} (command: {})",
+                        t.framework, t.test_name, t.run_command
+                    );
+                }
+                if let Some(cmd) = report.recommended_test_command {
+                    println!("------------------------------------------------------------");
+                    println!("RECOMMENDED TEST COMMAND:\n  > {}", cmd);
+                }
+            }
+            Err(e) => eprintln!("Impact analysis failed: {e}"),
+        }
     }
-
-    Ok(())
+    println!("============================================================");
 }
 
 fn resolve_target_dir(target_dir_opt: Option<PathBuf>) -> Result<PathBuf> {

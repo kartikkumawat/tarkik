@@ -353,7 +353,7 @@ pub fn correlate_db_operations(schemas: &mut [SchemaModel], operations: &mut [Db
         };
         op.confidence = base_conf;
 
-        let mut expected = Vec::new();
+        let mut expected = Vec::with_capacity(schema.fields.len());
         let wants_all = op.columns.is_empty() || op.columns.iter().any(|c| c == "*");
 
         if wants_all {
@@ -859,8 +859,8 @@ fn inspect_string_for_sql(
             file_id,
             line,
             columns: ddl.fields.iter().map(|f| f.column_name.clone()).collect(),
-            bound_parameters: Vec::new(),
-            expected_data: Vec::new(),
+            bound_parameters: Vec::default(),
+            expected_data: Vec::default(),
             confidence: Confidence::Confirmed,
         });
         schemas.push(ddl);
@@ -1284,7 +1284,7 @@ fn extract_enclosing_call_bound_params(str_node: &Node<'_>, source: &[u8]) -> Ve
     while let Some(node) = cur {
         let k = node.kind();
         if k == "argument_list" || k == "arguments" || k == "token_tree" {
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(node.named_child_count().saturating_sub(1));
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
                 if child.start_byte() <= str_node.start_byte()
