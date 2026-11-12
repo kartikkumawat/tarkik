@@ -2,7 +2,7 @@
 
 **Package:** `tarkik`  
 **Native Engine:** `crates/tarkik-python` (PyO3 0.22+)  
-**Python Compatibility:** Python 3.10 – 3.13+ (Full PEP 703 Free-Threaded Support)  
+**Python Compatibility:** Python 3.10 – 3.14+ (Full PEP 703 Free-Threaded Support)  
 **Type Stubs:** PEP 561 / PEP 695 (`tarkik.pyi`)  
 
 ---
@@ -300,6 +300,51 @@ def verify_change_safety(symbol_name: str) -> str:
         )
     except Exception as e:
         return f"Error analyzing impact for '{symbol_name}': {e}"
+
+---
+
+## 8. Deep Static Code & Memory Audit (`audit_code_quality`)
+
+`TarkikEngine` exposes direct repository auditing with automatic health scoring ($0.0 \dots 100.0$) and 12 compiler optimization rules:
+
+```python
+import tarkik
+
+engine = tarkik.TarkikEngine.open(".")
+
+# 1. Execute static code & memory audit (GIL released during scan)
+report = engine.audit_code_quality()
+
+print(f"Health Score: {report.health_score:.1f} / 100.0")
+print(f"Files: {report.files_analyzed}, Lines: {report.lines_analyzed} in {report.elapsed_ms:.2f}ms")
+print(f"Category Findings: {dict(report.category_counts)}")
+
+# 2. Inspect specific suggestions
+for s in report.suggestions[:5]:
+    print(f"[{s.severity}] {s.rule_id} ({s.file_path}:{s.start_line}): {s.issue}")
+    print(f" -> Recommended Fix: {s.recommended_fix}")
+
+# 3. Export structured JSON report
+json_payload = report.to_json(pretty=True)
+```
+
+### Supported Diagnostic Rules
+
+| Rule ID | Optimization Category | Description |
+|---|---|---|
+| `OPT001-ALLOC-IN-LOOP` | Memory Allocation | Repeated `Vec::new()`, `String::new()`, or `vec![]` in loop bodies. Recommends buffer hoisting and `.clear()`. |
+| `OPT002-EXCESSIVE-CLONING` | Excessive Cloning | Redundant `.clone()` calls. Recommends borrowing (`&T`) or `Cow<'a, T>`. |
+| `OPT003-UNNECESSARY-HEAP` | Heap Allocation | Primitive boxing via `Box::new()`. Recommends stack storage or `SmallVec`. |
+| `OPT004-INDEXED-LOOP` | Slow Loops | Indexed loops (`0..v.len()`) causing bounds check overhead. Recommends direct iterator. |
+| `OPT005-REPEATED-CALC` | Repeated Calculations | Redundant pure accessor expressions in scope. Recommends local binding. |
+| `OPT006-PASS-BY-VALUE` | Excessive Copying | Function parameters taking `Vec<T>` or `String` by value. Recommends borrowed slices `&[T]` or `&str`. |
+| `OPT007-POINTER-INDIRECTION` | Cache Locality | Nested pointer indirection (`Box<Box<T>>`). Recommends flattened data layouts. |
+| `OPT008-DYNAMIC-DISPATCH` | Dynamic Dispatch | `dyn Trait` references. Recommends static dispatch via generics / `impl Trait`. |
+| `OPT009-MUTEX-CONTENTION` | Excessive Synchronization | Exclusive `Mutex` on read-heavy structures. Recommends `RwLock` or `ArcSwap`. |
+| `OPT010-MEM-LEAKS` | Memory Leaks | `Box::leak` or `mem::forget`. Recommends scoped RAII guards. |
+| `OPT011-SLOW-FUNCTIONS` | Slow Functions | Recursive SCC cycles and high cyclomatic complexity. |
+| `OPT012-MONOMORPHIZATION` | Code Generation | Over-generic functions without `#[inline]` thresholds. |
+
 ```
 
 
