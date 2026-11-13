@@ -37,6 +37,7 @@ pub(crate) fn render_markdown_docs(
     write_header(&mut out, &overview, &workflow, full_project);
     write_overview_section(&mut out, &overview, &workflow, full_project);
     write_mermaid_workflow_section(&mut out, &workflow);
+    write_critical_path_section(&mut out, &workflow);
     write_entrypoints_section(&mut out, &overview);
     write_schemas_section(&mut out, &schemas);
     write_functions_section(&mut out, engine, &overview, &workflow, full_project);
@@ -73,6 +74,10 @@ fn write_header(
     let _ = writeln!(
         out,
         "2. [Execution Workflow Diagram](#2-execution-workflow-diagram)"
+    );
+    let _ = writeln!(
+        out,
+        "   - [2.1 Critical Execution Path (Dynamic Programming)](#21-critical-execution-path-dynamic-programming)"
     );
     let _ = writeln!(out, "3. [Entrypoints & Routes](#3-entrypoints--routes)");
     let _ = writeln!(
@@ -129,8 +134,23 @@ fn write_overview_section(
     );
     let _ = writeln!(
         out,
-        "| Database Operations (SQL / ORM) | {} |\n",
+        "| Database Operations (SQL / ORM) | {} |",
         overview.total_db_operations
+    );
+    let _ = writeln!(
+        out,
+        "| Max Execution Depth (DP) | {} layers |",
+        workflow.max_execution_depth
+    );
+    let _ = writeln!(
+        out,
+        "| Critical Path Hops (DP) | {} steps |",
+        workflow.critical_path.len()
+    );
+    let _ = writeln!(
+        out,
+        "| Reachable DB Operations (DP) | {} |\n",
+        workflow.total_reachable_db_ops
     );
 
     if !overview.languages.is_empty() {
@@ -250,7 +270,85 @@ fn write_mermaid_workflow_section(out: &mut String, workflow: &WorkflowGraphResp
         edge_count += 1;
     }
 
+    for n in &kept_nodes {
+        if n.is_critical_path {
+            let mid = mermaid_id(&n.id);
+            let _ = writeln!(
+                out,
+                "  style {mid} fill:#fef3c7,stroke:#d97706,stroke-width:2px"
+            );
+        }
+    }
+
     let _ = writeln!(out, "```\n");
+}
+
+fn write_critical_path_section(out: &mut String, workflow: &WorkflowGraphResponse) {
+    if workflow.critical_path.is_empty() {
+        return;
+    }
+
+    let _ = writeln!(
+        out,
+        "### 2.1 Critical Execution Path (Dynamic Programming)\n"
+    );
+    let _ = writeln!(
+        out,
+        "The critical execution path represents the primary, highest-weight sequence of function calls and database operations determined by DAG dynamic programming analysis.\n"
+    );
+
+    let node_map: std::collections::HashMap<&str, &crate::models::WorkflowNodeDto> =
+        workflow.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let crit_edges: std::collections::HashMap<(&str, &str), &crate::models::WorkflowEdgeDto> =
+        workflow
+            .edges
+            .iter()
+            .filter(|e| e.is_critical_path)
+            .map(|e| ((e.source.as_str(), e.target.as_str()), e))
+            .collect();
+
+    let _ = writeln!(
+        out,
+        "| Step | Category | Symbol / Table | Location | Conditions | DB Operations | Downstream Depth |"
+    );
+    let _ = writeln!(out, "|---:|---|---|---|---|---:|---:|");
+
+    for (idx, node_id) in workflow.critical_path.iter().enumerate() {
+        if let Some(node) = node_map.get(node_id.as_str()) {
+            let cond = if idx > 0 {
+                let prev_id = &workflow.critical_path[idx - 1];
+                crit_edges
+                    .get(&(prev_id.as_str(), node_id.as_str()))
+                    .and_then(|e| e.condition.clone())
+                    .unwrap_or_else(|| "-".to_string())
+            } else {
+                "-".to_string()
+            };
+            let loc = if node.line > 0 {
+                format!("{}:{}", short_file(&node.file_path), node.line)
+            } else {
+                short_file(&node.file_path).to_string()
+            };
+            let db_ops = node.db_read_count + node.db_write_count;
+
+            let _ = writeln!(
+                out,
+                "| {} | `{}` | `{}` | `{}` | {} | {} | {} |",
+                idx + 1,
+                node.node_kind,
+                md_code_inline(&node.label),
+                md_cell(&loc),
+                if cond == "-" {
+                    "-".to_string()
+                } else {
+                    format!("`{}`", md_cell(&cond))
+                },
+                db_ops,
+                node.downstream_depth
+            );
+        }
+    }
+    let _ = writeln!(out);
 }
 
 fn write_entrypoints_section(out: &mut String, overview: &OverviewResponse) {

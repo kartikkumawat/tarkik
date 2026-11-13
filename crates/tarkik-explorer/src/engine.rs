@@ -27,10 +27,11 @@ use tree_sitter::Tree;
 
 use crate::error::{ExplorerError, ExplorerResult};
 use crate::models::{
-    CallSiteDto, DbOperationDto, EntrySymbolHint, EntrypointSummary, ImpactPreviewDto,
-    LanguageStat, OverviewResponse, RootCandidate, SchemaUserRef, SchemaWithUsersDto,
-    SchemasResponse, SearchHitDto, SymbolDetailResponse, ValidatorDocDto, WorkflowEdgeDto,
-    WorkflowGraphResponse, WorkflowNodeDto,
+    CallSiteDto, CriticalPathAnalysis, CriticalPathStep, DbOperationDto, EntrySymbolHint,
+    EntrypointSummary, ImpactPreviewDto, LanguageStat, OverviewResponse, RootCandidate,
+    SccAnalysisResponse, SccClusterDto, SchemaUserRef, SchemaWithUsersDto, SchemasResponse,
+    SearchHitDto, SymbolDetailResponse, ValidatorDocDto, WorkflowEdgeDto, WorkflowGraphResponse,
+    WorkflowNodeDto,
 };
 
 const MAX_SQL_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -102,6 +103,158 @@ pub struct ExplorerEngine {
     file_id_counter: AtomicU32,
     revision: AtomicU64,
     store: RwLock<ExplorerStore>,
+}
+
+/// Internal helper holding the results of dynamic programming workflow analytics.
+struct DpWorkflowAnalytics {
+    critical_path: Vec<String>,
+    max_execution_depth: usize,
+    total_reachable_db_ops: usize,
+}
+
+fn dp_compute_topological_rank(
+    node_id: &str,
+    rev_adj: &HashMap<String, Vec<String>>,
+    nodes_map: &HashMap<String, WorkflowNodeDto>,
+    memo: &mut HashMap<String, usize>,
+    visiting: &mut HashSet<String>,
+) -> usize {
+    if let Some(&layer) = memo.get(node_id) {
+        return layer;
+    }
+    if !visiting.insert(node_id.to_string()) {
+        return 0;
+    }
+    let mut max_pred_layer = 0;
+    let mut has_pred = false;
+
+    if let Some(preds) = rev_adj.get(node_id) {
+        for pred in preds {
+            if nodes_map.contains_key(pred) {
+                let pl = dp_compute_topological_rank(pred, rev_adj, nodes_map, memo, visiting);
+                max_pred_layer = max_pred_layer.max(pl + 1);
+                has_pred = true;
+            }
+        }
+    }
+    visiting.remove(node_id);
+
+    let rank = if has_pred { max_pred_layer } else { 0 };
+    memo.insert(node_id.to_string(), rank);
+    rank
+}
+
+fn dp_compute_downstream_depth(
+    node_id: &str,
+    adj: &HashMap<String, Vec<String>>,
+    nodes_map: &HashMap<String, WorkflowNodeDto>,
+    memo: &mut HashMap<String, usize>,
+    visiting: &mut HashSet<String>,
+) -> usize {
+    if let Some(&depth) = memo.get(node_id) {
+        return depth;
+    }
+    if !visiting.insert(node_id.to_string()) {
+        return 0;
+    }
+    let mut max_succ_depth = 0;
+    let mut has_succ = false;
+
+    if let Some(succs) = adj.get(node_id) {
+        for succ in succs {
+            if nodes_map.contains_key(succ) {
+                let d = dp_compute_downstream_depth(succ, adj, nodes_map, memo, visiting);
+                max_succ_depth = max_succ_depth.max(d + 1);
+                has_succ = true;
+            }
+        }
+    }
+    visiting.remove(node_id);
+
+    let depth = if has_succ { max_succ_depth } else { 0 };
+    memo.insert(node_id.to_string(), depth);
+    depth
+}
+
+fn dp_compute_transitive_db(
+    node_id: &str,
+    adj: &HashMap<String, Vec<String>>,
+    nodes_map: &HashMap<String, WorkflowNodeDto>,
+    memo: &mut HashMap<String, HashSet<String>>,
+    visiting: &mut HashSet<String>,
+) -> HashSet<String> {
+    if let Some(cached) = memo.get(node_id) {
+        return cached.clone();
+    }
+    if !visiting.insert(node_id.to_string()) {
+        return HashSet::new();
+    }
+    let mut db_set = HashSet::new();
+    if let Some(node) = nodes_map.get(node_id) {
+        if node.node_kind == "database" {
+            db_set.insert(node.id.clone());
+        } else if node.db_read_count + node.db_write_count > 0 {
+            db_set.insert(format!("ops:{}", node.id));
+        }
+    }
+    if let Some(succs) = adj.get(node_id) {
+        for succ in succs {
+            if nodes_map.contains_key(succ) {
+                let succ_set = dp_compute_transitive_db(succ, adj, nodes_map, memo, visiting);
+                db_set.extend(succ_set);
+            }
+        }
+    }
+    visiting.remove(node_id);
+    memo.insert(node_id.to_string(), db_set.clone());
+    db_set
+}
+
+fn dp_compute_critical_path(
+    node_id: &str,
+    adj: &HashMap<String, Vec<String>>,
+    nodes_map: &HashMap<String, WorkflowNodeDto>,
+    memo: &mut HashMap<String, (f64, Option<String>)>,
+    visiting: &mut HashSet<String>,
+) -> (f64, Option<String>) {
+    if let Some(cached) = memo.get(node_id) {
+        return cached.clone();
+    }
+    if !visiting.insert(node_id.to_string()) {
+        return (0.0, None);
+    }
+    let own_weight = if let Some(node) = nodes_map.get(node_id) {
+        let db_w = (node.db_read_count + node.db_write_count) as f64 * 3.0;
+        let cond_w = node.condition_count as f64 * 0.75;
+        let kind_bonus = if node.node_kind == "database" {
+            5.0
+        } else {
+            1.0
+        };
+        kind_bonus + db_w + cond_w
+    } else {
+        1.0
+    };
+
+    let mut max_downstream = 0.0;
+    let mut best_next: Option<String> = None;
+
+    if let Some(succs) = adj.get(node_id) {
+        for succ in succs {
+            if nodes_map.contains_key(succ) {
+                let (downstream_w, _) =
+                    dp_compute_critical_path(succ, adj, nodes_map, memo, visiting);
+                if downstream_w > max_downstream {
+                    max_downstream = downstream_w;
+                    best_next = Some(succ.clone());
+                }
+            }
+        }
+    }
+    visiting.remove(node_id);
+    let total_w = own_weight + max_downstream;
+    memo.insert(node_id.to_string(), (total_w, best_next.clone()));
+    (total_w, best_next)
 }
 
 impl ExplorerEngine {
@@ -715,6 +868,10 @@ impl ExplorerEngine {
                                 summary: Some(format!("Project execution root: {root_rel}")),
                                 has_more_children: false,
                                 confidence: Confidence::Confirmed,
+                                is_critical_path: false,
+                                downstream_depth: 0,
+                                transitive_db_ops: 0,
+                                topological_rank: 0,
                             },
                         );
 
@@ -734,13 +891,38 @@ impl ExplorerEngine {
 
                     // Also include declared functions/methods in the root file (e.g. main(), HTTP routes, CLI commands)
                     if let Some(ref sem) = file_entry.semantic {
-                        let mut root_fns: Vec<SymbolId> = Vec::new();
+                        let mut all_file_fns: Vec<SymbolId> = Vec::new();
                         for s_span in &sem.symbols {
                             if let Some(rec) = self.symbol_table.get(s_span.id) {
                                 if matches!(rec.kind, SymbolKind::Function | SymbolKind::Method) {
-                                    root_fns.push(rec.id);
+                                    all_file_fns.push(rec.id);
                                 }
                             }
+                        }
+
+                        // Determine which functions in this file are called by other functions in the same file
+                        let mut called_internally: HashSet<SymbolId> = HashSet::new();
+                        for &sid in &all_file_fns {
+                            if let Some(calls) = store.outgoing_calls.get(&sid) {
+                                for call in calls {
+                                    if let Some(target_sid) = call.callee_symbol {
+                                        if all_file_fns.contains(&target_sid) {
+                                            called_internally.insert(target_sid);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Root functions are those not called by any intra-file callers.
+                        // If all functions are called (e.g. mutual recursion), include all.
+                        let mut root_fns: Vec<SymbolId> = all_file_fns
+                            .iter()
+                            .copied()
+                            .filter(|sid| !called_internally.contains(sid))
+                            .collect();
+                        if root_fns.is_empty() {
+                            root_fns = all_file_fns;
                         }
 
                         for sid in root_fns {
@@ -836,6 +1018,11 @@ impl ExplorerEngine {
             }
         }
 
+        // Apply Dynamic Programming: optimal topological Sugiyama layering, downstream execution depth,
+        // transitive DB reachability, and critical execution path identification.
+        let analytics =
+            self.apply_dynamic_programming_analytics(&mut ctx.nodes_map, &mut ctx.edges_vec);
+
         let mut nodes: Vec<WorkflowNodeDto> = ctx.nodes_map.into_values().collect();
         nodes.sort_by(|a, b| {
             a.layer
@@ -855,6 +1042,9 @@ impl ExplorerEngine {
             edges: ctx.edges_vec,
             truncated,
             notice,
+            critical_path: analytics.critical_path,
+            max_execution_depth: analytics.max_execution_depth,
+            total_reachable_db_ops: analytics.total_reachable_db_ops,
         }
     }
 
@@ -1305,6 +1495,287 @@ impl ExplorerEngine {
         ))
     }
 
+    /// Evaluates the Dynamic Programming critical execution path through the repository workflow.
+    pub fn get_critical_path_analysis(
+        &self,
+        requested_root_file: Option<&str>,
+        depth: usize,
+        scope: &str,
+    ) -> CriticalPathAnalysis {
+        let wf =
+            self.build_workflow_with_scope(requested_root_file, None, depth, true, false, scope);
+        let mut steps = Vec::new();
+        let mut total_db = 0;
+        let mut total_conds = 0;
+
+        let node_map: HashMap<&str, &WorkflowNodeDto> =
+            wf.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+
+        let crit_edges: HashMap<(&str, &str), &WorkflowEdgeDto> = wf
+            .edges
+            .iter()
+            .filter(|e| e.is_critical_path)
+            .map(|e| ((e.source.as_str(), e.target.as_str()), e))
+            .collect();
+
+        for (idx, node_id) in wf.critical_path.iter().enumerate() {
+            if let Some(node) = node_map.get(node_id.as_str()) {
+                let cond = if idx > 0 {
+                    let prev_id = &wf.critical_path[idx - 1];
+                    crit_edges
+                        .get(&(prev_id.as_str(), node_id.as_str()))
+                        .and_then(|e| e.condition.clone())
+                } else {
+                    None
+                };
+
+                let ops = node.db_read_count + node.db_write_count;
+                total_db += ops;
+                total_conds += node.condition_count;
+
+                steps.push(CriticalPathStep {
+                    step: idx,
+                    node_id: node.id.clone(),
+                    label: node.label.clone(),
+                    location: format!("{}:{}", node.file_path, node.line),
+                    node_kind: node.node_kind.clone(),
+                    condition: cond,
+                    db_ops_count: ops,
+                    cumulative_weight: 1.0 + (total_db as f64 * 2.0) + (total_conds as f64 * 0.5),
+                });
+            }
+        }
+
+        let root_name = wf
+            .root_file
+            .clone()
+            .unwrap_or_else(|| "(all entrypoints)".to_string());
+
+        CriticalPathAnalysis {
+            revision: wf.revision,
+            root: root_name,
+            path_node_ids: wf.critical_path,
+            total_hops: steps.len(),
+            total_db_operations: total_db,
+            total_conditions: total_conds,
+            steps,
+        }
+    }
+
+    /// Extracts strongly connected components (recursive cycle clusters) detected in the call graph.
+    pub fn get_scc_analysis(&self) -> SccAnalysisResponse {
+        let store = self.store.read();
+        let rev = self.current_revision();
+        let mut clusters = Vec::new();
+        let mut total_cyclic = 0;
+
+        for (idx, cycle) in store.cycles.iter().enumerate() {
+            if cycle.len() >= 2 {
+                total_cyclic += cycle.len();
+                let mut member_names = Vec::new();
+                let mut member_ids = Vec::new();
+
+                for sid in cycle {
+                    member_ids.push(sid.as_u64());
+                    let name = self
+                        .symbol_table
+                        .get(*sid)
+                        .and_then(|rec| self.interner.resolve(rec.name).map(|s| s.to_string()))
+                        .unwrap_or_else(|| format!("sym:{}", sid.as_u64()));
+                    member_names.push(name);
+                }
+
+                clusters.push(SccClusterDto {
+                    cluster_id: idx,
+                    size: cycle.len(),
+                    member_names,
+                    member_symbol_ids: member_ids,
+                });
+            }
+        }
+
+        SccAnalysisResponse {
+            revision: rev,
+            total_clusters: clusters.len(),
+            total_cyclic_functions: total_cyclic,
+            clusters,
+        }
+    }
+
+    /// Applies 4-pass Dynamic Programming optimization:
+    /// 1. Optimal Sugiyama topological layering (longest forward path DP)
+    /// 2. Downstream execution depth DP
+    /// 3. Transitive database reachability DP
+    /// 4. Critical execution path identification DP
+    fn apply_dynamic_programming_analytics(
+        &self,
+        nodes_map: &mut HashMap<String, WorkflowNodeDto>,
+        edges_vec: &mut [WorkflowEdgeDto],
+    ) -> DpWorkflowAnalytics {
+        if nodes_map.is_empty() {
+            return DpWorkflowAnalytics {
+                critical_path: Vec::new(),
+                max_execution_depth: 0,
+                total_reachable_db_ops: 0,
+            };
+        }
+
+        let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+        let mut rev_adj: HashMap<String, Vec<String>> = HashMap::new();
+        let mut in_degrees: HashMap<String, usize> = HashMap::new();
+
+        for node_id in nodes_map.keys() {
+            adj.entry(node_id.clone()).or_default();
+            rev_adj.entry(node_id.clone()).or_default();
+            in_degrees.entry(node_id.clone()).or_insert(0);
+        }
+
+        for edge in edges_vec.iter() {
+            if !edge.is_cycle
+                && nodes_map.contains_key(&edge.source)
+                && nodes_map.contains_key(&edge.target)
+            {
+                adj.entry(edge.source.clone())
+                    .or_default()
+                    .push(edge.target.clone());
+                rev_adj
+                    .entry(edge.target.clone())
+                    .or_default()
+                    .push(edge.source.clone());
+                *in_degrees.entry(edge.target.clone()).or_insert(0) += 1;
+            }
+        }
+
+        let node_ids: Vec<String> = nodes_map.keys().cloned().collect();
+
+        // 1. Sugiyama Optimal Topological Layering via DP
+        let mut memo_layer: HashMap<String, usize> = HashMap::new();
+        let mut visiting: HashSet<String> = HashSet::new();
+        let mut max_execution_depth = 0;
+
+        for id in &node_ids {
+            let rank = dp_compute_topological_rank(
+                id,
+                &rev_adj,
+                nodes_map,
+                &mut memo_layer,
+                &mut visiting,
+            );
+            if let Some(node) = nodes_map.get_mut(id) {
+                node.layer = rank;
+                node.topological_rank = rank;
+                max_execution_depth = max_execution_depth.max(rank);
+            }
+        }
+
+        // 2. Downstream Execution Depth via DP
+        let mut memo_downstream: HashMap<String, usize> = HashMap::new();
+        visiting.clear();
+        for id in &node_ids {
+            let d = dp_compute_downstream_depth(
+                id,
+                &adj,
+                nodes_map,
+                &mut memo_downstream,
+                &mut visiting,
+            );
+            if let Some(node) = nodes_map.get_mut(id) {
+                node.downstream_depth = d;
+            }
+        }
+
+        // 3. Transitive Database Reachability via DP
+        let mut memo_transitive_db: HashMap<String, HashSet<String>> = HashMap::new();
+        visiting.clear();
+        let mut all_unique_db_ops = HashSet::new();
+        for id in &node_ids {
+            let db_set = dp_compute_transitive_db(
+                id,
+                &adj,
+                nodes_map,
+                &mut memo_transitive_db,
+                &mut visiting,
+            );
+            let count = db_set.len();
+            if let Some(node) = nodes_map.get_mut(id) {
+                node.transitive_db_ops = count;
+            }
+            all_unique_db_ops.extend(db_set);
+        }
+        let total_reachable_db_ops = all_unique_db_ops.len();
+
+        // 4. Critical Execution Path Analysis via DP
+        let mut memo_crit: HashMap<String, (f64, Option<String>)> = HashMap::new();
+        visiting.clear();
+
+        let mut entrypoint_candidates: Vec<String> = nodes_map
+            .values()
+            .filter(|n| *in_degrees.get(&n.id).unwrap_or(&0) == 0)
+            .map(|n| n.id.clone())
+            .collect();
+        if entrypoint_candidates.is_empty() {
+            entrypoint_candidates = nodes_map
+                .values()
+                .filter(|n| n.is_entrypoint)
+                .map(|n| n.id.clone())
+                .collect();
+        }
+        if entrypoint_candidates.is_empty() {
+            entrypoint_candidates = node_ids;
+        }
+
+        let mut best_start_id: Option<String> = None;
+        let mut best_start_weight = -1.0;
+
+        for ep in &entrypoint_candidates {
+            let (w, _) =
+                dp_compute_critical_path(ep, &adj, nodes_map, &mut memo_crit, &mut visiting);
+            if w > best_start_weight {
+                best_start_weight = w;
+                best_start_id = Some(ep.clone());
+            }
+        }
+
+        let mut critical_path: Vec<String> = Vec::new();
+        let mut curr = best_start_id;
+        let mut seen_path = HashSet::new();
+
+        while let Some(curr_id) = curr {
+            if !seen_path.insert(curr_id.clone()) {
+                break;
+            }
+            critical_path.push(curr_id.clone());
+            if let Some((_, next_opt)) = memo_crit.get(&curr_id) {
+                curr = next_opt.clone();
+            } else {
+                break;
+            }
+        }
+
+        let crit_set: HashSet<&str> = critical_path.iter().map(String::as_str).collect();
+        for node in nodes_map.values_mut() {
+            if crit_set.contains(node.id.as_str()) {
+                node.is_critical_path = true;
+            }
+        }
+
+        for i in 0..critical_path.len().saturating_sub(1) {
+            let src = &critical_path[i];
+            let dst = &critical_path[i + 1];
+            for edge in edges_vec.iter_mut() {
+                if edge.source == *src && edge.target == *dst {
+                    edge.is_critical_path = true;
+                }
+            }
+        }
+
+        DpWorkflowAnalytics {
+            critical_path,
+            max_execution_depth,
+            total_reachable_db_ops,
+        }
+    }
+
     /// Lists all indexed files paired with their top-level module entry file ID (if any)
     /// and ordered callable symbol IDs (`Function` / `Method`), for technical doc export.
     pub(crate) fn project_callable_ids_by_file(&self) -> Vec<(String, Option<u32>, Vec<u64>)> {
@@ -1427,6 +1898,10 @@ impl ExplorerEngine {
                             summary: Some(format!("Project execution root: {}", ep.file_path)),
                             has_more_children: false,
                             confidence: Confidence::Confirmed,
+                            is_critical_path: false,
+                            downstream_depth: 0,
+                            transitive_db_ops: 0,
+                            topological_rank: 0,
                         },
                     );
                     for call in mod_calls {
@@ -1562,6 +2037,7 @@ impl ExplorerEngine {
                                             line: 1,
                                             confidence: Confidence::Confirmed,
                                             is_cycle,
+                                            is_critical_path: false,
                                         });
                                     }
                                 }
@@ -1636,6 +2112,7 @@ impl ExplorerEngine {
                             line: 1,
                             confidence: Confidence::Confirmed,
                             is_cycle,
+                            is_critical_path: false,
                         });
                     }
                 }
@@ -1823,8 +2300,19 @@ impl ExplorerEngine {
                 let target_key = format!("sym:{target_raw}");
                 let next_layer = source_layer + 1;
 
-                let is_cycle = if let Some(&prev_layer) = ctx.visited_layer.get(&target_raw) {
-                    prev_layer <= source_layer
+                let is_cycle = if let Some(source_sid) = source_key
+                    .strip_prefix("sym:")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .map(SymbolId::new)
+                {
+                    source_sid == target_sid
+                        || ctx
+                            .store
+                            .cycles
+                            .iter()
+                            .any(|c| c.contains(&source_sid) && c.contains(&target_sid))
+                } else if let Some(&prev_layer) = ctx.visited_layer.get(&target_raw) {
+                    prev_layer < source_layer
                 } else {
                     false
                 };
@@ -1865,6 +2353,7 @@ impl ExplorerEngine {
                         line: call.line,
                         confidence: call.confidence,
                         is_cycle,
+                        is_critical_path: false,
                     });
                 }
             }
@@ -1903,6 +2392,10 @@ impl ExplorerEngine {
                         summary: Some("External or dynamically resolved call target".to_string()),
                         has_more_children: false,
                         confidence: Confidence::Unresolved,
+                        is_critical_path: false,
+                        downstream_depth: 0,
+                        transitive_db_ops: 0,
+                        topological_rank: next_layer,
                     });
                 }
                 let ek = (
@@ -1923,6 +2416,7 @@ impl ExplorerEngine {
                         line: call.line,
                         confidence: Confidence::Unresolved,
                         is_cycle: false,
+                        is_critical_path: false,
                     });
                 }
             }
@@ -1999,6 +2493,10 @@ impl ExplorerEngine {
                     summary: Some(format!("{field_count} columns/fields")),
                     has_more_children: false,
                     confidence: op.confidence,
+                    is_critical_path: false,
+                    downstream_depth: 0,
+                    transitive_db_ops: 1,
+                    topological_rank: db_layer,
                 });
             }
 
@@ -2027,6 +2525,7 @@ impl ExplorerEngine {
                     line: op.line,
                     confidence: op.confidence,
                     is_cycle: false,
+                    is_critical_path: false,
                 });
             }
         }
@@ -2093,6 +2592,10 @@ impl ExplorerEngine {
                         )),
                         has_more_children: false,
                         confidence: Confidence::Confirmed,
+                        is_critical_path: false,
+                        downstream_depth: 0,
+                        transitive_db_ops: 0,
+                        topological_rank: val_layer,
                     });
                 }
 
@@ -2114,6 +2617,7 @@ impl ExplorerEngine {
                         line: schema.line,
                         confidence: Confidence::Confirmed,
                         is_cycle: false,
+                        is_critical_path: false,
                     });
                 }
             }
@@ -2220,6 +2724,10 @@ impl ExplorerEngine {
             summary,
             has_more_children: at_boundary && callee_count > 0,
             confidence: rec.confidence,
+            is_critical_path: false,
+            downstream_depth: 0,
+            transitive_db_ops: 0,
+            topological_rank: layer,
         })
     }
 
@@ -3084,5 +3592,108 @@ def create_app():
             .nodes
             .iter()
             .any(|n| n.label == "list_users" && n.layer == 0));
+    }
+
+    #[test]
+    fn test_dynamic_programming_topological_rank_and_critical_path() {
+        let tmp = TempDir::new().expect("temp dir");
+        fs::write(
+            tmp.path().join("main.py"),
+            r#"
+def checkout(order_id: int):
+    if order_id < 0:
+        return fast_fail()
+    return process_order(order_id)
+
+def fast_fail():
+    return "invalid"
+
+def process_order(order_id: int):
+    items = db.execute("SELECT * FROM items WHERE order_id = :id")
+    total = charge_card(items)
+    db.execute("INSERT INTO orders (id, total) VALUES (:id, :total)")
+    return total
+
+def charge_card(items):
+    if not items:
+        return 0
+    return 100
+"#,
+        )
+        .expect("write main.py");
+
+        let engine = ExplorerEngine::open(tmp.path(), Some("main.py")).expect("open");
+        let wf = engine.build_workflow_with_scope(Some("main.py"), None, 6, true, false, "file");
+
+        assert!(!wf.critical_path.is_empty());
+        assert!(wf.max_execution_depth >= 2);
+
+        // Verify Sugiyama DP topological rank: for all non-cycle forward edges, source layer < target layer
+        for edge in &wf.edges {
+            if !edge.is_cycle && edge.kind == "CALLS" {
+                let s_node = wf.nodes.iter().find(|n| n.id == edge.source).unwrap();
+                let t_node = wf.nodes.iter().find(|n| n.id == edge.target).unwrap();
+                assert!(
+                    s_node.layer < t_node.layer,
+                    "Edge {} (L{}) -> {} (L{}) violates topological layering!",
+                    s_node.label,
+                    s_node.layer,
+                    t_node.label,
+                    t_node.layer
+                );
+            }
+        }
+
+        // Verify downstream execution depth DP
+        let checkout_node = wf.nodes.iter().find(|n| n.label == "checkout").unwrap();
+        let fast_fail_node = wf.nodes.iter().find(|n| n.label == "fast_fail").unwrap();
+        assert!(checkout_node.downstream_depth > fast_fail_node.downstream_depth);
+
+        // Verify critical path analysis endpoint
+        let cp_analysis = engine.get_critical_path_analysis(Some("main.py"), 6, "file");
+        assert!(cp_analysis.total_hops >= 2);
+        assert!(cp_analysis.steps.iter().any(|s| s.label == "checkout"));
+        assert!(cp_analysis.steps.iter().any(|s| s.label == "process_order"));
+
+        // Verify markdown technical docs export contains Section 2.1 Critical Path
+        let md = engine
+            .export_markdown_docs(Some("main.py"), 6, true)
+            .unwrap();
+        assert!(md.contains("Critical Execution Path"));
+        assert!(md.contains("checkout"));
+    }
+
+    #[test]
+    fn test_scc_analysis_and_recursive_cycle_handling() {
+        let tmp = TempDir::new().expect("temp dir");
+        fs::write(
+            tmp.path().join("recursion.py"),
+            r#"
+def ping(n: int):
+    if n <= 0:
+        return 0
+    return pong(n - 1)
+
+def pong(n: int):
+    if n <= 0:
+        return 0
+    return ping(n - 1)
+"#,
+        )
+        .expect("write recursion.py");
+
+        let engine = ExplorerEngine::open(tmp.path(), Some("recursion.py")).expect("open");
+        let wf =
+            engine.build_workflow_with_scope(Some("recursion.py"), None, 6, true, false, "file");
+
+        // DP must terminate safely without stack overflow or deadlock on cycles
+        assert!(!wf.nodes.is_empty());
+
+        let scc = engine.get_scc_analysis();
+        assert!(scc.total_clusters >= 1);
+        assert!(scc.total_cyclic_functions >= 2);
+        let cluster = &scc.clusters[0];
+        assert!(cluster.member_names.contains(&"ping".to_string()));
+        assert!(cluster.member_names.contains(&"pong".to_string()));
     }
 }

@@ -324,6 +324,21 @@ fn handle_client(
             );
             write_json(&mut stream, "200 OK", &wf);
         }
+        ("GET", "/api/workflow/critical-path") => {
+            let root_file = query.get("root_file").map(String::as_str);
+            let depth = query
+                .get("depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            let scope = query.get("scope").map(String::as_str).unwrap_or("file");
+
+            let analysis = engine.get_critical_path_analysis(root_file, depth, scope);
+            write_json(&mut stream, "200 OK", &analysis);
+        }
+        ("GET", "/api/analysis/scc") => {
+            let scc = engine.get_scc_analysis();
+            write_json(&mut stream, "200 OK", &scc);
+        }
         ("GET", "/api/schemas") => {
             let schemas = engine.get_schemas();
             write_json(&mut stream, "200 OK", &schemas);
