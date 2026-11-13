@@ -73,7 +73,22 @@ struct ExplorerStore {
     db_ops_by_module: HashMap<FileId, Vec<DbOperation>>,
     root_candidates: Vec<RootCandidate>,
     entrypoints: Vec<EntrypointSummary>,
+    callee_counts: HashMap<SymbolId, usize>,
+    caller_counts: HashMap<SymbolId, usize>,
+    symbol_validators: HashMap<SymbolId, Vec<String>>,
+    internal_imports_cache: HashMap<FileId, Vec<(FileId, ImportInfo)>>,
+    priority_callables_cache: HashMap<FileId, Vec<SymbolId>>,
 }
+
+/// Memoized subgraph bundle used for dynamic programming graph projection.
+#[derive(Debug, Clone, Default)]
+struct CachedSubgraph {
+    nodes: Vec<WorkflowNodeDto>,
+    edges: Vec<WorkflowEdgeDto>,
+}
+
+type SubgraphCacheKey = (u64, usize, bool, bool);
+type SubgraphCacheMap = HashMap<SubgraphCacheKey, Arc<CachedSubgraph>>;
 
 /// Mutable traversal state shared across `build_workflow_graph` helpers.
 struct WorkflowBuildCtx<'a> {
@@ -103,6 +118,7 @@ pub struct ExplorerEngine {
     file_id_counter: AtomicU32,
     revision: AtomicU64,
     store: RwLock<ExplorerStore>,
+    subgraph_cache: RwLock<SubgraphCacheMap>,
 }
 
 /// Internal helper holding the results of dynamic programming workflow analytics.
@@ -425,6 +441,7 @@ impl ExplorerEngine {
             file_id_counter,
             revision: AtomicU64::new(1),
             store: RwLock::new(store),
+            subgraph_cache: RwLock::new(HashMap::new()),
         }))
     }
 
@@ -680,6 +697,7 @@ impl ExplorerEngine {
         let _ = self.search_index.commit();
 
         *self.store.write() = new_store;
+        self.subgraph_cache.write().clear();
         self.revision.fetch_add(1, Ordering::Relaxed);
         Ok(true)
     }
@@ -1006,6 +1024,55 @@ impl ExplorerEngine {
                 continue;
             }
 
+            let rem_depth = depth_limit.saturating_sub(layer);
+            let cache_key = (caller_raw, rem_depth, include_db, include_unresolved);
+            if rem_depth > 1 {
+                if let Some(cached) = self.subgraph_cache.read().get(&cache_key).cloned() {
+                    let mut merged_all = true;
+                    for node in &cached.nodes {
+                        let actual_layer = layer + node.layer;
+                        if let Some(sid) = node.symbol_id {
+                            if let Some(&exist_layer) = ctx.visited_layer.get(&sid) {
+                                if actual_layer < exist_layer {
+                                    ctx.visited_layer.insert(sid, actual_layer);
+                                    if let Some(exist_node) = ctx.nodes_map.get_mut(&node.id) {
+                                        exist_node.layer = actual_layer;
+                                    }
+                                }
+                                continue;
+                            }
+                            ctx.visited_layer.insert(sid, actual_layer);
+                        }
+                        if ctx.nodes_map.len() < ctx.max_nodes {
+                            let mut mapped_node = node.clone();
+                            mapped_node.layer = actual_layer;
+                            ctx.nodes_map.entry(mapped_node.id.clone()).or_insert(mapped_node);
+                        } else {
+                            truncated = true;
+                            merged_all = false;
+                            break;
+                        }
+                    }
+                    if merged_all {
+                        for edge in &cached.edges {
+                            let ek = (
+                                edge.source.clone(),
+                                edge.target.clone(),
+                                edge.kind.clone(),
+                                edge.line,
+                            );
+                            if ctx.edge_seen.insert(ek) {
+                                ctx.edges_vec.push(edge.clone());
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            let nodes_before = ctx.nodes_map.len();
+            let edges_before = ctx.edges_vec.len();
+
             for call in outgoing {
                 if ctx.nodes_map.len() >= ctx.max_nodes {
                     truncated = true;
@@ -1015,6 +1082,33 @@ impl ExplorerEngine {
                     break;
                 }
                 self.attach_call_from_node(&mut ctx, &caller_key, layer, call);
+            }
+
+            // Memoize clean non-cyclic outgoing sub-expansions in DP subgraph cache
+            if rem_depth > 1 && !truncated && ctx.nodes_map.len() > nodes_before {
+                let sub_nodes: Vec<WorkflowNodeDto> = ctx
+                    .nodes_map
+                    .values()
+                    .filter(|n| n.layer > layer && n.layer <= layer + rem_depth)
+                    .map(|n| {
+                        let mut copy = n.clone();
+                        copy.layer = copy.layer.saturating_sub(layer);
+                        copy
+                    })
+                    .collect();
+                let sub_edges: Vec<WorkflowEdgeDto> = ctx.edges_vec[edges_before..].to_vec();
+                if !sub_nodes.is_empty() && !sub_edges.iter().any(|e| e.is_cycle) {
+                    let mut cache = self.subgraph_cache.write();
+                    if cache.len() < 2048 {
+                        cache.insert(
+                            cache_key,
+                            Arc::new(CachedSubgraph {
+                                nodes: sub_nodes,
+                                edges: sub_edges,
+                            }),
+                        );
+                    }
+                }
             }
         }
 
@@ -2128,14 +2222,10 @@ impl ExplorerEngine {
         }
     }
 
-    fn resolve_file_internal_imports<'a>(
-        &self,
-        store: &'a ExplorerStore,
-        source_fid: FileId,
-    ) -> Vec<(FileId, &'a ImportInfo)> {
-        let Some(src_file) = store.files.get(&source_fid) else {
-            return Vec::new();
-        };
+    fn resolve_imports_from_file_data(
+        src_file: &CachedExplorerFile,
+        path_to_id: &HashMap<String, FileId>,
+    ) -> Vec<(FileId, ImportInfo)> {
         let src_dir = Path::new(&src_file.relative_path)
             .parent()
             .unwrap_or_else(|| Path::new(""));
@@ -2210,9 +2300,9 @@ impl ExplorerEngine {
                     format!("src/{stem}/mod.rs"),
                 ];
                 for cand in candidates {
-                    if let Some(&fid) = store.path_to_id.get(&cand) {
-                        if fid != source_fid && seen.insert(fid) {
-                            resolved.push((fid, imp));
+                    if let Some(&fid) = path_to_id.get(&cand) {
+                        if fid != src_file.file_id && seen.insert(fid) {
+                            resolved.push((fid, imp.clone()));
                         }
                     }
                 }
@@ -2222,12 +2312,39 @@ impl ExplorerEngine {
         resolved
     }
 
+    fn resolve_file_internal_imports<'a>(
+        &self,
+        store: &'a ExplorerStore,
+        source_fid: FileId,
+    ) -> Vec<(FileId, &'a ImportInfo)> {
+        if let Some(list) = store.internal_imports_cache.get(&source_fid) {
+            return list.iter().map(|(fid, imp)| (*fid, imp)).collect();
+        }
+        let Some(src_file) = store.files.get(&source_fid) else {
+            return Vec::new();
+        };
+        let resolved = Self::resolve_imports_from_file_data(src_file, &store.path_to_id);
+        resolved
+            .into_iter()
+            .filter_map(|(fid, imp)| {
+                let matching = src_file
+                    .imports
+                    .iter()
+                    .find(|i| i.module_path == imp.module_path)?;
+                Some((fid, matching))
+            })
+            .collect()
+    }
+
     fn priority_file_callables(
         &self,
         store: &ExplorerStore,
         fid: FileId,
         limit: usize,
     ) -> Vec<SymbolId> {
+        if let Some(cached) = store.priority_callables_cache.get(&fid) {
+            return cached.iter().copied().take(limit).collect();
+        }
         let Some(file_entry) = store.files.get(&fid) else {
             return Vec::new();
         };
@@ -2663,18 +2780,11 @@ impl ExplorerEngine {
         let route = det.and_then(|d| d.route.clone());
         let return_type = det.and_then(|d| d.return_type.clone());
 
-        let mut input_validators = Vec::new();
-        if let Some(d) = det {
-            for param in &d.parameters {
-                if let Some(ann) = &param.type_annotation {
-                    for schema in &store.schemas {
-                        if ann.contains(&schema.name) && !input_validators.contains(&schema.name) {
-                            input_validators.push(schema.name.clone());
-                        }
-                    }
-                }
-            }
-        }
+        let input_validators = store
+            .symbol_validators
+            .get(&sid)
+            .cloned()
+            .unwrap_or_default();
 
         let db_ops = store
             .db_ops_by_symbol
@@ -2683,12 +2793,8 @@ impl ExplorerEngine {
             .unwrap_or(&[]);
         let (db_read_count, db_write_count) = count_rw(db_ops);
 
-        let callee_count = store
-            .outgoing_calls
-            .get(&sid)
-            .map(|v| v.iter().filter(|c| c.callee_symbol.is_some()).count())
-            .unwrap_or(0);
-        let caller_count = store.incoming_calls.get(&sid).map(Vec::len).unwrap_or(0);
+        let callee_count = store.callee_counts.get(&sid).copied().unwrap_or(0);
+        let caller_count = store.caller_counts.get(&sid).copied().unwrap_or(0);
 
         let summary = rec
             .docstring
@@ -2925,6 +3031,80 @@ impl ExplorerEngine {
             interner,
         );
 
+        let callee_counts: HashMap<SymbolId, usize> = outgoing_calls
+            .iter()
+            .map(|(&sid, calls)| (sid, calls.iter().filter(|c| c.callee_symbol.is_some()).count()))
+            .collect();
+        let caller_counts: HashMap<SymbolId, usize> = incoming_calls
+            .iter()
+            .map(|(&sid, calls)| (sid, calls.len()))
+            .collect();
+
+        let mut symbol_validators: HashMap<SymbolId, Vec<String>> = HashMap::new();
+        for (&sid, det) in &symbol_details {
+            let mut vals = Vec::new();
+            for param in &det.parameters {
+                if let Some(ann) = &param.type_annotation {
+                    for schema in &all_schemas {
+                        if ann.contains(&schema.name) && !vals.contains(&schema.name) {
+                            vals.push(schema.name.clone());
+                        }
+                    }
+                }
+            }
+            if !vals.is_empty() {
+                symbol_validators.insert(sid, vals);
+            }
+        }
+
+        let mut internal_imports_cache: HashMap<FileId, Vec<(FileId, ImportInfo)>> = HashMap::new();
+        for fid in &sorted_file_ids {
+            if let Some(src_file) = files.get(fid) {
+                let resolved = Self::resolve_imports_from_file_data(src_file, &path_to_id);
+                if !resolved.is_empty() {
+                    internal_imports_cache.insert(*fid, resolved);
+                }
+            }
+        }
+
+        let mut priority_callables_cache: HashMap<FileId, Vec<SymbolId>> = HashMap::new();
+        for fid in &sorted_file_ids {
+            if let Some(file_entry) = files.get(fid) {
+                if let Some(ref sem) = file_entry.semantic {
+                    let mut ranked: Vec<(u8, u32, SymbolId)> = Vec::new();
+                    for s_span in &sem.symbols {
+                        let Some(rec) = symbol_table.get(s_span.id) else {
+                            continue;
+                        };
+                        if !matches!(rec.kind, SymbolKind::Function | SymbolKind::Method) {
+                            continue;
+                        }
+                        let name = interner.resolve(rec.name);
+                        let name_str = name.as_deref().unwrap_or("");
+                        if name_str.starts_with("test_") {
+                            continue;
+                        }
+                        let has_route = symbol_details
+                            .get(&rec.id)
+                            .is_some_and(|d| d.route.is_some());
+                        let priority = if has_route {
+                            0
+                        } else if matches!(name_str, "main" | "create_app" | "app" | "run" | "cli") {
+                            1
+                        } else {
+                            2
+                        };
+                        ranked.push((priority, rec.span.start.line, rec.id));
+                    }
+                    ranked.sort_by_key(|(p, l, id)| (*p, *l, id.as_u64()));
+                    priority_callables_cache.insert(
+                        *fid,
+                        ranked.into_iter().map(|(_, _, id)| id).collect(),
+                    );
+                }
+            }
+        }
+
         // Sort files schema collection cleanly? Wait: schemas remain intact per file; keep `files` returned cleanly
         let _ = &mut files;
 
@@ -2944,6 +3124,11 @@ impl ExplorerEngine {
             db_ops_by_module,
             root_candidates,
             entrypoints,
+            callee_counts,
+            caller_counts,
+            symbol_validators,
+            internal_imports_cache,
+            priority_callables_cache,
         }
     }
 
