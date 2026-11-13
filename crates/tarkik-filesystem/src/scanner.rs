@@ -1,6 +1,8 @@
 use crate::diff::{ChangeSet, RepositoryDiff};
 use crate::error::FilesystemError;
-use crate::filter::{BinaryDetector, SecretDetector, SourceFileType, SourceLanguage};
+use crate::filter::{
+    BinaryDetector, LanguageDetector, SecretDetector, SourceFileType, SourceLanguage,
+};
 use crate::hasher::ContentHasher;
 use crate::path::normalize_relative_path;
 use ignore::WalkBuilder;
@@ -50,10 +52,10 @@ impl DiscoveredFile {
     }
 
     /// Detected source language of this file.
-    pub fn language(&self) -> SourceLanguage {
+    pub fn language(&self) -> Option<SourceLanguage> {
         match self.file_type {
-            SourceFileType::Code(l) | SourceFileType::Configuration(l) => l,
-            _ => SourceLanguage::from_path(&self.absolute_path),
+            SourceFileType::Code(l) | SourceFileType::Configuration(l) => Some(l),
+            _ => LanguageDetector::from_path(&self.absolute_path),
         }
     }
 
@@ -417,7 +419,7 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].relative_path, "main.rs");
         assert!(!files[0].revision.as_str().is_empty());
-        assert_eq!(files[0].language(), SourceLanguage::Rust);
+        assert_eq!(files[0].language(), Some(SourceLanguage::Rust));
         assert!(files[0].is_code());
     }
 

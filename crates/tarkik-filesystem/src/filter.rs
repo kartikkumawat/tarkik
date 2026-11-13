@@ -1,96 +1,82 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+pub use tokei::LanguageType;
 
 /// Canonical programming, markup, or configuration language classification.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SourceLanguage {
-    /// Rust source code (`.rs`).
-    Rust,
-    /// Python source code (`.py`, `.pyi`).
-    Python,
-    /// JavaScript source code (`.js`, `.mjs`, `.cjs`).
-    JavaScript,
-    /// TypeScript source code (`.ts`, `.mts`, `.cts`).
-    TypeScript,
-    /// React TypeScript with JSX (`.tsx`).
-    Tsx,
-    /// React JavaScript with JSX (`.jsx`).
-    Jsx,
-    /// Go programming language (`.go`).
-    Go,
-    /// Java source code (`.java`).
-    Java,
-    /// C language (`.c`, `.h`).
-    C,
-    /// C++ language (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`).
-    Cpp,
-    /// C# language (`.cs`).
-    CSharp,
-    /// SQL queries and schema definitions (`.sql`).
-    Sql,
-    /// HTML markup (`.html`, `.htm`).
-    Html,
-    /// CSS and stylesheet languages (`.css`, `.scss`, `.sass`, `.less`).
-    Css,
-    /// JSON data and configurations (`.json`, `.jsonc`).
-    Json,
-    /// YAML configuration (`.yaml`, `.yml`).
-    Yaml,
-    /// TOML configuration (`.toml`).
-    Toml,
-    /// Markdown documentation (`.md`, `.markdown`).
-    Markdown,
-    /// Shell scripting (`.sh`, `.bash`, `.zsh`).
-    Shell,
-    /// Container build manifests (`Dockerfile`, `Containerfile`).
-    Dockerfile,
-    /// Unclassified or generic text format.
-    Unknown,
+///
+/// Re-exports [`tokei::LanguageType`], supporting over 150+ programming languages
+/// identified via compile-time optimized lookup tables.
+pub type SourceLanguage = tokei::LanguageType;
+
+/// Extension methods for classifying programming language roles.
+pub trait LanguageTypeExt {
+    /// Whether this language represents executable or functional source code.
+    fn is_code(&self) -> bool;
+
+    /// Whether this language represents configuration or structured data.
+    fn is_config_or_data(&self) -> bool;
+
+    /// Whether this language represents documentation or markup.
+    fn is_documentation(&self) -> bool;
 }
 
-impl SourceLanguage {
-    /// Detect language classification from file extension and filename.
-    pub fn from_path(path: &Path) -> Self {
-        if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-            let lower_name = file_name.to_ascii_lowercase();
-            if lower_name == "dockerfile"
-                || lower_name.ends_with(".dockerfile")
-                || lower_name == "containerfile"
-            {
-                return Self::Dockerfile;
-            }
-        }
-
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return Self::Unknown;
-        };
-
-        match ext.to_ascii_lowercase().as_str() {
-            "rs" => Self::Rust,
-            "py" | "pyi" => Self::Python,
-            "js" | "mjs" | "cjs" => Self::JavaScript,
-            "ts" | "mts" | "cts" => Self::TypeScript,
-            "tsx" => Self::Tsx,
-            "jsx" => Self::Jsx,
-            "go" => Self::Go,
-            "java" => Self::Java,
-            "c" | "h" => Self::C,
-            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Self::Cpp,
-            "cs" => Self::CSharp,
-            "sql" => Self::Sql,
-            "html" | "htm" => Self::Html,
-            "css" | "scss" | "sass" | "less" => Self::Css,
-            "json" | "jsonc" => Self::Json,
-            "yaml" | "yml" => Self::Yaml,
-            "toml" => Self::Toml,
-            "md" | "markdown" => Self::Markdown,
-            "sh" | "bash" | "zsh" => Self::Shell,
-            _ => Self::Unknown,
-        }
+impl LanguageTypeExt for LanguageType {
+    fn is_code(&self) -> bool {
+        !self.is_config_or_data() && !self.is_documentation()
     }
 
-    /// Detect language from script shebang header (`#!/usr/bin/...`).
-    pub fn from_shebang(bytes: &[u8]) -> Option<Self> {
+    fn is_config_or_data(&self) -> bool {
+        matches!(
+            *self,
+            LanguageType::Json
+                | LanguageType::Yaml
+                | LanguageType::Toml
+                | LanguageType::Xml
+                | LanguageType::Ini
+                | LanguageType::RON
+                | LanguageType::Dhall
+                | LanguageType::Cue
+                | LanguageType::Hcl
+        )
+    }
+
+    fn is_documentation(&self) -> bool {
+        self.is_literate()
+            || matches!(
+                *self,
+                LanguageType::Markdown
+                    | LanguageType::AsciiDoc
+                    | LanguageType::Org
+                    | LanguageType::Tex
+            )
+    }
+}
+
+/// High-performance programming language and file type detection powered by `tokei`.
+pub struct LanguageDetector;
+
+impl LanguageDetector {
+    /// Identify programming language by file extension.
+    ///
+    /// Uses compile-time generated branch/jump tables for O(1) zero-allocation lookup.
+    /// Supports over 150+ extensions (e.g., "rs", "py", "ts", "tsx", "go", "cpp", "c", etc.).
+    #[inline]
+    pub fn from_extension(extension: &str) -> Option<LanguageType> {
+        let clean_ext = extension.strip_prefix('.').unwrap_or(extension);
+        LanguageType::from_file_extension(clean_ext)
+    }
+
+    /// Identify programming language from a file path.
+    ///
+    /// Considers special filenames (`Dockerfile`, `CMakeLists.txt`, `Makefile`, `Justfile`),
+    /// compound extensions, standard file extensions, and fallback shebangs.
+    #[inline]
+    pub fn from_path<P: AsRef<Path>>(path: P) -> Option<LanguageType> {
+        LanguageType::from_path(path, &tokei::Config::default())
+    }
+
+    /// Identify programming language from script shebang bytes (`#!/usr/bin/...`).
+    pub fn from_shebang(bytes: &[u8]) -> Option<LanguageType> {
         if !bytes.starts_with(b"#!") {
             return None;
         }
@@ -98,42 +84,65 @@ impl SourceLanguage {
             .iter()
             .position(|&b| b == b'\n')
             .unwrap_or(bytes.len());
-        let line = String::from_utf8_lossy(&bytes[..newline_pos]).to_ascii_lowercase();
+        let first_line = match std::str::from_utf8(&bytes[..newline_pos]) {
+            Ok(s) => s.trim(),
+            Err(_) => return None,
+        };
 
-        if line.contains("python") {
-            Some(Self::Python)
-        } else if line.contains("bash") || line.contains("sh") || line.contains("zsh") {
-            Some(Self::Shell)
-        } else if line.contains("node") || line.contains("deno") || line.contains("bun") {
-            Some(Self::JavaScript)
-        } else {
-            None
+        let mut words = first_line.split_whitespace();
+        let first_word = words.next()?;
+
+        match first_word {
+            "#!/bin/bash" => Some(LanguageType::Bash),
+            "#!/bin/sh" => Some(LanguageType::Sh),
+            "#!/bin/zsh" => Some(LanguageType::Zsh),
+            "#!/bin/fish" => Some(LanguageType::Fish),
+            "#!/usr/bin/env" => {
+                let env_cmd = words.next()?;
+                if env_cmd.starts_with("python") {
+                    Some(LanguageType::Python)
+                } else if env_cmd.starts_with("bash") {
+                    Some(LanguageType::Bash)
+                } else if env_cmd.starts_with("sh") {
+                    Some(LanguageType::Sh)
+                } else if env_cmd.starts_with("node")
+                    || env_cmd.starts_with("bun")
+                    || env_cmd.starts_with("deno")
+                {
+                    Some(LanguageType::JavaScript)
+                } else if env_cmd.starts_with("perl") {
+                    Some(LanguageType::Perl)
+                } else if env_cmd.starts_with("ruby") {
+                    Some(LanguageType::Ruby)
+                } else {
+                    None
+                }
+            }
+            _ => {
+                if first_word.contains("python") {
+                    Some(LanguageType::Python)
+                } else if first_word.contains("bash") {
+                    Some(LanguageType::Bash)
+                } else if first_word.contains("sh") {
+                    Some(LanguageType::Sh)
+                } else {
+                    None
+                }
+            }
         }
     }
 
-    /// Whether this language represents executable or functional source code.
-    pub fn is_code(&self) -> bool {
-        matches!(
-            self,
-            Self::Rust
-                | Self::Python
-                | Self::JavaScript
-                | Self::TypeScript
-                | Self::Tsx
-                | Self::Jsx
-                | Self::Go
-                | Self::Java
-                | Self::C
-                | Self::Cpp
-                | Self::CSharp
-                | Self::Sql
-                | Self::Shell
-        )
-    }
-
-    /// Whether this language represents configuration or structured data.
-    pub fn is_config_or_data(&self) -> bool {
-        matches!(self, Self::Json | Self::Yaml | Self::Toml)
+    /// Detect language with full heuristic cascading: path, extension, and content preview.
+    pub fn detect(path: &Path, content_preview: Option<&[u8]>) -> Option<LanguageType> {
+        if let Some(lang) = Self::from_path(path) {
+            return Some(lang);
+        }
+        if let Some(bytes) = content_preview {
+            if let Some(shebang_lang) = Self::from_shebang(bytes) {
+                return Some(shebang_lang);
+            }
+        }
+        None
     }
 }
 
@@ -141,9 +150,9 @@ impl SourceLanguage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SourceFileType {
     /// Compilable or interpretable source code.
-    Code(SourceLanguage),
+    Code(LanguageType),
     /// Structured configuration or manifest.
-    Configuration(SourceLanguage),
+    Configuration(LanguageType),
     /// Human-readable documentation or specifications.
     Documentation,
     /// Binary executable, library, or compiled asset.
@@ -170,23 +179,13 @@ impl SourceFileType {
             }
         }
 
-        let mut lang = SourceLanguage::from_path(path);
-        if lang == SourceLanguage::Unknown {
-            if let Some(bytes) = content_preview {
-                if let Some(shebang_lang) = SourceLanguage::from_shebang(bytes) {
-                    lang = shebang_lang;
-                }
-            }
-        }
+        let lang = LanguageDetector::detect(path, content_preview);
 
-        if lang.is_code() {
-            Self::Code(lang)
-        } else if lang.is_config_or_data() {
-            Self::Configuration(lang)
-        } else if lang == SourceLanguage::Markdown {
-            Self::Documentation
-        } else {
-            Self::Unknown
+        match lang {
+            Some(l) if l.is_documentation() => Self::Documentation,
+            Some(l) if l.is_config_or_data() => Self::Configuration(l),
+            Some(l) => Self::Code(l),
+            None => Self::Unknown,
         }
     }
 }
@@ -342,39 +341,94 @@ mod tests {
     #[test]
     fn test_language_detection_by_extension_and_filename() {
         assert_eq!(
-            SourceLanguage::from_path(Path::new("src/main.rs")),
-            SourceLanguage::Rust
+            LanguageDetector::from_extension("rs"),
+            Some(LanguageType::Rust)
         );
         assert_eq!(
-            SourceLanguage::from_path(Path::new("app/server.py")),
-            SourceLanguage::Python
+            LanguageDetector::from_extension(".py"),
+            Some(LanguageType::Python)
         );
         assert_eq!(
-            SourceLanguage::from_path(Path::new("ui/app.tsx")),
-            SourceLanguage::Tsx
+            LanguageDetector::from_extension("tsx"),
+            Some(LanguageType::Tsx)
         );
         assert_eq!(
-            SourceLanguage::from_path(Path::new("Dockerfile")),
-            SourceLanguage::Dockerfile
+            LanguageDetector::from_extension("go"),
+            Some(LanguageType::Go)
         );
         assert_eq!(
-            SourceLanguage::from_path(Path::new("schema.sql")),
-            SourceLanguage::Sql
+            LanguageDetector::from_extension("cpp"),
+            Some(LanguageType::Cpp)
         );
+        assert_eq!(
+            LanguageDetector::from_extension("zig"),
+            Some(LanguageType::Zig)
+        );
+        assert_eq!(
+            LanguageDetector::from_extension("kt"),
+            Some(LanguageType::Kotlin)
+        );
+        assert_eq!(
+            LanguageDetector::from_extension("swift"),
+            Some(LanguageType::Swift)
+        );
+
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("src/main.rs")),
+            Some(LanguageType::Rust)
+        );
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("app/server.py")),
+            Some(LanguageType::Python)
+        );
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("ui/app.tsx")),
+            Some(LanguageType::Tsx)
+        );
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("Dockerfile")),
+            Some(LanguageType::Dockerfile)
+        );
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("schema.sql")),
+            Some(LanguageType::Sql)
+        );
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("CMakeLists.txt")),
+            Some(LanguageType::CMake)
+        );
+        assert_eq!(
+            LanguageDetector::from_path(Path::new("Makefile")),
+            Some(LanguageType::Makefile)
+        );
+    }
+
+    #[test]
+    fn test_language_classification_roles() {
+        assert!(LanguageType::Rust.is_code());
+        assert!(LanguageType::Python.is_code());
+        assert!(LanguageType::Go.is_code());
+
+        assert!(LanguageType::Json.is_config_or_data());
+        assert!(LanguageType::Yaml.is_config_or_data());
+        assert!(LanguageType::Toml.is_config_or_data());
+
+        assert!(LanguageType::Markdown.is_documentation());
+        assert!(LanguageType::AsciiDoc.is_documentation());
     }
 
     #[test]
     fn test_language_detection_from_shebang() {
         let py_script = b"#!/usr/bin/env python3\nprint('hello')";
         assert_eq!(
-            SourceLanguage::from_shebang(py_script),
-            Some(SourceLanguage::Python)
+            LanguageDetector::from_shebang(py_script),
+            Some(LanguageType::Python)
         );
 
         let sh_script = b"#!/bin/bash\necho 123";
         assert_eq!(
-            SourceLanguage::from_shebang(sh_script),
-            Some(SourceLanguage::Shell)
+            LanguageDetector::from_shebang(sh_script),
+            Some(LanguageType::Bash)
         );
     }
 

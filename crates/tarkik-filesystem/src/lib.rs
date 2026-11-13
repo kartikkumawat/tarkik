@@ -27,7 +27,10 @@ pub mod watcher;
 
 pub use diff::{ChangeSet, RepositoryDiff};
 pub use error::FilesystemError;
-pub use filter::{BinaryDetector, SecretDetector, SourceFileType, SourceLanguage};
+pub use filter::{
+    BinaryDetector, LanguageDetector, LanguageType, LanguageTypeExt, SecretDetector,
+    SourceFileType, SourceLanguage,
+};
 pub use hasher::ContentHasher;
 pub use path::{is_safe_relative_path, normalize_relative_path, validate_repo_path};
 pub use scanner::{DiscoveredFile, RepositoryScanner, ScannerConfig};
