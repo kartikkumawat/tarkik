@@ -75,6 +75,21 @@ pub struct SchemaModel {
     pub line: u32,
     /// Ordered list of fields/columns on this model.
     pub fields: Vec<SchemaField>,
+    /// Field or model validation rules attached to this schema (e.g. `@field_validator`, `#[validate(...)]`).
+    pub validation_rules: Vec<ValidationRule>,
+}
+
+/// Individual validation rule or validator method attached to a data schema or model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationRule {
+    /// Target attribute, field, or model level (e.g. `"email"`, `"otp_code"`, `"@model"`).
+    pub target: String,
+    /// Function or method name executing the check (e.g. `"validate_email"`).
+    pub validator_name: String,
+    /// Rule expression or decorator (e.g. `@field_validator("email")` or `#[validate(email)]`).
+    pub rule_expression: String,
+    /// 1-based line number of validator definition.
+    pub line: u32,
 }
 
 /// Classification of a database or ORM operation detected inside a function.
@@ -507,6 +522,7 @@ fn parse_python_schema_class(
 
     let mut table_name: Option<String> = None;
     let mut fields = Vec::new();
+    let mut validation_rules = Vec::new();
     let mut cursor = body.walk();
 
     for stmt in body.children(&mut cursor) {
@@ -527,6 +543,54 @@ fn parse_python_schema_class(
                             }
                         }
                     }
+                }
+            }
+            continue;
+        }
+
+        if stmt.kind() == "decorated_definition" {
+            let mut fn_name_opt = None;
+            let mut dec_rules = Vec::new();
+            let mut stmt_cursor = stmt.walk();
+            for child in stmt.children(&mut stmt_cursor) {
+                if child.kind() == "decorator" {
+                    if let Ok(d_txt) = child.utf8_text(source) {
+                        let trimmed = d_txt.trim();
+                        if trimmed.contains("validator") || trimmed.contains("validate") {
+                            let target = if let Some(q) = extract_quoted(trimmed) {
+                                q
+                            } else if trimmed.contains("model_validator")
+                                || trimmed.contains("root_validator")
+                            {
+                                "@model".to_string()
+                            } else {
+                                String::new()
+                            };
+                            dec_rules.push((
+                                target,
+                                collapse_ws(trimmed),
+                                (child.start_position().row + 1) as u32,
+                            ));
+                        }
+                    }
+                } else if child.kind() == "function_definition" {
+                    fn_name_opt = child
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(source).ok())
+                        .map(|s| s.trim().to_string());
+                }
+            }
+            if let Some(fn_name) = fn_name_opt {
+                for (mut target, rule_expr, line) in dec_rules {
+                    if target.is_empty() {
+                        target = fn_name.clone();
+                    }
+                    validation_rules.push(ValidationRule {
+                        target,
+                        validator_name: fn_name.clone(),
+                        rule_expression: rule_expr,
+                        line,
+                    });
                 }
             }
             continue;
@@ -646,6 +710,7 @@ fn parse_python_schema_class(
         symbol_id,
         line: (class_node.start_position().row + 1) as u32,
         fields,
+        validation_rules,
     })
 }
 
@@ -774,6 +839,7 @@ fn parse_rust_schema_struct(
     }
 
     let mut fields = Vec::new();
+    let mut validation_rules = Vec::new();
     let mut cursor = body.walk();
     for child in body.children(&mut cursor) {
         if child.kind() == "field_declaration" {
@@ -786,13 +852,13 @@ fn parse_rust_schema_struct(
                 .and_then(|n| n.utf8_text(source).ok())
                 .map(collapse_ws);
 
-            if let Some(fname) = fname {
+            if let Some(ref fname) = fname {
                 let nullable = ftype
                     .as_deref()
                     .is_some_and(|t| t.starts_with("Option<") || t.contains("Option <"));
                 fields.push(SchemaField {
                     column_name: fname.clone(),
-                    name: fname,
+                    name: fname.clone(),
                     field_type: ftype,
                     sql_type: None,
                     nullable,
@@ -801,6 +867,17 @@ fn parse_rust_schema_struct(
                     default_value: None,
                     unique: false,
                 });
+
+                if let Ok(f_txt) = child.utf8_text(source) {
+                    if f_txt.contains("validate") {
+                        validation_rules.push(ValidationRule {
+                            target: fname.clone(),
+                            validator_name: "validate".to_string(),
+                            rule_expression: collapse_ws(f_txt),
+                            line: (child.start_position().row + 1) as u32,
+                        });
+                    }
+                }
             }
         }
     }
@@ -818,6 +895,7 @@ fn parse_rust_schema_struct(
         symbol_id,
         line: (struct_node.start_position().row + 1) as u32,
         fields,
+        validation_rules,
     })
 }
 
@@ -1060,6 +1138,7 @@ fn parse_create_table_statements(
             symbol_id,
             line: base_line + line_offset,
             fields,
+            validation_rules: Vec::new(),
         });
 
         let _ = rest_lower;

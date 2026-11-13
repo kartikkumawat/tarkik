@@ -37,7 +37,7 @@ pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
 pub use database::{
     correlate_db_operations, extract_file_database_artifacts, parse_sql_ddl_document, DbOperation,
     DbOperationKind, ExpectedFieldShape, FileDatabaseExtraction, SchemaField, SchemaKind,
-    SchemaModel,
+    SchemaModel, ValidationRule,
 };
 pub use details::{
     extract_rich_file_details, sync_call_sites_with_references, BranchKind, CallSiteRecord,

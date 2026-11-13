@@ -104,3 +104,12 @@ This document serves as the persistent memory and institutional knowledge base f
 - **Solution & Idiom:** Wrap parsers in a language-indexed `ParserPool` using `parking_lot::Mutex<Vec<TarkikParser>>`. Worker threads checkout a warm parser in $O(1)$ and return it after AST construction.
 - **Inferred Rule:** Always use `ParserPool::with_parser` or thread-local storage for parallel AST parsing.
 
+---
+
+### [2026-11-13] [EXPLORER] Pure Function-to-Function Execution Graphs vs File-Level Module Proxies
+- **Problem:** Visual workflow DAGs cluttered with synthetic `file.py (Module)` intermediate boxes obscured real function execution, broke click-to-inspect parameters/conditions, and failed to reveal exact branching logic.
+- **Root Cause:** Cross-file router imports were mapped to proxy module nodes rather than connecting callers directly to exported route handlers and downstream callable functions.
+- **Solution & Idiom:** Eliminate intermediate module nodes during cross-file router traversal. Connect caller entrypoints directly to route handlers via `MOUNTS_ROUTE` and `CALLS`. Track AST branch conditions (`if <cond>`, `else`, `case <pat>`, `match <pat>`, `try/except`) on call sites to annotate connectors with exact execution guards. Correlate Pydantic models and field validators (`@field_validator`, `#[validate(...)]`) directly to function signatures via `VALIDATES_WITH`.
+- **Inferred Rule:** Execution workflow graphs must strictly map Function -> Function -> Data/Validator contracts. Never insert synthetic file/module filler nodes between call sites. Automated entrypoint scoring must discover root functions (`main`, `create_app`, routes) without requiring hardcoded CLI flags.
+
+

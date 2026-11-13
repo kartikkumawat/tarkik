@@ -17,6 +17,8 @@
 pub mod engine;
 /// Domain error types.
 pub mod error;
+/// Formatted GitHub-Flavored Markdown technical documentation exporter.
+pub mod markdown;
 /// JSON API DTO definitions.
 pub mod models;
 /// Loopback HTTP/1.1 + SSE server and background filesystem watcher.
@@ -27,7 +29,7 @@ pub use error::{ExplorerError, ExplorerResult};
 pub use models::{
     CallSiteDto, DbOperationDto, EntrySymbolHint, EntrypointSummary, ImpactPreviewDto,
     LanguageStat, OverviewResponse, RootCandidate, SchemaUserRef, SchemaWithUsersDto,
-    SchemasResponse, SearchHitDto, SymbolDetailResponse, WorkflowEdgeDto, WorkflowGraphResponse,
-    WorkflowNodeDto,
+    SchemasResponse, SearchHitDto, SymbolDetailResponse, ValidatorDocDto, WorkflowEdgeDto,
+    WorkflowGraphResponse, WorkflowNodeDto,
 };
 pub use server::ExplorerServer;
