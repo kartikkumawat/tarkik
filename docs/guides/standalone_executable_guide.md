@@ -1,0 +1,321 @@
+# Tarkik Standalone Executable & Zero-Dependency Guide
+
+**Standalone Binaries:** `tarkik` (CLI & Browser Explorer) & `tarkik-mcp` (Model Context Protocol Server)  
+**Supported Platforms:** Linux (`x86_64`, `aarch64`), macOS (`Apple Silicon`, `Intel`), Windows (`x86_64` CRT-static)  
+**Prerequisites:** **NONE** (No Cargo, No Rust toolchain, No Python, No Node.js, No external C/C++ runtimes)
+
+---
+
+## 1. Overview: Zero-Dependency Architecture
+
+**Tarkik** is engineered from the ground up to be distributed as self-contained, standalone native executables. You **do not** need Cargo, Rust, or any build toolchain to use Tarkik on developer workstations, team laptops, or CI/CD pipelines.
+
+The single `tarkik` binary (~11 MB stripped) bundles every engine subsystem internally:
+- **Multi-Language AST Parsing Engine:** Embedded Tree-sitter parsers and grammars for Rust, Python, and SQL.
+- **Cryptographic Content Hashing:** Embedded BLAKE3 multi-core hashing.
+- **Full-Text Lexical Search Engine:** Embedded Tantivy BM25 search index with token-bounded context estimators.
+- **Durable Relational Storage:** Embedded SQLite WAL persistence and Zstandard L7 compression engine.
+- **Workflow & Database Explorer UI:** Embedded HTTP/1.1 server, SSE live updater, and single-page web app (no Node.js or npm required).
+- **12-Rule Static Code & Memory Analyzer:** Embedded compiler-grade static analysis engine.
+
+```
+                      +------------------------------------------+
+                      |         STANDALONE TARKIK BINARY          |
+                      |                 (~11 MB)                 |
+                      +------------------------------------------+
+                      | - Tree-sitter Polyglot CST Parsers       |
+                      | - BLAKE3 Cryptographic Hasher            |
+                      | - Tantivy BM25 Search Engine             |
+                      | - SQLite WAL + Zstandard Compression     |
+                      | - HTTP/SSE Real-Time UI Server           |
+                      | - 12 Static Memory & Performance Rules   |
+                      +------------------------------------------+
+                                           |
+                   +-----------------------+-----------------------+
+                   |                       |                       |
+                   v                       v                       v
+               TERMINAL / CI        BROWSER WORKFLOW       AI CODING ASSISTANTS
+             (audit, impact,       & SCHEMA EXPLORER        (Cursor, Claude,
+                 scan)               (tarkik ui)           Windsurf via MCP)
+```
+
+---
+
+## 2. Quick Installation (No Rust or Cargo Required)
+
+### 2.1 Linux & macOS
+
+#### One-Step Local Installation Script
+If you have cloned or downloaded the repository:
+```bash
+# Installs 'tarkik' and 'tarkik-mcp' to ~/.local/bin
+./scripts/install_local.sh
+```
+
+To install system-wide into `/usr/local/bin`:
+```bash
+sudo INSTALL_DIR=/usr/local/bin ./scripts/install_local.sh
+```
+
+#### Manual Download & Placement
+1. Download the pre-built `tarkik` and `tarkik-mcp` binaries from the GitHub Releases page.
+2. Grant executable permissions and move them into your system `PATH`:
+```bash
+chmod +x tarkik tarkik-mcp
+mkdir -p ~/.local/bin
+mv tarkik tarkik-mcp ~/.local/bin/
+
+# Ensure ~/.local/bin is in your PATH (add to ~/.bashrc or ~/.zshrc if needed):
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+3. Verify installation:
+```bash
+tarkik --version
+tarkik --help
+```
+
+---
+
+### 2.2 Windows
+
+#### One-Step PowerShell Installation Script
+Run the automated installer in PowerShell:
+```powershell
+.\scripts\install_local.ps1
+```
+This script copies `tarkik.exe` and `tarkik-mcp.exe` to `%LOCALAPPDATA%\Programs\tarkik\bin` and automatically adds the directory to your User `PATH`.
+
+#### Manual Placement
+1. Download `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases.
+2. Extract the archive. The executables are statically linked against the MSVC C Runtime (`+crt-static`), meaning no `VCRUNTIME140.dll` or Visual C++ Redistributable installation is required.
+3. Move `tarkik.exe` and `tarkik-mcp.exe` to any folder on your `PATH` (e.g. `C:\Windows\System32` or `C:\tools\tarkik`).
+4. Verify in Command Prompt or PowerShell:
+```cmd
+tarkik.exe --version
+```
+
+---
+
+## 3. Running Core CLI Commands (Without Cargo)
+
+All commands run directly through the compiled executable:
+
+### 3.1 Fast In-Memory Architecture Scan
+Scans, hashes, parses, builds the call graph, and reports repository metrics completely in RAM:
+```bash
+# Current directory
+tarkik .
+
+# Specific repository or subdirectory
+tarkik /path/to/my-repo
+```
+
+### 3.2 Persistent WAL Database Mode (`--persist`)
+Saves relational entities, symbols, and compressed Zstandard L7 graph checkpoints to `.tarkik/tarkik.db` for instant re-queries:
+```bash
+tarkik /path/to/my-repo --persist
+```
+
+### 3.3 Static Code & Memory Audit (`tarkik audit`)
+Runs the 12-rule compiler optimization audit across the repository. Evaluates buffer allocations in loops, excessive cloning, dynamic dispatch, and synchronization bottlenecks, returning a Code Health Score ($0.0 \dots 100.0$):
+```bash
+tarkik audit .
+tarkik audit /path/to/my-repo
+```
+
+Sample audit output:
+```text
+============================================================
+ Tarkik Engine v0.1.0 - Static Code & Memory Audit
+ Target Repository: .
+ Rules Active:      12 Optimization & Safety Detectors
+============================================================
+Analyzed 120 source files (31537 lines) in 399.25ms
+Code Health Score:   92.2 / 100.0
+------------------------------------------------------------
+Findings by Optimization Category:
+ - Excessive Cloning: 224
+ - Slow Functions: 10
+ - Dynamic Dispatch: 6
+ - Excessive Synchronization: 4
+ - Excessive Copying: 1
+```
+
+### 3.4 Change Impact Analysis & Blast Radius (`tarkik impact`)
+Calculates the transitive blast radius of modifying a symbol or file, computing risk scores ($0.0 \dots 100.0$), downstream affected files, and the minimal test command to run:
+
+```bash
+# Query a symbol by name
+tarkik impact save_snapshot /path/to/my-repo
+
+# Query a file path
+tarkik impact crates/tarkik-storage/src/db.rs /path/to/my-repo
+```
+
+Sample impact output:
+```text
+============================================================
+ CHANGE IMPACT ANALYSIS & BLAST RADIUS
+ Target Query:         save_snapshot
+============================================================
+Target Symbol:         save_snapshot (method)
+Qualified Name:        StorageEngine::save_snapshot
+Enclosing File:        crates/tarkik-storage/src/db.rs
+Blast Severity:        breaking
+Risk Score:            75.0 / 100.0
+Direct Callers (d=1):  4
+Transitive Callers:    22 callers across 4 crates
+Affected Tests:        21 tests identified across workspace
+------------------------------------------------------------
+RECOMMENDED TEST COMMAND:
+  > cargo test test_snapshot_creation_compression_roundtrip
+============================================================
+```
+
+### 3.5 Interactive Workflow & Schema Explorer (`tarkik ui`)
+Starts the zero-dependency loopback web server and opens the browser UI:
+```bash
+# Auto-detects main entrypoint (main.py, app.py, main.rs, etc.)
+tarkik ui .
+
+# Start exploration from a specific entrypoint file
+tarkik ui /path/to/my-repo --root-file src/main.rs
+
+# Specify a custom loopback port and disable auto-opening the browser
+tarkik ui . --port 8080 --no-open
+```
+
+### 3.6 Offline Single-File HTML Export
+Generates a portable, self-contained HTML snapshot embedding all visual DAG graphs, functions, arguments, and SQL schemas with zero runtime server:
+```bash
+tarkik ui /path/to/my-repo --root-file app/main.py --export-html architecture_snapshot.html
+```
+
+---
+
+## 4. Standalone MCP Server for AI Coding Assistants (`tarkik-mcp`)
+
+The Model Context Protocol (MCP) server runs as a standalone binary communicating over `stdio`. It connects directly to Cursor, Claude Desktop, and Windsurf without needing Cargo.
+
+### 4.1 Claude Desktop Configuration
+Add the standalone binary path to `claude_desktop_config.json`:
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+
+```json
+{
+  "mcpServers": {
+    "tarkik": {
+      "command": "/usr/local/bin/tarkik-mcp",
+      "args": [
+        "/path/to/your/project",
+        "--persist"
+      ]
+    }
+  }
+}
+```
+*(On Windows, set `"command": "C:\\Users\\YourUser\\AppData\\Local\\Programs\\tarkik\\bin\\tarkik-mcp.exe"`).*
+
+### 4.2 Cursor Configuration
+In your repository, create or edit `.cursor/mcp.json`:
+```json
+{
+  "mcpServers": {
+    "tarkik": {
+      "command": "tarkik-mcp",
+      "args": [
+        "${workspaceFolder}",
+        "--persist"
+      ]
+    }
+  }
+}
+```
+
+---
+
+## 5. Python SDK Usage (Without Rust or Cargo)
+
+You do **not** need the Rust compiler or Maturin installed to use Tarkik in Python.
+
+### Option A: Pre-Built Wheel Installation
+Install the pre-compiled `.whl` package using standard `pip`:
+```bash
+# Linux
+pip install dist/tarkik-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl
+
+# Windows
+pip install dist\tarkik-0.1.0-cp313-cp313-win_amd64.whl
+```
+
+### Option B: Direct Shared Library Placement
+Place the pre-compiled `tarkik.so` (Linux/macOS) or `tarkik.pyd` (Windows) directly in your Python script's directory:
+```python
+import tarkik
+
+# Opens repository and builds knowledge graph in native memory
+engine = tarkik.TarkikEngine.open(".")
+
+# 1. Project overview
+overview = engine.get_project_overview()
+print(f"Files: {overview.source_files_analyzed}, Symbols: {overview.total_symbols_indexed}")
+
+# 2. Fast BM25 Symbol Search
+results = engine.search_symbols("login", limit=5)
+for r in results:
+    print(f"[{r.kind}] {r.qualified_name} -> {r.file_path}:{r.start_line}")
+
+# 3. Code Quality & Memory Audit
+audit = engine.audit_code_quality()
+print(f"Health Score: {audit.health_score:.1f}/100.0 (Audited in {audit.elapsed_ms:.1f}ms)")
+```
+
+---
+
+## 6. Continuous Integration (CI/CD) Without Rust
+
+Using standalone binaries eliminates the multi-minute `cargo build` phase from CI/CD pipelines, reducing pipeline execution time from minutes to under **2 seconds**.
+
+### GitHub Actions Example
+```yaml
+name: Tarkik Architecture & Quality Audit
+
+on: [push, pull_request]
+
+jobs:
+  tarkik-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Tarkik Standalone Binary
+        run: |
+          mkdir -p ~/.local/bin
+          # Download latest release binary (or copy from cache)
+          curl -sSfL -o ~/.local/bin/tarkik https://github.com/kartikkumawat/tarkik/releases/latest/download/tarkik-linux-x86_64
+          chmod +x ~/.local/bin/tarkik
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Verify Tarkik Version
+        run: tarkik --version
+
+      - name: Run Architecture & Memory Audit
+        run: tarkik audit .
+
+      - name: Check Change Impact on PR
+        if: github.event_name == 'pull_request'
+        run: |
+          tarkik impact HEAD .
+```
+
+---
+
+## 7. Air-Gapped & Offline Security Invariants
+
+Tarkik requires **no internet access** to operate:
+- **Zero Telemetry:** The engine transmits no analytics or network requests.
+- **Loopback Binding Security:** The `tarkik ui` server binds strictly to IPv4 loopback (`127.0.0.1`), forbidding external network binding.
+- **Static Assets:** All JavaScript, CSS, and HTML assets for the browser UI and offline snapshots are embedded directly inside the binary compiled machine code at build time. No external CDNs are contacted.

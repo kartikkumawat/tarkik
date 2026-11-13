@@ -29,39 +29,62 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 
 ---
 
-## Quick Start: Direct Pre-Built Packages & Executables (No Cargo / Rust Required)
+## Quick Start: Standalone Executable (Zero Cargo / Zero Rust Required)
 
-End users and AI assistants can run **Tarkik** directly using pre-compiled standalone binaries and Python wheels with zero Rust toolchain dependencies:
+End users, QA engineers, and AI coding assistants run **Tarkik** directly via standalone native binaries and Python wheels with **zero Rust or build toolchain dependencies**:
 
-1. **Standalone Windows CLI & MCP Executables** (`x86_64-pc-windows-msvc`, statically linked CRT — no VCRUNTIME or Rust needed):
-   Download and extract `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases (or build once into `dist\` with `.\scripts\build_release.ps1`):
-   ```powershell
-   # Run repository scan directly
-   .\tarkik.exe "D:\path\to\repo" --persist
+### 1. Linux & macOS (`x86_64`, `aarch64` / Apple Silicon)
 
-   # Run change impact analysis
-   .\tarkik.exe impact save_snapshot "D:\path\to\repo"
-
-   # Launch live browser workflow & schema explorer from an entrypoint file
-   .\tarkik.exe ui "D:\path\to\repo" --root-file src/main.py
-
-   # Point Cursor / Claude Desktop MCP config directly to tarkik-mcp.exe
-   .\tarkik-mcp.exe "D:\path\to\repo" --persist
-   ```
-2. **Pre-Compiled Python Wheel (`.whl`):**
-   ```powershell
-   pip install dist\tarkik-0.1.0-cp313-cp313-win_amd64.whl
-   ```
-
-To regenerate all local release artifacts (`dist\*.zip`, `dist\*.whl`, `dist\SHA256SUMS.txt`), run:
-```powershell
-.\scripts\build_release.ps1
+Run the one-step installer to place `tarkik` and `tarkik-mcp` into `~/.local/bin`:
+```bash
+./scripts/install_local.sh
 ```
 
-To install the standalone executables onto your User `PATH` (`%LOCALAPPDATA%\Programs\tarkik\bin`) and install the wheel into local Python directly:
+Or execute the standalone binary directly:
+```bash
+# In-memory repository scan & architecture overview
+./tarkik .
+
+# Deep static code & memory audit (12 compiler optimization rules)
+./tarkik audit .
+
+# Change impact analysis & test blast radius
+./tarkik impact save_snapshot .
+
+# Launch interactive browser workflow & schema explorer
+./tarkik ui . --root-file src/main.rs
+
+# Start MCP server for AI coding assistants
+./tarkik-mcp . --persist
+```
+
+### 2. Windows (`x86_64`, Statically Linked CRT)
+
+Windows binaries embed the C runtime (`+crt-static`) with zero external DLL dependencies (no `VCRUNTIME140.dll` needed):
 ```powershell
+# One-step local installer (installs to %LOCALAPPDATA%\Programs\tarkik\bin and adds to PATH)
 .\scripts\install_local.ps1
+
+# Or run directly from anywhere:
+.\tarkik.exe "D:\path\to\repo" --persist
+.\tarkik.exe audit "D:\path\to\repo"
+.\tarkik.exe impact save_snapshot "D:\path\to\repo"
+.\tarkik.exe ui "D:\path\to\repo" --root-file app/main.py
+.\tarkik-mcp.exe "D:\path\to\repo" --persist
 ```
+
+### 3. Pre-Compiled Python Wheel (`.whl`)
+
+Install native Python bindings directly via `pip` without needing Rust or Maturin:
+```bash
+# Linux
+pip install dist/tarkik-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl
+
+# Windows
+pip install dist\tarkik-0.1.0-cp313-cp313-win_amd64.whl
+```
+
+For complete standalone deployment options, environment variables, and Docker/CI examples, see the [**Standalone Executable & Zero-Dependency Guide**](docs/guides/standalone_executable_guide.md).
 
 ---
 
@@ -71,8 +94,14 @@ Comprehensive documentation is available in [`docs/`](docs/):
 
 | Guide | Target Audience | Key Contents |
 | :--- | :--- | :--- |
+| [**Standalone Executable Guide**](docs/guides/standalone_executable_guide.md) | End Users & DevOps | Running Tarkik completely standalone on Linux, macOS, and Windows with zero Cargo/Rust. |
 | [**Technical Specification & Blueprint**](docs/architecture/technical_specification.md) | Systems Architects & Engineers | Complete 12-phase architecture specification, memory layout, and production invariants. |
 | [**Salon Backend Production Audit Report**](docs/testing/production_audit/salon_backend_production_audit_report.md) | QA & Platform Engineers | Live validation across 26,131 LOC, 123 files, auth flow tracing, and E.164 phone normalization audit. |
+| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and GitHub Actions CI workflow. |
+| [**Workflow & Schema Explorer Guide (`tarkik ui`)**](docs/guides/explorer_ui_guide.md) | Human Developers & Architects | Interactive DAG navigation, function defaults/args/conditions inspector, DB schema view, HTTP/SSE API, and HTML export. |
+| [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | All 11 tools, parameter tuning matrix, token budgets, and system prompt directives. |
+| [**Python SDK & PEP 703 Guide**](docs/guides/python_integration_guide.md) | Python Developers & AI Pipelines | Maturin wheel building, Python API, LangChain tools, and multi-core parallelism. |
+| [**Master Task Status & Test Matrix**](docs/testing/task_and_test_matrix.md) | Engineering Team | Master verification matrix tracking all 166 passing unit and integration tests. |
 | [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and GitHub Actions CI workflow. |
 | [**Workflow & Schema Explorer Guide (`tarkik ui`)**](docs/guides/explorer_ui_guide.md) | Human Developers & Architects | Interactive DAG navigation, function defaults/args/conditions inspector, DB schema view, HTTP/SSE API, and HTML export. |
 | [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | All 11 tools, parameter tuning matrix, token budgets, and system prompt directives. |
@@ -241,35 +270,41 @@ for s in report.suggestions[:3]:
 
 ---
 
-## Developer CLI Usage
+## CLI Usage: Standalone Executable & Developer Workflows
 
-### Repository Indexing & Architecture Overview
+You can execute all CLI features directly using the standalone `tarkik` binary without Cargo or Rust installed. (If you are developing the Tarkik Engine itself, prefix commands with `cargo run -p tarkik-cli --`).
+
+### 1. Repository Indexing & Architecture Overview
 ```bash
+# Standalone binary (Standard)
+tarkik <path_to_repo> [--persist]
+
+# When modifying Tarkik engine source (Rust developers only)
 cargo run -p tarkik-cli -- <path_to_repo> [--persist]
 ```
 
-### Deep Static Code & Memory Audit (12 Optimization Rules)
+### 2. Deep Static Code & Memory Audit (12 Optimization Rules)
 ```bash
-cargo run -p tarkik-cli -- audit [path_to_repo]
+tarkik audit [path_to_repo]
 ```
 
 Evaluates zero-cost Rust abstractions (loop allocations, excessive cloning, primitive heap boxing, bounds checks, dynamic dispatch, lock contention, memory leaks, and monomorphization overhead), outputting a calibrated Code Health Score ($0.0 \dots 100.0$) and line-accurate suggestions.
 
-### Change Impact Analysis & Blast Radius
+### 3. Change Impact Analysis & Blast Radius
 ```bash
-cargo run -p tarkik-cli -- impact save_snapshot <path_to_repo>
+tarkik impact save_snapshot <path_to_repo>
 ```
 
-### Interactive Workflow & Database Schema Explorer (`tarkik ui`)
+### 4. Interactive Workflow & Database Schema Explorer (`tarkik ui`)
 ```bash
-# Live browser UI with auto-reload SSE file watching
-cargo run -p tarkik-cli -- ui <path_to_repo> --root-file src/main.py
+# Live browser UI with auto-reload SSE file watching (zero Node/npm dependencies)
+tarkik ui <path_to_repo> --root-file src/main.py
 
 # Export standalone single-file HTML workflow snapshot
-cargo run -p tarkik-cli -- ui <path_to_repo> --root-file src/main.rs --export-html workflow.html
+tarkik ui <path_to_repo> --root-file src/main.rs --export-html workflow.html
 ```
 
-### Profile-Guided Optimization (PGO) Build Pipeline
+### 5. Profile-Guided Optimization (PGO) Build Pipeline
 ```bash
 # Automated 5-phase PGO pipeline with llvm-profdata and Fat LTO
 ./scripts/pgo_build.sh
@@ -301,6 +336,7 @@ RECOMMENDED TEST COMMAND:
 ## Verification & Documentation Index
 
 ### Comprehensive Architecture & Integration Guides
+- **Standalone Executable & Zero-Dependency Guide:** [docs/guides/standalone_executable_guide.md](docs/guides/standalone_executable_guide.md)
 - **Technical Specification & Systems Blueprint:** [docs/architecture/technical_specification.md](docs/architecture/technical_specification.md)
 - **Salon Backend Production Audit Report:** [docs/testing/production_audit/salon_backend_production_audit_report.md](docs/testing/production_audit/salon_backend_production_audit_report.md)
 - **CLI Developer & Operator Guide:** [docs/guides/cli_usage_guide.md](docs/guides/cli_usage_guide.md)

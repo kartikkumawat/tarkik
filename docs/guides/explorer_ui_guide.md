@@ -24,16 +24,21 @@ flowchart LR
 
 ---
 
-## 2. Launching the Explorer
+## 2. Launching the Explorer (Zero Cargo / Zero Runtime Dependencies)
+
+`tarkik ui` is self-contained within the compiled `tarkik` executable:
+- **No Node.js or npm required.**
+- **No Python or external web server required.**
+- **No Cargo or Rust toolchain required.**
 
 ### Live Interactive Browser Server
 
-```powershell
+```bash
 # Auto-detect best root entrypoint (main.py, app.py, main.rs, etc.) and open browser
 tarkik ui .
 
 # Start workflow exploration from a specific root/entrypoint file
-tarkik ui "D:\projects\my-backend" --root-file app/main.py
+tarkik ui /path/to/my-backend --root-file app/main.py
 
 # --main-file works as an alias for --root-file; pin port and disable auto-open
 tarkik ui . --main-file src/main.rs --port 7432 --depth 8 --no-open
@@ -45,7 +50,7 @@ When edits are saved in the watched repository, `notify` triggers incremental re
 
 Generate a portable, zero-server single HTML file embedding the CSS, JavaScript SPA, workflow graph, schemas, and visible symbol details:
 
-```powershell
+```bash
 tarkik ui . --root-file app/main.py --depth 8 --export-html workflow.html
 ```
 

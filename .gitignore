@@ -1,5 +1,8 @@
 # --- Rust & Cargo ---
 /target/
+/tarkik
+/tarkik-mcp
+*.exe
 **/*.rs.bk
 *.bk
 *.pdb
