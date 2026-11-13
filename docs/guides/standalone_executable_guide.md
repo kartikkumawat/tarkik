@@ -120,26 +120,35 @@ tarkik /path/to/my-repo --persist
 ### 3.3 Static Code & Memory Audit (`tarkik audit`)
 Runs the 12-rule compiler optimization audit across the repository. Evaluates buffer allocations in loops, excessive cloning, dynamic dispatch, and synchronization bottlenecks, returning a Code Health Score ($0.0 \dots 100.0$):
 ```bash
+# Standard repository audit
 tarkik audit .
-tarkik audit /path/to/my-repo
+
+# Exclude test fixtures to focus on production code
+tarkik audit . --no-tests
+
+# Output structured JSON for CI/CD pipelines
+tarkik audit . --json
+
+# Filter to warnings and errors only
+tarkik audit . --min-severity warning
 ```
 
 Sample audit output:
 ```text
 ============================================================
- Tarkik Engine v0.1.0 - Static Code & Memory Audit
+ Tarkik Static Code Analyzer v0.1.0 - Performance & Memory Audit
  Target Repository: .
  Rules Active:      12 Optimization & Safety Detectors
+ Scope:             Production Code Only (--no-tests active)
 ============================================================
-Analyzed 120 source files (31537 lines) in 399.25ms
-Code Health Score:   92.2 / 100.0
+Analyzed 120 source files (31537 lines) in 58.12ms
+Code Health Score:   96.8 / 100.0
+Total Findings:      16 (Production: 16, Test Fixtures: 0)
 ------------------------------------------------------------
 Findings by Optimization Category:
- - Excessive Cloning: 224
  - Slow Functions: 10
- - Dynamic Dispatch: 6
- - Excessive Synchronization: 4
- - Excessive Copying: 1
+ - Dynamic Dispatch: 5
+ - Excessive Synchronization: 1
 ```
 
 ### 3.4 Change Impact Analysis & Blast Radius (`tarkik impact`)
@@ -319,3 +328,4 @@ Tarkik requires **no internet access** to operate:
 - **Zero Telemetry:** The engine transmits no analytics or network requests.
 - **Loopback Binding Security:** The `tarkik ui` server binds strictly to IPv4 loopback (`127.0.0.1`), forbidding external network binding.
 - **Static Assets:** All JavaScript, CSS, and HTML assets for the browser UI and offline snapshots are embedded directly inside the binary compiled machine code at build time. No external CDNs are contacted.
+

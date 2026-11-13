@@ -86,7 +86,7 @@ cargo run -p tarkik-cli -- [OPTIONS] [TARGET_PATH]
 ```text
 Usage:
   tarkik [TARGET_DIRECTORY] [--persist]
-  tarkik audit [TARGET_DIRECTORY]
+  tarkik audit [TARGET_DIRECTORY] [--json] [--no-tests] [--min-severity <suggestion|warning|error>]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--export-html <PATH>]
   tarkik --help | -h
@@ -99,6 +99,9 @@ Usage:
 | :--- | :---: | :---: | :--- |
 | `TARGET_DIRECTORY` | Positional | `.` (Current Directory) | Absolute or relative path to the repository root to be analyzed. |
 | `audit [DIR]` | Positional | `.` (Current Directory) | Evaluates 12 static compiler optimization and safety rules, outputting category counts and a Code Health Score ($0.0 \dots 100.0$). |
+| `--json` | Flag (`audit`) | Disabled | Outputs audit findings in structured, machine-readable JSON format for CI/CD and automated tooling. |
+| `--no-tests` | Flag (`audit`) | Disabled | Excludes test functions, modules, and test fixtures from the findings (alias: `--production-only`). |
+| `--min-severity <LEVEL>` | Option (`audit`) | `suggestion` | Filters findings by minimum severity threshold (`suggestion`, `warning`, `error`). |
 | `impact <TARGET>` | Positional | N/A (impact mode) | Symbol name (e.g. `save_snapshot`) or source file path (e.g. `crates/tarkik-storage/src/db.rs`) to calculate blast radius, severity, and minimal tests. |
 | `ui [DIR]` | Positional | `.` (Current Directory) | Starts the real-time interactive Rust web explorer with DAG visualization, schema inspector, and live SSE file watching. |
 | `--persist` | Flag | Disabled (In-Memory) | Enables durable SQLite WAL persistence. Stores relational entities, graph edges, and compressed Zstandard snapshots inside `.tarkik/tarkik.db`. |

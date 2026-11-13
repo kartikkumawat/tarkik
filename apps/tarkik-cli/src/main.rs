@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tarkik_analyzer::StaticAnalyzer;
+use tarkik_analyzer::{AnalysisReport, DiagnosticSeverity, StaticAnalyzer};
 use tarkik_core::SymbolId;
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
@@ -20,6 +20,9 @@ enum CliAction {
     Version,
     Audit {
         target_dir: Option<PathBuf>,
+        json: bool,
+        no_tests: bool,
+        min_severity: Option<DiagnosticSeverity>,
     },
     Run {
         target_dir: Option<PathBuf>,
@@ -36,6 +39,15 @@ enum CliAction {
         export_md: Option<PathBuf>,
         full_project: bool,
     },
+}
+
+fn parse_severity(s: &str) -> Result<DiagnosticSeverity> {
+    match s.to_ascii_lowercase().as_str() {
+        "suggestion" | "info" => Ok(DiagnosticSeverity::Suggestion),
+        "warning" | "warn" => Ok(DiagnosticSeverity::Warning),
+        "error" | "err" => Ok(DiagnosticSeverity::Error),
+        _ => bail!("Invalid severity '{s}'. Expected one of: suggestion, warning, error."),
+    }
 }
 
 fn take_flag_value<I>(flag: &str, inline: Option<&str>, iter: &mut I) -> Result<String>
@@ -184,6 +196,56 @@ where
         });
     }
 
+    if iter.peek().map(String::as_str) == Some("audit")
+        || iter.peek().map(String::as_str) == Some("analyze")
+    {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut json = false;
+        let mut no_tests = false;
+        let mut min_severity: Option<DiagnosticSeverity> = None;
+
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg == "--no-tests" || arg == "--production-only" {
+                no_tests = true;
+                continue;
+            }
+            if arg == "--min-severity" {
+                let val = take_flag_value("--min-severity", None, &mut iter)?;
+                min_severity = Some(parse_severity(&val)?);
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--min-severity=") {
+                min_severity = Some(parse_severity(val)?);
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            if target_dir.is_some() {
+                bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            target_dir = Some(PathBuf::from(arg));
+        }
+
+        return Ok(CliAction::Audit {
+            target_dir,
+            json,
+            no_tests,
+            min_severity,
+        });
+    }
+
     let mut persist = false;
     let mut positionals: Vec<String> = Vec::new();
 
@@ -197,19 +259,6 @@ where
             }
             _ => positionals.push(arg),
         }
-    }
-
-    if positionals.first().map(String::as_str) == Some("audit")
-        || positionals.first().map(String::as_str) == Some("analyze")
-    {
-        if positionals.len() > 2 {
-            bail!(
-                "Unexpected argument '{}'. Run 'tarkik --help' for usage.",
-                positionals[2]
-            );
-        }
-        let target_dir = positionals.get(1).map(PathBuf::from);
-        return Ok(CliAction::Audit { target_dir });
     }
 
     if positionals.first().map(String::as_str) == Some("impact") {
@@ -253,7 +302,7 @@ Tarkik Engine v{} - Repository Intelligence & Call Graph CLI
 
 USAGE:
   tarkik [TARGET_DIRECTORY] [--persist]
-  tarkik audit [TARGET_DIRECTORY]
+  tarkik audit [TARGET_DIRECTORY] [--json] [--no-tests] [--min-severity <suggestion|warning|error>]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--project] [--export-html <PATH>] [--export-md <PATH>]
   tarkik --help | -h
@@ -266,6 +315,9 @@ ARGS:
   ui                        Launch interactive browser Workflow & Database Explorer
 
 OPTIONS:
+  --json                    Output findings in structured machine-readable JSON format
+  --no-tests                Filter out test code findings (alias: --production-only)
+  --min-severity <LEVEL>    Filter findings by minimum severity (suggestion, warning, error)
   --persist                 Persist graph, symbols, and Zstd snapshots to .tarkik/tarkik.db
   --root-file <PATH>        Set initial root file for Workflow Explorer (alias: --main-file)
   --port <PORT>             Bind HTTP UI server to loopback port (default: auto)
@@ -280,7 +332,12 @@ OPTIONS:
     );
 }
 
-fn run_audit(target_dir_opt: Option<PathBuf>) -> Result<()> {
+fn run_audit(
+    target_dir_opt: Option<PathBuf>,
+    json_mode: bool,
+    no_tests: bool,
+    min_severity: Option<DiagnosticSeverity>,
+) -> Result<()> {
     let target_dir = match target_dir_opt {
         Some(dir) => dir,
         None => env::current_dir().context("failed to determine current directory")?,
@@ -292,23 +349,60 @@ fn run_audit(target_dir_opt: Option<PathBuf>) -> Result<()> {
         );
     }
 
+    let analyzer = StaticAnalyzer::new();
+    let mut report = analyzer.analyze_repository(&target_dir)?;
+
+    if no_tests {
+        report.suggestions.retain(|s| !s.is_test);
+    }
+    if let Some(min_sev) = min_severity {
+        report.suggestions.retain(|s| s.severity >= min_sev);
+    }
+
+    report.health_score =
+        AnalysisReport::compute_health_score(&report.suggestions, report.lines_analyzed);
+    report.category_counts.clear();
+    for s in &report.suggestions {
+        *report
+            .category_counts
+            .entry(s.category.to_string())
+            .or_insert(0) += 1;
+    }
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
     println!("============================================================");
     println!(
-        " Tarkik Engine v{} - Static Code & Memory Audit",
+        " Tarkik Static Code Analyzer v{} - Performance & Memory Audit",
         env!("CARGO_PKG_VERSION")
     );
     println!(" Target Repository: {}", target_dir.display());
     println!(" Rules Active:      12 Optimization & Safety Detectors");
+    if no_tests {
+        println!(" Scope:             Production Code Only (--no-tests active)");
+    }
+    if let Some(min_sev) = min_severity {
+        println!(" Min Severity:      {} (--min-severity active)", min_sev);
+    }
     println!("============================================================");
-
-    let analyzer = StaticAnalyzer::new();
-    let report = analyzer.analyze_repository(&target_dir)?;
 
     println!(
         "Analyzed {} source files ({} lines) in {:.2}ms",
         report.files_analyzed, report.lines_analyzed, report.elapsed_ms
     );
     println!("Code Health Score:   {:.1} / 100.0", report.health_score);
+
+    let test_count = report.suggestions.iter().filter(|s| s.is_test).count();
+    let prod_count = report.suggestions.len() - test_count;
+    println!(
+        "Total Findings:      {} (Production: {}, Test Fixtures: {})",
+        report.suggestions.len(),
+        prod_count,
+        test_count
+    );
     println!("------------------------------------------------------------");
     println!("Findings by Optimization Category:");
     let mut sorted_cats: Vec<_> = report.category_counts.into_iter().collect();
@@ -324,11 +418,13 @@ fn run_audit(target_dir_opt: Option<PathBuf>) -> Result<()> {
         let display_count = report.suggestions.len().min(15);
         println!("Optimization & Diagnostic Suggestions (Top {display_count}):");
         for (i, s) in report.suggestions.iter().take(display_count).enumerate() {
+            let test_tag = if s.is_test { " [TEST]" } else { "" };
             println!(
-                "\n[{}] [{}] {} (Line {}:{})",
+                "\n[{}] [{}] {}{} (Line {}:{})",
                 i + 1,
                 s.severity,
                 s.rule_id,
+                test_tag,
                 s.start_line,
                 s.start_col
             );
@@ -365,7 +461,12 @@ fn main() -> Result<()> {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        CliAction::Audit { target_dir } => run_audit(target_dir),
+        CliAction::Audit {
+            target_dir,
+            json,
+            no_tests,
+            min_severity,
+        } => run_audit(target_dir, json, no_tests, min_severity),
         CliAction::Ui {
             target_dir,
             root_file,
@@ -1030,14 +1131,40 @@ mod tests {
     fn test_cli_audit_subcommand() {
         assert_eq!(
             parse_args(to_args(&["tarkik", "audit"])).unwrap(),
-            CliAction::Audit { target_dir: None }
+            CliAction::Audit {
+                target_dir: None,
+                json: false,
+                no_tests: false,
+                min_severity: None,
+            }
         );
         assert_eq!(
             parse_args(to_args(&["tarkik", "audit", "crates/tarkik-core"])).unwrap(),
             CliAction::Audit {
-                target_dir: Some(PathBuf::from("crates/tarkik-core"))
+                target_dir: Some(PathBuf::from("crates/tarkik-core")),
+                json: false,
+                no_tests: false,
+                min_severity: None,
             }
         );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "audit",
+                "--json",
+                "--no-tests",
+                "--min-severity=warning",
+                "crates/tarkik-core"
+            ]))
+            .unwrap(),
+            CliAction::Audit {
+                target_dir: Some(PathBuf::from("crates/tarkik-core")),
+                json: true,
+                no_tests: true,
+                min_severity: Some(DiagnosticSeverity::Warning),
+            }
+        );
+        assert!(parse_args(to_args(&["tarkik", "audit", "--unknown-flag"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "audit", "a", "b"])).is_err());
     }
 

@@ -122,6 +122,9 @@ pub struct OptimizationSuggestion {
     pub confidence: Confidence,
     /// Extracted code snippet showing the offending expression.
     pub snippet: Option<String>,
+    /// Whether the finding is located inside test code (test file, test module, or test function).
+    #[serde(default)]
+    pub is_test: bool,
 }
 
 /// Comprehensive static analysis and code quality report across an entire repository or file.
@@ -152,10 +155,11 @@ impl AnalysisReport {
 
         let mut penalty = 0.0;
         for s in suggestions {
+            let weight = if s.is_test { 0.1 } else { 1.0 };
             match s.severity {
-                DiagnosticSeverity::Error => penalty += 5.0,
-                DiagnosticSeverity::Warning => penalty += 1.5,
-                DiagnosticSeverity::Suggestion => penalty += 0.5,
+                DiagnosticSeverity::Error => penalty += 5.0 * weight,
+                DiagnosticSeverity::Warning => penalty += 1.5 * weight,
+                DiagnosticSeverity::Suggestion => penalty += 0.5 * weight,
             }
         }
 

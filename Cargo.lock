@@ -1398,6 +1398,7 @@ name = "tarkik-analyzer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rayon",
  "regex",
  "serde",
  "serde_json",
@@ -1419,6 +1420,7 @@ name = "tarkik-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde_json",
  "tarkik-analyzer",
  "tarkik-core",
  "tarkik-explorer",

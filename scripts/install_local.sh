@@ -86,3 +86,4 @@ echo "============================================================"
 "${INSTALL_DIR}/tarkik" --version
 echo "Successfully installed! Run 'tarkik --help' or 'tarkik audit .' to get started."
 echo "============================================================"
+
