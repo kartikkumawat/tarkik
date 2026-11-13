@@ -41,4 +41,25 @@ pub enum FilesystemError {
     /// Error during directory traversal via the ignore crate.
     #[error("directory traversal error: {0}")]
     Traversal(String),
+
+    /// Security violation detected (e.g. alternate data streams, null bytes, or forbidden patterns).
+    #[error("security violation in path '{0}': {1}")]
+    SecurityViolation(PathBuf, String),
+
+    /// File rejected because it was identified as a binary or unsupported non-text format.
+    #[error("binary file rejected: '{0}'")]
+    BinaryFileRejected(PathBuf),
+
+    /// Secret or sensitive credential detected in file path or contents.
+    #[error("sensitive secret detected in '{path}': {reason}")]
+    SecretDetected {
+        /// Target file path containing sensitive data.
+        path: PathBuf,
+        /// Description of the detected secret pattern.
+        reason: String,
+    },
+
+    /// Filesystem watcher error.
+    #[error("filesystem watcher error: {0}")]
+    Watcher(String),
 }
