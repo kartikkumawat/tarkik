@@ -349,6 +349,33 @@ html, body {
   opacity: 0.88;
 }
 
+.wf-node.critical-highlight {
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.42), 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+
+.wf-node.critical-highlight::after {
+  content: "⚡ CRITICAL";
+  position: absolute;
+  top: -8px;
+  right: 12px;
+  background: #f59e0b;
+  color: #0b0f14;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.5px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.wf-edge-path.critical-edge,
+.edge-path.critical-edge {
+  stroke: #f59e0b !important;
+  stroke-width: 2.5px !important;
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.75));
+}
+
 .wf-node-head {
   display: flex;
   align-items: center;
@@ -484,6 +511,7 @@ html, body {
 .dot-confirmed { background: #3fb950; }
 .dot-inferred { background: #d29922; }
 .dot-db { background: var(--cyan); }
+.dot-critical { background: #f59e0b; }
 .dot-cycle { background: var(--purple); }
 
 .zoom-toolbar {

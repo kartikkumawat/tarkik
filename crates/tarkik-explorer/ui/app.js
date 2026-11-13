@@ -17,6 +17,7 @@
     depth: 4,
     includeDb: true,
     includeUnresolved: false,
+    highlightCritical: false,
     collapsedNodes: new Set(),
     hiddenSubtree: new Set(),
     // Camera transform
@@ -274,6 +275,7 @@
         if (node.node_kind === 'database') el.classList.add('kind-database');
         if (node.node_kind === 'validator') el.classList.add('kind-validator');
         if (node.node_kind === 'external') el.classList.add('kind-external');
+        if (state.highlightCritical && node.is_critical_path) el.classList.add('critical-highlight');
         if (node.id === state.selectedNodeId) el.classList.add('selected');
         el.style.left = `${x}px`;
         el.style.top = '40px';
@@ -288,6 +290,9 @@
           badges.push('<span class="mini-pill pill-purple">MODULE</span>');
         } else if (node.node_kind === 'validator') {
           badges.push('<span class="mini-pill pill-purple">VALIDATOR</span>');
+        }
+        if (node.is_critical_path) {
+          badges.push('<span class="mini-pill pill-amber" title="Critical Execution Path (DP Longest Chain)">⚡ CP</span>');
         }
         if (node.is_async) badges.push('<span class="mini-pill pill-purple">async</span>');
         if (node.param_count > 0 && node.node_kind !== 'database' && node.node_kind !== 'validator') {
@@ -324,7 +329,7 @@
           <div class="wf-badge-row">${badges.join('')}</div>
           ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
           <div class="wf-node-actions">
-            <span>L${node.layer} · ${node.callee_count} out / ${node.caller_count} in</span>
+            <span>L${node.layer}${node.downstream_depth ? ` · D:${node.downstream_depth}` : ''} · ${node.callee_count} out / ${node.caller_count} in</span>
             <div style="display:flex;gap:4px;">
               ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
               ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
@@ -401,6 +406,9 @@
         <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7681"/>
         </marker>
+        <marker id="arrow-critical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+        </marker>
       </defs>
     `;
 
@@ -460,6 +468,11 @@
       } else if (edge.confidence === 'Unresolved') {
         cls = 'unresolved';
         marker = 'arrow-gray';
+      }
+
+      if (state.highlightCritical && edge.is_critical_path) {
+        cls += ' critical-edge';
+        marker = 'arrow-critical';
       }
 
       if (state.selectedNodeId && (edge.source === state.selectedNodeId || edge.target === state.selectedNodeId)) {
@@ -1088,6 +1101,15 @@
       state.includeUnresolved = e.target.checked;
       loadWorkflow(false);
     });
+
+    if ($('toggleCritical')) {
+      $('toggleCritical').addEventListener('change', (e) => {
+        state.highlightCritical = e.target.checked;
+        if (state.workflow) {
+          renderWorkflow(state.workflow, false);
+        }
+      });
+    }
 
     if ($('exportMdBtn')) {
       $('exportMdBtn').addEventListener('click', () => {

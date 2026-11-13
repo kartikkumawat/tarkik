@@ -27,9 +27,10 @@ pub mod server;
 pub use engine::ExplorerEngine;
 pub use error::{ExplorerError, ExplorerResult};
 pub use models::{
-    CallSiteDto, DbOperationDto, EntrySymbolHint, EntrypointSummary, ImpactPreviewDto,
-    LanguageStat, OverviewResponse, RootCandidate, SchemaUserRef, SchemaWithUsersDto,
-    SchemasResponse, SearchHitDto, SymbolDetailResponse, ValidatorDocDto, WorkflowEdgeDto,
-    WorkflowGraphResponse, WorkflowNodeDto,
+    CallSiteDto, CriticalPathAnalysis, CriticalPathStep, DbOperationDto, EntrySymbolHint,
+    EntrypointSummary, ImpactPreviewDto, LanguageStat, OverviewResponse, RootCandidate,
+    SccAnalysisResponse, SccClusterDto, SchemaUserRef, SchemaWithUsersDto, SchemasResponse,
+    SearchHitDto, SymbolDetailResponse, ValidatorDocDto, WorkflowEdgeDto, WorkflowGraphResponse,
+    WorkflowNodeDto,
 };
 pub use server::ExplorerServer;

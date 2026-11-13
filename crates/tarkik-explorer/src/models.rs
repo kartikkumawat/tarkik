@@ -117,6 +117,15 @@ pub struct WorkflowGraphResponse {
     pub truncated: bool,
     /// Warning or informational message (e.g. if chosen root file has no declarations).
     pub notice: Option<String>,
+    /// Ordered sequence of node keys along the Dynamic Programming critical execution path.
+    #[serde(default)]
+    pub critical_path: Vec<String>,
+    /// Maximum topological depth of the execution workflow computed via Dynamic Programming.
+    #[serde(default)]
+    pub max_execution_depth: usize,
+    /// Total distinct database operations reachable across the workflow.
+    #[serde(default)]
+    pub total_reachable_db_ops: usize,
 }
 
 /// Visual workflow node representing a function, module entry, DB schema, or unresolved call.
@@ -170,6 +179,18 @@ pub struct WorkflowNodeDto {
     pub has_more_children: bool,
     /// Confidence tag (`Confirmed`, `Inferred`, `Unresolved`).
     pub confidence: Confidence,
+    /// True when this node is located on the critical execution path computed via Dynamic Programming.
+    #[serde(default)]
+    pub is_critical_path: bool,
+    /// Maximum downstream call chain depth to a leaf node, computed via Dynamic Programming DAG rank.
+    #[serde(default)]
+    pub downstream_depth: usize,
+    /// Total distinct database operations reachable downstream from this function, computed via DP.
+    #[serde(default)]
+    pub transitive_db_ops: usize,
+    /// Optimal topological rank assigned via Sugiyama Dynamic Programming layering.
+    #[serde(default)]
+    pub topological_rank: usize,
 }
 
 /// Visual edge connecting two nodes in the workflow DAG.
@@ -195,6 +216,9 @@ pub struct WorkflowEdgeDto {
     pub confidence: Confidence,
     /// True when this edge points backward to an already-visited ancestor layer (cycle/recursion).
     pub is_cycle: bool,
+    /// True when this edge lies on the critical execution path computed via Dynamic Programming.
+    #[serde(default)]
+    pub is_critical_path: bool,
 }
 
 /// Detailed developer inspection payload for a clicked function (`GET /api/symbol/:id`).
@@ -404,4 +428,70 @@ pub struct SearchHitDto {
     pub line: u32,
     /// Short description/docstring preview.
     pub preview: Option<String>,
+}
+
+/// Step along the Dynamic Programming critical execution path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CriticalPathStep {
+    /// Step index (0-indexed).
+    pub step: usize,
+    /// Unique node identifier key.
+    pub node_id: String,
+    /// Human-readable label.
+    pub label: String,
+    /// Source file location and line.
+    pub location: String,
+    /// Category (entrypoint, function, method, database, external).
+    pub node_kind: String,
+    /// Enclosing branch condition if stepped into via a condition.
+    pub condition: Option<String>,
+    /// Number of database read and write operations at this step.
+    pub db_ops_count: usize,
+    /// Cumulative execution weight score.
+    pub cumulative_weight: f64,
+}
+
+/// Detailed critical path analysis response for a workflow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CriticalPathAnalysis {
+    /// Current revision.
+    pub revision: u64,
+    /// Target workflow root file or entrypoint.
+    pub root: String,
+    /// Sequence of node keys along the critical path.
+    pub path_node_ids: Vec<String>,
+    /// Total hop count along the critical path.
+    pub total_hops: usize,
+    /// Total database operations executed along the critical path.
+    pub total_db_operations: usize,
+    /// Total branch conditions guarding the critical path.
+    pub total_conditions: usize,
+    /// Step-by-step breadcrumb breakdown.
+    pub steps: Vec<CriticalPathStep>,
+}
+
+/// Strongly Connected Component (SCC) summary representing recursive call cycles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SccClusterDto {
+    /// Cluster index.
+    pub cluster_id: usize,
+    /// Number of recursive cycle members.
+    pub size: usize,
+    /// Names of functions involved in this recursive cycle.
+    pub member_names: Vec<String>,
+    /// Numeric symbol IDs.
+    pub member_symbol_ids: Vec<u64>,
+}
+
+/// Analysis of strongly connected components and cyclic loops.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SccAnalysisResponse {
+    /// Current revision.
+    pub revision: u64,
+    /// Total recursive cycle clusters discovered by Tarjan's SCC.
+    pub total_clusters: usize,
+    /// Total functions involved in recursive call cycles.
+    pub total_cyclic_functions: usize,
+    /// Cluster details.
+    pub clusters: Vec<SccClusterDto>,
 }

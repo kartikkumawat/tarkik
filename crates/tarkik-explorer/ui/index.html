@@ -67,6 +67,11 @@
           <span>External Calls</span>
         </label>
 
+        <label class="toggle-chip" title="Highlight the Dynamic Programming critical execution path">
+          <input id="toggleCritical" type="checkbox">
+          <span>⚡ Critical Path</span>
+        </label>
+
         <div class="search-wrap">
           <input id="searchInput" class="search-input" type="search" placeholder="Search symbol, table, docstring… (/)" autocomplete="off">
           <div id="searchResults" class="search-dropdown hidden"></div>
@@ -98,6 +103,7 @@
             <span class="legend-item"><i class="dot dot-confirmed"></i> Confirmed Call</span>
             <span class="legend-item"><i class="dot dot-inferred"></i> Inferred Call</span>
             <span class="legend-item"><i class="dot dot-db"></i> DB Read / Write</span>
+            <span class="legend-item"><i class="dot dot-critical"></i> Critical Path</span>
             <span class="legend-item"><i class="dot dot-cycle"></i> Cycle Back-Edge</span>
           </div>
 
