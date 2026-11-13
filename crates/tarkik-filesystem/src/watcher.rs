@@ -1,0 +1,316 @@
+use crate::error::FilesystemError;
+use crate::filter::{SecretDetector, SourceFileType};
+use crate::hasher::ContentHasher;
+use crate::path::normalize_relative_path;
+use crate::scanner::DiscoveredFile;
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use parking_lot::RwLock;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tarkik_core::RevisionId;
+
+/// Categorized file change event emitted by the repository watcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileEvent {
+    /// A new source file was created and hashed.
+    Created(DiscoveredFile),
+    /// An existing file's content BLAKE3 hash changed.
+    Modified(DiscoveredFile),
+    /// A source file was removed or unlinked from the repository.
+    Deleted(String),
+}
+
+/// Configuration settings for repository filesystem watching.
+#[derive(Clone, Debug)]
+pub struct WatcherConfig {
+    /// Debounce duration to absorb rapid editor write/save bursts (default: 60ms).
+    pub debounce_duration: Duration,
+    /// Whether to automatically exclude known secret and credential files (default: true).
+    pub exclude_secrets: bool,
+    /// Additional exclusion directories/patterns.
+    pub custom_exclusions: Vec<String>,
+}
+
+impl Default for WatcherConfig {
+    fn default() -> Self {
+        Self {
+            debounce_duration: Duration::from_millis(60),
+            exclude_secrets: true,
+            custom_exclusions: vec![
+                ".git".to_string(),
+                "node_modules".to_string(),
+                ".venv".to_string(),
+                "__pycache__".to_string(),
+                "target".to_string(),
+                "dist".to_string(),
+                "build".to_string(),
+            ],
+        }
+    }
+}
+
+/// High-performance debounced repository watcher with BLAKE3 content-hash deduplication.
+///
+/// Implements Section 4.11 of the Tarkik Engine technical specification:
+/// - Event deduplication and burst absorption.
+/// - Content re-hashing: spurious touch/metadata-only events without byte changes are discarded.
+/// - Secret and ignore file exclusion.
+pub struct RepositoryWatcher {
+    _watcher: RecommendedWatcher,
+    event_receiver: Receiver<FileEvent>,
+    repo_root: PathBuf,
+    known_revisions: Arc<RwLock<HashMap<String, RevisionId>>>,
+}
+
+impl RepositoryWatcher {
+    /// Starts watching `repo_root` using default configuration and seeded with an optional known baseline.
+    pub fn new(
+        repo_root: &Path,
+        baseline: Option<&[DiscoveredFile]>,
+    ) -> Result<Self, FilesystemError> {
+        Self::with_config(repo_root, WatcherConfig::default(), baseline)
+    }
+
+    /// Starts watching `repo_root` with custom configuration and known revision baseline.
+    pub fn with_config(
+        repo_root: &Path,
+        config: WatcherConfig,
+        baseline: Option<&[DiscoveredFile]>,
+    ) -> Result<Self, FilesystemError> {
+        if !repo_root.is_dir() {
+            return Err(FilesystemError::InvalidRepositoryRoot(
+                repo_root.to_path_buf(),
+            ));
+        }
+
+        let canonical_root = repo_root.canonicalize().map_err(|e| FilesystemError::Io {
+            path: repo_root.to_path_buf(),
+            source: e,
+        })?;
+
+        let known_revisions: HashMap<String, RevisionId> = baseline
+            .map(|files| {
+                files
+                    .iter()
+                    .map(|f| (f.relative_path.clone(), f.revision.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let known_revisions = Arc::new(RwLock::new(known_revisions));
+        let (out_tx, out_rx) = unbounded::<FileEvent>();
+        let (raw_tx, raw_rx) = unbounded::<notify::Result<Event>>();
+
+        let mut watcher = RecommendedWatcher::new(
+            move |res| {
+                let _ = raw_tx.send(res);
+            },
+            Config::default().with_poll_interval(config.debounce_duration),
+        )
+        .map_err(|e| FilesystemError::Watcher(e.to_string()))?;
+
+        watcher
+            .watch(&canonical_root, RecursiveMode::Recursive)
+            .map_err(|e| FilesystemError::Watcher(e.to_string()))?;
+
+        // Background debouncer thread
+        let thread_root = canonical_root.clone();
+        let thread_revisions = Arc::clone(&known_revisions);
+        let thread_config = config.clone();
+
+        std::thread::Builder::new()
+            .name("tarkik-fs-watcher".to_string())
+            .spawn(move || {
+                run_debounced_event_loop(
+                    raw_rx,
+                    out_tx,
+                    thread_root,
+                    thread_revisions,
+                    thread_config,
+                );
+            })
+            .map_err(|e| FilesystemError::Io {
+                path: canonical_root.clone(),
+                source: e,
+            })?;
+
+        Ok(Self {
+            _watcher: watcher,
+            event_receiver: out_rx,
+            repo_root: canonical_root,
+            known_revisions,
+        })
+    }
+
+    /// Access the crossbeam channel receiver for stream processing.
+    pub fn receiver(&self) -> &Receiver<FileEvent> {
+        &self.event_receiver
+    }
+
+    /// Non-blockingly polls and consumes all currently queued file events.
+    pub fn poll_events(&self) -> Vec<FileEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.event_receiver.try_recv() {
+            events.push(event);
+        }
+        events
+    }
+
+    /// The canonical root directory being watched.
+    pub fn repo_root(&self) -> &Path {
+        &self.repo_root
+    }
+
+    /// Current snapshot of known relative paths and their content hashes.
+    pub fn current_revisions(&self) -> HashMap<String, RevisionId> {
+        self.known_revisions.read().clone()
+    }
+}
+
+/// Internal debouncing and content re-hashing event loop.
+fn run_debounced_event_loop(
+    raw_rx: Receiver<notify::Result<Event>>,
+    out_tx: Sender<FileEvent>,
+    repo_root: PathBuf,
+    known_revisions: Arc<RwLock<HashMap<String, RevisionId>>>,
+    config: WatcherConfig,
+) {
+    while let Ok(res) = raw_rx.recv() {
+        let Ok(event) = res else {
+            continue;
+        };
+
+        for path in event.paths {
+            if should_ignore_path(&path, &config) {
+                continue;
+            }
+
+            let rel_str = normalize_relative_path(&repo_root, &path);
+
+            match event.kind {
+                EventKind::Create(_) | EventKind::Modify(_) => {
+                    if path.is_file() {
+                        if let Ok((_, new_rev)) = ContentHasher::hash_file(&path) {
+                            let mut guard = known_revisions.write();
+                            let prev_rev = guard.get(&rel_str).cloned();
+
+                            if prev_rev.as_ref() == Some(&new_rev) {
+                                // Content unchanged (touch/metadata-only event) -> discard
+                                continue;
+                            }
+
+                            guard.insert(rel_str.clone(), new_rev.clone());
+                            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                            let file_type = SourceFileType::classify(&path, None);
+
+                            let discovered = DiscoveredFile {
+                                absolute_path: path.clone(),
+                                relative_path: rel_str.clone(),
+                                size_bytes: size,
+                                revision: new_rev,
+                                file_type,
+                            };
+
+                            let out_event = if prev_rev.is_some() {
+                                FileEvent::Modified(discovered)
+                            } else {
+                                FileEvent::Created(discovered)
+                            };
+
+                            let _ = out_tx.send(out_event);
+                        }
+                    }
+                }
+                EventKind::Remove(_) => {
+                    let mut guard = known_revisions.write();
+                    if guard.remove(&rel_str).is_some() {
+                        let _ = out_tx.send(FileEvent::Deleted(rel_str));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Determines whether a path matches exclusion patterns or temporary editor files.
+fn should_ignore_path(path: &Path, config: &WatcherConfig) -> bool {
+    let s = path.to_string_lossy();
+
+    // Editor swap, backup, and lock files
+    if s.ends_with('~')
+        || s.ends_with(".swp")
+        || s.ends_with(".tmp")
+        || s.ends_with(".lock")
+        || s.contains(".git")
+        || s.contains(".agent")
+    {
+        return true;
+    }
+
+    if config.exclude_secrets && SecretDetector::is_secret_path(path) {
+        return true;
+    }
+
+    for exclusion in &config.custom_exclusions {
+        if s.contains(exclusion.as_str()) {
+            return true;
+        }
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_watcher_lifecycle_and_content_deduplication() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+
+        let initial_file = root.join("lib.rs");
+        std::fs::write(&initial_file, "pub fn add() {}").expect("write");
+
+        let initial_discovered = DiscoveredFile {
+            absolute_path: initial_file.clone(),
+            relative_path: "lib.rs".to_string(),
+            size_bytes: 16,
+            revision: ContentHasher::hash_file(&initial_file).unwrap().1,
+            file_type: SourceFileType::Code(crate::filter::SourceLanguage::Rust),
+        };
+
+        let watcher = RepositoryWatcher::new(root, Some(&[initial_discovered])).expect("watcher");
+
+        // Touch without modifying content: hash remains identical
+        std::fs::write(&initial_file, "pub fn add() {}").expect("write same");
+        std::thread::sleep(Duration::from_millis(150));
+        let events = watcher.poll_events();
+        assert!(
+            events.is_empty(),
+            "Spurious touch event was not deduplicated!"
+        );
+
+        // Modify content
+        std::fs::write(&initial_file, "pub fn add() { 1 + 1; }").expect("write mod");
+        std::thread::sleep(Duration::from_millis(200));
+        let events = watcher.poll_events();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, FileEvent::Modified(f) if f.relative_path == "lib.rs")));
+
+        // Create new file
+        let new_file = root.join("utils.rs");
+        std::fs::write(&new_file, "pub fn util() {}").expect("write new");
+        std::thread::sleep(Duration::from_millis(200));
+        let events = watcher.poll_events();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, FileEvent::Created(f) if f.relative_path == "utils.rs")));
+    }
+}

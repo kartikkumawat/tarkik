@@ -3273,12 +3273,13 @@ fn discover_sql_files(repo_root: &Path) -> Vec<DiscoveredFile> {
         }
         if let Ok(bytes) = fs::read(path) {
             let rev = RevisionId::from_blake3(&blake3::hash(&bytes));
-            sql_files.push(DiscoveredFile {
-                absolute_path: path.to_path_buf(),
-                relative_path: rel_str,
-                size_bytes: meta.len(),
-                revision: rev,
-            });
+            sql_files.push(DiscoveredFile::new(
+                path.to_path_buf(),
+                rel_str,
+                meta.len(),
+                rev,
+                Some(&bytes),
+            ));
         }
     }
     sql_files

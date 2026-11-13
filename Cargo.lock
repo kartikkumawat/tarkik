@@ -1501,6 +1501,7 @@ dependencies = [
  "blake3",
  "crossbeam-channel",
  "ignore",
+ "notify",
  "parking_lot",
  "rayon",
  "serde",
