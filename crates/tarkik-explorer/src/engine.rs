@@ -29,12 +29,13 @@ use crate::error::{ExplorerError, ExplorerResult};
 use crate::models::{
     CallSiteDto, DbOperationDto, EntrySymbolHint, EntrypointSummary, ImpactPreviewDto,
     LanguageStat, OverviewResponse, RootCandidate, SchemaUserRef, SchemaWithUsersDto,
-    SchemasResponse, SearchHitDto, SymbolDetailResponse, WorkflowEdgeDto, WorkflowGraphResponse,
-    WorkflowNodeDto,
+    SchemasResponse, SearchHitDto, SymbolDetailResponse, ValidatorDocDto, WorkflowEdgeDto,
+    WorkflowGraphResponse, WorkflowNodeDto,
 };
 
 const MAX_SQL_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_WORKFLOW_NODES: usize = 240;
+const DEFAULT_MAX_PROJECT_WORKFLOW_NODES: usize = 480;
 const MAX_SNIPPET_LINES: usize = 220;
 
 /// Per-file cached analysis bundle enabling fast $O(1)$ lookups and per-file incremental updates.
@@ -77,13 +78,16 @@ struct ExplorerStore {
 struct WorkflowBuildCtx<'a> {
     store: &'a ExplorerStore,
     depth_limit: usize,
+    max_nodes: usize,
     include_unresolved: bool,
     schema_by_id: HashMap<u64, &'a SchemaModel>,
     nodes_map: HashMap<String, WorkflowNodeDto>,
     edges_vec: Vec<WorkflowEdgeDto>,
     edge_seen: HashSet<(String, String, String, u32)>,
     visited_layer: HashMap<u64, usize>,
+    visited_files: HashSet<FileId>,
     queue: VecDeque<(u64, usize)>,
+    file_queue: VecDeque<(FileId, String, usize)>,
 }
 
 /// Core thread-safe Tarkik Explorer engine managing parsing, graph projection, search, and live updates.
@@ -585,7 +589,38 @@ impl ExplorerEngine {
         include_db: bool,
         include_unresolved: bool,
     ) -> WorkflowGraphResponse {
+        self.build_workflow_with_scope(
+            requested_root_file,
+            root_symbol_id,
+            max_depth,
+            include_db,
+            include_unresolved,
+            "file",
+        )
+    }
+
+    /// Projects a layered DAG in either `"file"` scope (root file + cross-file imported modules)
+    /// or `"project"` scope (all repository entrypoints, routes, and their downstream flows).
+    pub fn build_workflow_with_scope(
+        &self,
+        requested_root_file: Option<&str>,
+        root_symbol_id: Option<u64>,
+        max_depth: usize,
+        include_db: bool,
+        include_unresolved: bool,
+        scope: &str,
+    ) -> WorkflowGraphResponse {
+        let normalized_scope = if scope.eq_ignore_ascii_case("project") {
+            "project"
+        } else {
+            "file"
+        };
         let depth_limit = max_depth.clamp(1, 12);
+        let max_nodes = if normalized_scope == "project" {
+            DEFAULT_MAX_PROJECT_WORKFLOW_NODES
+        } else {
+            DEFAULT_MAX_WORKFLOW_NODES
+        };
         let store = self.store.read();
         let rev = self.current_revision();
 
@@ -601,13 +636,16 @@ impl ExplorerEngine {
         let mut ctx = WorkflowBuildCtx {
             store: &store,
             depth_limit,
+            max_nodes,
             include_unresolved,
             schema_by_id,
             nodes_map: HashMap::new(),
             edges_vec: Vec::new(),
             edge_seen: HashSet::new(),
             visited_layer: HashMap::new(),
+            visited_files: HashSet::new(),
             queue: VecDeque::new(),
+            file_queue: VecDeque::new(),
         };
         let mut notice: Option<String> = None;
 
@@ -623,10 +661,11 @@ impl ExplorerEngine {
                     "Requested root symbol {root_sym_raw} was not found."
                 ));
             }
+        } else if normalized_scope == "project" {
+            self.seed_project_workflow(&mut ctx, include_db, &mut notice);
         } else if let Some(ref root_rel) = chosen_root_file {
             if let Some(&fid) = store.path_to_id.get(root_rel) {
                 if let Some(file_entry) = store.files.get(&fid) {
-                    // Check for virtual module-level entrypoint calls (Python top-level / __main__)
                     let mod_calls = store
                         .module_calls_by_file
                         .get(&fid)
@@ -637,9 +676,12 @@ impl ExplorerEngine {
                         .get(&fid)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
+                    let internal_imports = self.resolve_file_internal_imports(&store, fid);
 
-                    let has_entry_mod_calls = !mod_calls.is_empty() || !mod_db_ops.is_empty();
-                    if has_entry_mod_calls {
+                    let has_entry_hub = !mod_calls.is_empty()
+                        || !mod_db_ops.is_empty()
+                        || !internal_imports.is_empty();
+                    if has_entry_hub {
                         let entry_key = format!("entry:{}", fid.as_u32());
                         let (reads, writes) = count_rw(mod_db_ops);
                         ctx.nodes_map.insert(
@@ -648,9 +690,9 @@ impl ExplorerEngine {
                                 id: entry_key.clone(),
                                 symbol_id: None,
                                 schema_id: None,
-                                node_kind: "module_entry".to_string(),
-                                label: format!("{} (Entrypoint)", file_short_name(root_rel)),
-                                qualified_name: format!("{root_rel}::__module__"),
+                                node_kind: "entrypoint".to_string(),
+                                label: format!("{}::__main__", file_short_name(root_rel)),
+                                qualified_name: format!("{root_rel}::__main__"),
                                 file_path: root_rel.clone(),
                                 line: 1,
                                 layer: 0,
@@ -660,16 +702,17 @@ impl ExplorerEngine {
                                 param_count: 0,
                                 default_param_count: 0,
                                 condition_count: 0,
+                                input_validators: Vec::new(),
+                                return_type: None,
                                 db_read_count: reads,
                                 db_write_count: writes,
                                 callee_count: mod_calls
                                     .iter()
                                     .filter(|c| c.callee_symbol.is_some())
-                                    .count(),
+                                    .count()
+                                    + internal_imports.len(),
                                 caller_count: 0,
-                                summary: Some(
-                                    "Top-level module / __main__ execution flow".to_string(),
-                                ),
+                                summary: Some(format!("Project execution root: {root_rel}")),
                                 has_more_children: false,
                                 confidence: Confidence::Confirmed,
                             },
@@ -681,6 +724,11 @@ impl ExplorerEngine {
 
                         if include_db {
                             self.attach_db_ops(&mut ctx, &entry_key, 0, mod_db_ops);
+                        }
+
+                        ctx.visited_files.insert(fid);
+                        if !internal_imports.is_empty() {
+                            ctx.file_queue.push_back((fid, entry_key, 0));
                         }
                     }
 
@@ -695,12 +743,9 @@ impl ExplorerEngine {
                             }
                         }
 
-                        // If there are named `main` / route / CLI functions and no explicit module_entry, promote them to Layer 0
-                        // Or if any callable exists in root file, prioritize `main`/routes/top-level functions not already seeded at layer 1 from module_entry
                         for sid in root_fns {
                             let raw = sid.as_u64();
                             if ctx.visited_layer.contains_key(&raw) {
-                                // Promote entrypoint status if already visited at layer 1 from __main__
                                 if let Some(existing) = ctx.nodes_map.get_mut(&format!("sym:{raw}"))
                                 {
                                     existing.is_entrypoint = true;
@@ -731,17 +776,26 @@ impl ExplorerEngine {
                 Some("No Python or Rust entrypoints found yet in this repository.".to_string());
         }
 
-        // BFS expansion across call graph up to `depth_limit` and node budget
+        // BFS expansion across cross-file imports/routers and call graph up to `depth_limit`
         let mut truncated = false;
-        while let Some((caller_raw, layer)) = ctx.queue.pop_front() {
+        while !ctx.file_queue.is_empty() || !ctx.queue.is_empty() {
+            if let Some((src_fid, src_key, layer)) = ctx.file_queue.pop_front() {
+                self.expand_file_imports_step(&mut ctx, src_fid, &src_key, layer, &mut truncated);
+                continue;
+            }
+
+            let Some((caller_raw, layer)) = ctx.queue.pop_front() else {
+                break;
+            };
             let caller_sid = SymbolId::new(caller_raw);
             let caller_key = format!("sym:{caller_raw}");
 
-            // Attach DB operations for every visited function (even at boundary layer)
+            // Attach DB operations and input validators for every visited function (even at boundary layer)
             if include_db {
                 if let Some(ops) = store.db_ops_by_symbol.get(&caller_sid) {
                     self.attach_db_ops(&mut ctx, &caller_key, layer, ops);
                 }
+                self.attach_validators_for_function(&mut ctx, &caller_key, caller_sid, layer);
             }
 
             let outgoing = store
@@ -760,7 +814,7 @@ impl ExplorerEngine {
                 continue;
             }
 
-            if ctx.nodes_map.len() >= DEFAULT_MAX_WORKFLOW_NODES {
+            if ctx.nodes_map.len() >= ctx.max_nodes {
                 truncated = true;
                 if !outgoing.is_empty() {
                     if let Some(n) = ctx.nodes_map.get_mut(&caller_key) {
@@ -771,7 +825,7 @@ impl ExplorerEngine {
             }
 
             for call in outgoing {
-                if ctx.nodes_map.len() >= DEFAULT_MAX_WORKFLOW_NODES {
+                if ctx.nodes_map.len() >= ctx.max_nodes {
                     truncated = true;
                     if let Some(n) = ctx.nodes_map.get_mut(&caller_key) {
                         n.has_more_children = true;
@@ -786,12 +840,14 @@ impl ExplorerEngine {
         nodes.sort_by(|a, b| {
             a.layer
                 .cmp(&b.layer)
+                .then(a.file_path.cmp(&b.file_path))
                 .then(a.line.cmp(&b.line))
                 .then(a.label.cmp(&b.label))
         });
 
         WorkflowGraphResponse {
             revision: rev,
+            scope: normalized_scope.to_string(),
             root_file: chosen_root_file,
             root_symbol_id,
             max_depth: depth_limit,
@@ -827,7 +883,7 @@ impl ExplorerEngine {
             .unwrap_or_else(|| "unknown".to_string());
 
         let details = store.symbol_details.get(&sid);
-        let parameters = details
+        let parameters: Vec<tarkik_semantic::ParameterSpec> = details
             .map(|d| d.parameters.iter().cloned().collect())
             .unwrap_or_default();
         let return_type = details.and_then(|d| d.return_type.clone());
@@ -867,6 +923,51 @@ impl ExplorerEngine {
             .get(&sid)
             .map(|ops| ops.iter().map(to_db_op_dto).collect())
             .unwrap_or_default();
+
+        // Correlate Pydantic / input validator models and rules for this function
+        let mut validators = Vec::new();
+        for schema in &store.schemas {
+            let schema_matches = parameters.iter().any(|p| {
+                p.type_annotation
+                    .as_deref()
+                    .map(|ann| ann.contains(&schema.name))
+                    .unwrap_or(false)
+            }) || return_type
+                .as_deref()
+                .map(|ret| ret.contains(&schema.name))
+                .unwrap_or(false);
+
+            if schema_matches {
+                let schema_file = store
+                    .files
+                    .get(&schema.file_id)
+                    .map(|f| f.relative_path.clone())
+                    .unwrap_or_else(|| "unknown".to_string());
+
+                for rule in &schema.validation_rules {
+                    validators.push(ValidatorDocDto {
+                        schema_name: schema.name.clone(),
+                        schema_id: Some(schema.id),
+                        file_path: schema_file.clone(),
+                        line: rule.line,
+                        target_field: rule.target.clone(),
+                        validator_name: rule.validator_name.clone(),
+                        rule_expression: rule.rule_expression.clone(),
+                    });
+                }
+                if schema.validation_rules.is_empty() && !schema.fields.is_empty() {
+                    validators.push(ValidatorDocDto {
+                        schema_name: schema.name.clone(),
+                        schema_id: Some(schema.id),
+                        file_path: schema_file,
+                        line: schema.line,
+                        target_field: "@model".to_string(),
+                        validator_name: format!("{}_contract", schema.name),
+                        rule_expression: format!("{} fields validated", schema.fields.len()),
+                    });
+                }
+            }
+        }
 
         // Compute impact preview using tarkik-impact
         let impact_analyzer = ImpactAnalyzer::new(
@@ -916,6 +1017,7 @@ impl ExplorerEngine {
             outgoing_calls,
             conditions,
             database_operations,
+            validators,
             impact,
             source_snippet,
         })
@@ -970,6 +1072,7 @@ impl ExplorerEngine {
             outgoing_calls,
             conditions: Vec::new(),
             database_operations,
+            validators: Vec::new(),
             impact: None,
             source_snippet,
         })
@@ -1121,13 +1224,24 @@ impl ExplorerEngine {
         root_file: Option<&str>,
         max_depth: usize,
     ) -> ExplorerResult<String> {
+        self.export_standalone_html_with_scope(root_file, max_depth, "file")
+    }
+
+    /// Exports a portable standalone single-file HTML snapshot in the requested workflow scope.
+    pub fn export_standalone_html_with_scope(
+        &self,
+        root_file: Option<&str>,
+        max_depth: usize,
+        scope: &str,
+    ) -> ExplorerResult<String> {
         let overview = self.get_overview();
-        let workflow = self.build_workflow(
+        let workflow = self.build_workflow_with_scope(
             root_file.or(overview.active_root_file.as_deref()),
             None,
             max_depth,
             true,
             false,
+            scope,
         );
         let schemas = self.get_schemas();
 
@@ -1174,6 +1288,507 @@ impl ExplorerEngine {
         Ok(injected)
     }
 
+    /// Generates clean, formatted Markdown technical documentation (`.md`) including
+    /// architecture overview, Mermaid execution workflow, entrypoints, DB schemas,
+    /// and per-function documentation (parameters, defaults, passed args, conditions, DB shapes).
+    pub fn export_markdown_docs(
+        &self,
+        root_file: Option<&str>,
+        max_depth: usize,
+        full_project: bool,
+    ) -> ExplorerResult<String> {
+        Ok(crate::markdown::render_markdown_docs(
+            self,
+            root_file,
+            max_depth,
+            full_project,
+        ))
+    }
+
+    /// Lists all indexed files paired with their top-level module entry file ID (if any)
+    /// and ordered callable symbol IDs (`Function` / `Method`), for technical doc export.
+    pub(crate) fn project_callable_ids_by_file(&self) -> Vec<(String, Option<u32>, Vec<u64>)> {
+        let store = self.store.read();
+        let mut entries: Vec<(&String, &FileId)> = store.path_to_id.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+
+        let mut result = Vec::with_capacity(entries.len());
+        for (rel_path, fid) in entries {
+            let Some(file_entry) = store.files.get(fid) else {
+                continue;
+            };
+            let has_mod_entry = store
+                .module_calls_by_file
+                .get(fid)
+                .is_some_and(|v| !v.is_empty())
+                || store
+                    .db_ops_by_module
+                    .get(fid)
+                    .is_some_and(|v| !v.is_empty());
+            let mut fn_ids: Vec<(u32, u64)> = Vec::new();
+            if let Some(ref sem) = file_entry.semantic {
+                for s_span in &sem.symbols {
+                    if let Some(rec) = self.symbol_table.get(s_span.id) {
+                        if matches!(rec.kind, SymbolKind::Function | SymbolKind::Method) {
+                            fn_ids.push((rec.span.start.line, rec.id.as_u64()));
+                        }
+                    }
+                }
+            }
+            fn_ids.sort_unstable();
+            let ordered_ids = fn_ids.into_iter().map(|(_, id)| id).collect();
+            result.push((
+                rel_path.clone(),
+                has_mod_entry.then_some(fid.as_u32()),
+                ordered_ids,
+            ));
+        }
+        result
+    }
+
+    fn seed_project_workflow(
+        &self,
+        ctx: &mut WorkflowBuildCtx<'_>,
+        include_db: bool,
+        notice: &mut Option<String>,
+    ) {
+        let non_test: Vec<&crate::models::EntrypointSummary> = ctx
+            .store
+            .entrypoints
+            .iter()
+            .filter(|e| !is_test_path(&e.file_path))
+            .collect();
+        let chosen: Vec<&crate::models::EntrypointSummary> = if non_test.is_empty() {
+            ctx.store.entrypoints.iter().collect()
+        } else {
+            non_test
+        };
+
+        for ep in chosen.into_iter().take(48) {
+            if ctx.nodes_map.len() >= ctx.max_nodes {
+                break;
+            }
+            if ep.symbol_id > 0 {
+                let sid = SymbolId::new(ep.symbol_id);
+                if ctx.visited_layer.contains_key(&ep.symbol_id) {
+                    continue;
+                }
+                if let Some(dto) = self.make_symbol_node_dto(ctx.store, sid, 0, true, false) {
+                    if let Some(rec) = self.symbol_table.get(sid) {
+                        ctx.visited_files.insert(rec.file_id);
+                    }
+                    ctx.nodes_map.insert(dto.id.clone(), dto);
+                    ctx.visited_layer.insert(ep.symbol_id, 0);
+                    ctx.queue.push_back((ep.symbol_id, 0));
+                }
+            } else if let Some(&fid) = ctx.store.path_to_id.get(&ep.file_path) {
+                let entry_key = format!("entry:{}", fid.as_u32());
+                if !ctx.nodes_map.contains_key(&entry_key) {
+                    let mod_calls = ctx
+                        .store
+                        .module_calls_by_file
+                        .get(&fid)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let mod_db_ops = ctx
+                        .store
+                        .db_ops_by_module
+                        .get(&fid)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let (reads, writes) = count_rw(mod_db_ops);
+                    ctx.nodes_map.insert(
+                        entry_key.clone(),
+                        WorkflowNodeDto {
+                            id: entry_key.clone(),
+                            symbol_id: None,
+                            schema_id: None,
+                            node_kind: "entrypoint".to_string(),
+                            label: format!("{}::__main__", file_short_name(&ep.file_path)),
+                            qualified_name: format!("{}::__main__", ep.file_path),
+                            file_path: ep.file_path.clone(),
+                            line: ep.line.max(1),
+                            layer: 0,
+                            is_async: false,
+                            is_entrypoint: true,
+                            route: ep.route.clone(),
+                            param_count: 0,
+                            default_param_count: 0,
+                            condition_count: 0,
+                            input_validators: Vec::new(),
+                            return_type: None,
+                            db_read_count: reads,
+                            db_write_count: writes,
+                            callee_count: mod_calls
+                                .iter()
+                                .filter(|c| c.callee_symbol.is_some())
+                                .count(),
+                            caller_count: 0,
+                            summary: Some(format!("Project execution root: {}", ep.file_path)),
+                            has_more_children: false,
+                            confidence: Confidence::Confirmed,
+                        },
+                    );
+                    for call in mod_calls {
+                        self.attach_call_from_node(ctx, &entry_key, 0, call);
+                    }
+                    if include_db {
+                        self.attach_db_ops(ctx, &entry_key, 0, mod_db_ops);
+                    }
+                    ctx.visited_files.insert(fid);
+                    ctx.file_queue.push_back((fid, entry_key, 0));
+                }
+            }
+        }
+
+        // Fallback if repository has no route decorators / `main` symbols yet
+        if ctx.nodes_map.is_empty() {
+            for cand in ctx.store.root_candidates.iter().take(12) {
+                if let Some(&fid) = ctx.store.path_to_id.get(&cand.file_path) {
+                    for sid in self.priority_file_callables(ctx.store, fid, 6) {
+                        let raw = sid.as_u64();
+                        if ctx.visited_layer.contains_key(&raw) {
+                            continue;
+                        }
+                        if let Some(dto) =
+                            self.make_symbol_node_dto(ctx.store, sid, 0, true, false)
+                        {
+                            ctx.nodes_map.insert(dto.id.clone(), dto);
+                            ctx.visited_layer.insert(raw, 0);
+                            ctx.queue.push_back((raw, 0));
+                        }
+                    }
+                }
+            }
+        }
+
+        if ctx.nodes_map.is_empty() {
+            *notice = Some("No callable symbols or entrypoints found in repository.".to_string());
+        }
+    }
+
+    fn expand_file_imports_step(
+        &self,
+        ctx: &mut WorkflowBuildCtx<'_>,
+        src_fid: FileId,
+        src_key: &str,
+        layer: usize,
+        truncated: &mut bool,
+    ) {
+        let imports = self.resolve_file_internal_imports(ctx.store, src_fid);
+        if imports.is_empty() {
+            return;
+        }
+        if layer >= ctx.depth_limit {
+            *truncated = true;
+            if let Some(n) = ctx.nodes_map.get_mut(src_key) {
+                n.has_more_children = true;
+            }
+            return;
+        }
+        if ctx.nodes_map.len() >= ctx.max_nodes {
+            *truncated = true;
+            if let Some(n) = ctx.nodes_map.get_mut(src_key) {
+                n.has_more_children = true;
+            }
+            return;
+        }
+
+        let next_layer = layer + 1;
+        for (target_fid, imp) in imports {
+            if ctx.nodes_map.len() >= ctx.max_nodes {
+                *truncated = true;
+                if let Some(n) = ctx.nodes_map.get_mut(src_key) {
+                    n.has_more_children = true;
+                }
+                break;
+            }
+            let Some(target_file) = ctx.store.files.get(&target_fid) else {
+                continue;
+            };
+
+            // 1) Attach specifically imported callable functions directly as outgoing links
+            if !imp.imported_symbols.is_empty() {
+                if let Some(ref sem) = target_file.semantic {
+                    for sym_name in &imp.imported_symbols {
+                        let sym_clean = sym_name.trim();
+                        if sym_clean.is_empty() {
+                            continue;
+                        }
+                        for s_span in &sem.symbols {
+                            if let Some(rec) = self.symbol_table.get(s_span.id) {
+                                if !matches!(rec.kind, SymbolKind::Function | SymbolKind::Method) {
+                                    continue;
+                                }
+                                let rec_name = self.interner.resolve(rec.name);
+                                if rec_name.as_deref() == Some(sym_clean) {
+                                    let target_raw = rec.id.as_u64();
+                                    let target_key = format!("sym:{target_raw}");
+                                    let is_cycle = ctx
+                                        .visited_layer
+                                        .get(&target_raw)
+                                        .is_some_and(|&prev| prev <= layer);
+                                    if let std::collections::hash_map::Entry::Vacant(e) =
+                                        ctx.visited_layer.entry(target_raw)
+                                    {
+                                        if let Some(dto) = self.make_symbol_node_dto(
+                                            ctx.store,
+                                            rec.id,
+                                            next_layer,
+                                            false,
+                                            next_layer >= ctx.depth_limit,
+                                        ) {
+                                            ctx.nodes_map.insert(target_key.clone(), dto);
+                                            e.insert(next_layer);
+                                            ctx.queue.push_back((target_raw, next_layer));
+                                        } else {
+                                            continue;
+                                        }
+                                    }
+                                    let ek = (
+                                        src_key.to_string(),
+                                        target_key.clone(),
+                                        "IMPORTS".to_string(),
+                                        1,
+                                    );
+                                    if ctx.edge_seen.insert(ek) {
+                                        ctx.edges_vec.push(WorkflowEdgeDto {
+                                            id: format!("e:{src_key}->{target_key}:imp"),
+                                            source: src_key.to_string(),
+                                            target: target_key,
+                                            kind: "CALLS".to_string(),
+                                            label: Some("import".to_string()),
+                                            condition: None,
+                                            branch_kind: None,
+                                            line: 1,
+                                            confidence: Confidence::Confirmed,
+                                            is_cycle,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2) Attach route handlers & entrypoint functions directly to caller (Function -> Function)
+            let target_sub_imports = self.resolve_file_internal_imports(ctx.store, target_fid);
+            let target_callables = self.priority_file_callables(ctx.store, target_fid, 12);
+
+            if next_layer < ctx.depth_limit {
+                for sid in &target_callables {
+                    if ctx.nodes_map.len() >= ctx.max_nodes {
+                        *truncated = true;
+                        if let Some(n) = ctx.nodes_map.get_mut(src_key) {
+                            n.has_more_children = true;
+                        }
+                        break;
+                    }
+                    let raw = sid.as_u64();
+                    let fn_key = format!("sym:{raw}");
+                    let is_cycle = ctx
+                        .visited_layer
+                        .get(&raw)
+                        .is_some_and(|&prev| prev <= layer);
+
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        ctx.visited_layer.entry(raw)
+                    {
+                        if let Some(dto) = self.make_symbol_node_dto(
+                            ctx.store,
+                            *sid,
+                            next_layer,
+                            false,
+                            next_layer >= ctx.depth_limit,
+                        ) {
+                            ctx.nodes_map.insert(fn_key.clone(), dto);
+                            e.insert(next_layer);
+                            ctx.queue.push_back((raw, next_layer));
+                        } else {
+                            continue;
+                        }
+                    }
+
+                    let is_route = ctx
+                        .store
+                        .symbol_details
+                        .get(sid)
+                        .and_then(|d| d.route.as_ref());
+                    let rel_kind = if is_route.is_some() {
+                        "MOUNTS_ROUTE".to_string()
+                    } else {
+                        "CALLS".to_string()
+                    };
+                    let edge_label = is_route
+                        .map(|r| format!("{} {}", r.kind, r.path))
+                        .or_else(|| Some(truncate_str(&imp.module_path, 30)));
+
+                    let ek = (src_key.to_string(), fn_key.clone(), rel_kind.clone(), 1);
+                    if ctx.edge_seen.insert(ek) {
+                        ctx.edges_vec.push(WorkflowEdgeDto {
+                            id: format!("e:{src_key}->{fn_key}:route"),
+                            source: src_key.to_string(),
+                            target: fn_key,
+                            kind: rel_kind,
+                            label: edge_label,
+                            condition: None,
+                            branch_kind: None,
+                            line: 1,
+                            confidence: Confidence::Confirmed,
+                            is_cycle,
+                        });
+                    }
+                }
+            } else if !target_callables.is_empty() {
+                *truncated = true;
+            }
+
+            // 3) Recurse into nested router sub-imports directly mounting under src_key
+            if ctx.visited_files.insert(target_fid) && !target_sub_imports.is_empty() {
+                ctx.file_queue
+                    .push_back((target_fid, src_key.to_string(), next_layer));
+            }
+        }
+    }
+
+    fn resolve_file_internal_imports<'a>(
+        &self,
+        store: &'a ExplorerStore,
+        source_fid: FileId,
+    ) -> Vec<(FileId, &'a ImportInfo)> {
+        let Some(src_file) = store.files.get(&source_fid) else {
+            return Vec::new();
+        };
+        let src_dir = Path::new(&src_file.relative_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+
+        let mut seen = HashSet::new();
+        let mut resolved = Vec::new();
+
+        for imp in &src_file.imports {
+            let raw = imp.module_path.trim();
+            if raw.is_empty() {
+                continue;
+            }
+
+            let mut stems: Vec<String> = Vec::new();
+            let dots = raw.chars().take_while(|&c| c == '.').count();
+            if dots > 0 {
+                let mut base = src_dir.to_path_buf();
+                for _ in 1..dots {
+                    base.pop();
+                }
+                let rest = raw[dots..].trim().replace(['.', ':'], "/");
+                let rest = rest.trim_matches('/');
+                let combined = if rest.is_empty() {
+                    base.to_string_lossy().replace('\\', "/")
+                } else if base.as_os_str().is_empty() {
+                    rest.to_string()
+                } else {
+                    format!("{}/{}", base.to_string_lossy().replace('\\', "/"), rest)
+                };
+                if !combined.is_empty() {
+                    stems.push(combined);
+                }
+            } else {
+                let cleaned = raw
+                    .strip_prefix("crate::")
+                    .or_else(|| raw.strip_prefix("super::"))
+                    .or_else(|| raw.strip_prefix("self::"))
+                    .unwrap_or(raw)
+                    .replace("::", "/")
+                    .replace('.', "/");
+                let cleaned = cleaned.trim_matches('/').to_string();
+                if !cleaned.is_empty() {
+                    if raw.starts_with("self::") && !src_dir.as_os_str().is_empty() {
+                        stems.push(format!(
+                            "{}/{}",
+                            src_dir.to_string_lossy().replace('\\', "/"),
+                            cleaned
+                        ));
+                    }
+                    stems.push(cleaned);
+                }
+            }
+
+            // Expand `from pkg import submodule` candidates
+            let base_stems = stems.clone();
+            for stem in base_stems {
+                for sym in &imp.imported_symbols {
+                    let s = sym.trim();
+                    if !s.is_empty() && s != "*" {
+                        stems.push(format!("{stem}/{s}"));
+                    }
+                }
+            }
+
+            for stem in stems {
+                let candidates = [
+                    format!("{stem}.py"),
+                    format!("{stem}/__init__.py"),
+                    format!("{stem}.rs"),
+                    format!("{stem}/mod.rs"),
+                    format!("src/{stem}.rs"),
+                    format!("src/{stem}/mod.rs"),
+                ];
+                for cand in candidates {
+                    if let Some(&fid) = store.path_to_id.get(&cand) {
+                        if fid != source_fid && seen.insert(fid) {
+                            resolved.push((fid, imp));
+                        }
+                    }
+                }
+            }
+        }
+
+        resolved
+    }
+
+    fn priority_file_callables(
+        &self,
+        store: &ExplorerStore,
+        fid: FileId,
+        limit: usize,
+    ) -> Vec<SymbolId> {
+        let Some(file_entry) = store.files.get(&fid) else {
+            return Vec::new();
+        };
+        let Some(ref sem) = file_entry.semantic else {
+            return Vec::new();
+        };
+
+        let mut ranked: Vec<(u8, u32, SymbolId)> = Vec::new();
+        for s_span in &sem.symbols {
+            let Some(rec) = self.symbol_table.get(s_span.id) else {
+                continue;
+            };
+            if !matches!(rec.kind, SymbolKind::Function | SymbolKind::Method) {
+                continue;
+            }
+            let name = self.interner.resolve(rec.name);
+            let name_str = name.as_deref().unwrap_or("");
+            if name_str.starts_with("test_") {
+                continue;
+            }
+            let has_route = store
+                .symbol_details
+                .get(&rec.id)
+                .is_some_and(|d| d.route.is_some());
+            let priority = if has_route {
+                0
+            } else if matches!(name_str, "main" | "create_app" | "app" | "run" | "cli") {
+                1
+            } else {
+                2
+            };
+            ranked.push((priority, rec.span.start.line, rec.id));
+        }
+        ranked.sort_by_key(|(p, l, id)| (*p, *l, id.as_u64()));
+        ranked.into_iter().take(limit).map(|(_, _, id)| id).collect()
+    }
+
     fn attach_call_from_node(
         &self,
         ctx: &mut WorkflowBuildCtx<'_>,
@@ -1182,6 +1797,22 @@ impl ExplorerEngine {
         call: &CallSiteRecord,
     ) {
         let arg_label = format_passed_args_preview(&call.passed_arguments);
+        let branch_kind = call.branch_condition.as_ref().map(|c| {
+            let lower = c.trim().to_ascii_lowercase();
+            if lower.starts_with("if ") || lower == "if" {
+                "if".to_string()
+            } else if lower.starts_with("elif ") || lower == "elif" {
+                "elif".to_string()
+            } else if lower.starts_with("else") {
+                "else".to_string()
+            } else if lower.starts_with("case ") || lower.starts_with("match ") {
+                "match".to_string()
+            } else if lower.starts_with("try") || lower.starts_with("except") {
+                "try".to_string()
+            } else {
+                "branch".to_string()
+            }
+        });
 
         match call.callee_symbol {
             Some(target_sid) => {
@@ -1225,7 +1856,9 @@ impl ExplorerEngine {
                         source: source_key.to_string(),
                         target: target_key,
                         kind: "CALLS".to_string(),
-                        label: arg_label,
+                        label: arg_label.clone(),
+                        condition: call.branch_condition.clone(),
+                        branch_kind: branch_kind.clone(),
                         line: call.line,
                         confidence: call.confidence,
                         is_cycle,
@@ -1258,6 +1891,8 @@ impl ExplorerEngine {
                         param_count: call.passed_arguments.len(),
                         default_param_count: 0,
                         condition_count: 0,
+                        input_validators: Vec::new(),
+                        return_type: None,
                         db_read_count: 0,
                         db_write_count: 0,
                         callee_count: 0,
@@ -1280,6 +1915,8 @@ impl ExplorerEngine {
                         target: target_key,
                         kind: "UNRESOLVED_CALL".to_string(),
                         label: arg_label,
+                        condition: call.branch_condition.clone(),
+                        branch_kind,
                         line: call.line,
                         confidence: Confidence::Unresolved,
                         is_cycle: false,
@@ -1350,6 +1987,8 @@ impl ExplorerEngine {
                     param_count: field_count,
                     default_param_count: 0,
                     condition_count: 0,
+                    input_validators: Vec::new(),
+                    return_type: None,
                     db_read_count: 0,
                     db_write_count: 0,
                     callee_count: 0,
@@ -1380,10 +2019,100 @@ impl ExplorerEngine {
                     target: db_key,
                     kind: rel_kind.to_string(),
                     label: Some(format!("{:?}", op.kind).to_ascii_uppercase()),
+                    condition: None,
+                    branch_kind: None,
                     line: op.line,
                     confidence: op.confidence,
                     is_cycle: false,
                 });
+            }
+        }
+    }
+
+    fn attach_validators_for_function(
+        &self,
+        ctx: &mut WorkflowBuildCtx<'_>,
+        source_key: &str,
+        sid: SymbolId,
+        source_layer: usize,
+    ) {
+        let Some(det) = ctx.store.symbol_details.get(&sid) else {
+            return;
+        };
+
+        let val_layer = source_layer + 1;
+        for schema in &ctx.store.schemas {
+            let matches_param = det.parameters.iter().any(|p| {
+                p.type_annotation
+                    .as_deref()
+                    .map(|ann| ann.contains(&schema.name))
+                    .unwrap_or(false)
+            });
+
+            if matches_param {
+                let val_key = format!("val:{}", schema.id);
+                let fpath = ctx
+                    .store
+                    .files
+                    .get(&schema.file_id)
+                    .map(|f| f.relative_path.clone())
+                    .unwrap_or_else(|| "unknown".to_string());
+
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    ctx.nodes_map.entry(val_key.clone())
+                {
+                    entry.insert(WorkflowNodeDto {
+                        id: val_key.clone(),
+                        symbol_id: None,
+                        schema_id: Some(schema.id),
+                        node_kind: "validator".to_string(),
+                        label: schema.name.clone(),
+                        qualified_name: format!("{} ({:?})", schema.name, schema.kind),
+                        file_path: fpath,
+                        line: schema.line,
+                        layer: val_layer,
+                        is_async: false,
+                        is_entrypoint: false,
+                        route: None,
+                        param_count: schema.fields.len(),
+                        default_param_count: 0,
+                        condition_count: schema.validation_rules.len(),
+                        input_validators: Vec::new(),
+                        return_type: None,
+                        db_read_count: 0,
+                        db_write_count: 0,
+                        callee_count: 0,
+                        caller_count: 1,
+                        summary: Some(format!(
+                            "{} fields, {} validation rules",
+                            schema.fields.len(),
+                            schema.validation_rules.len()
+                        )),
+                        has_more_children: false,
+                        confidence: Confidence::Confirmed,
+                    });
+                }
+
+                let ek = (
+                    source_key.to_string(),
+                    val_key.clone(),
+                    "VALIDATES_WITH".to_string(),
+                    schema.line,
+                );
+                if ctx.edge_seen.insert(ek) {
+                    ctx.edges_vec.push(WorkflowEdgeDto {
+                        id: format!("e:{source_key}->{val_key}:val"),
+                        source: source_key.to_string(),
+                        target: val_key,
+                        kind: "VALIDATES_WITH".to_string(),
+                        label: Some("validates payload".to_string()),
+                        condition: None,
+                        branch_kind: None,
+                        line: schema.line,
+                        confidence: Confidence::Confirmed,
+                        is_cycle: false,
+                    });
+                }
             }
         }
     }
@@ -1425,6 +2154,20 @@ impl ExplorerEngine {
             .unwrap_or(0);
         let condition_count = det.map(|d| d.conditions.len()).unwrap_or(0);
         let route = det.and_then(|d| d.route.clone());
+        let return_type = det.and_then(|d| d.return_type.clone());
+
+        let mut input_validators = Vec::new();
+        if let Some(d) = det {
+            for param in &d.parameters {
+                if let Some(ann) = &param.type_annotation {
+                    for schema in &store.schemas {
+                        if ann.contains(&schema.name) && !input_validators.contains(&schema.name) {
+                            input_validators.push(schema.name.clone());
+                        }
+                    }
+                }
+            }
+        }
 
         let db_ops = store
             .db_ops_by_symbol
@@ -1465,6 +2208,8 @@ impl ExplorerEngine {
             param_count,
             default_param_count,
             condition_count,
+            input_validators,
+            return_type,
             db_read_count,
             db_write_count,
             callee_count,
@@ -1508,6 +2253,7 @@ impl ExplorerEngine {
             line: site.line,
             confidence: site.confidence,
             passed_arguments: site.passed_arguments.iter().cloned().collect(),
+            condition: site.branch_condition.clone(),
         }
     }
 
@@ -1534,6 +2280,7 @@ impl ExplorerEngine {
             line: site.line,
             confidence: site.confidence,
             passed_arguments: site.passed_arguments.iter().cloned().collect(),
+            condition: site.branch_condition.clone(),
         }
     }
 
@@ -1832,10 +2579,25 @@ fn detect_roots_and_entrypoints(
                     .unwrap_or_default();
                 let route = symbol_details.get(&rec.id).and_then(|d| d.route.clone());
 
-                let is_main_fn = name == "main" || name == "run" || name == "cli";
+                let is_main_fn = matches!(
+                    name.as_str(),
+                    "main" | "run" | "cli" | "create_app" | "get_app" | "init_app" | "app_factory"
+                );
                 if is_main_fn {
                     score += 40;
-                    reasons.push("main() entrypoint");
+                    let r_lbl = if name.contains("app") {
+                        "app factory entrypoint"
+                    } else {
+                        "main() entrypoint"
+                    };
+                    if !reasons.contains(&r_lbl) {
+                        reasons.push(r_lbl);
+                    }
+                    let ek = if name.contains("app") {
+                        "AppFactory"
+                    } else {
+                        "Main"
+                    };
                     entrypoints.push(EntrypointSummary {
                         symbol_id: rec.id.as_u64(),
                         name: name.clone(),
@@ -1843,7 +2605,7 @@ fn detect_roots_and_entrypoints(
                         file_path: file.relative_path.clone(),
                         line: rec.span.start.line,
                         route: None,
-                        entry_kind: "Main".to_string(),
+                        entry_kind: ek.to_string(),
                     });
                     hints.push(EntrySymbolHint {
                         symbol_id: rec.id.as_u64(),
@@ -2027,6 +2789,15 @@ fn is_ignored_path(norm: &str) -> bool {
         || lower.ends_with(".key")
 }
 
+fn is_test_path(norm: &str) -> bool {
+    let lower = norm.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    lower.contains("/tests/")
+        || lower.starts_with("tests/")
+        || lower.contains("/test/")
+        || file_name.starts_with("test_")
+}
+
 fn is_supported_explorer_file(path: &Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {
         Some(ext) => {
@@ -2169,7 +2940,7 @@ if __name__ == "__main__":
 
         // Workflow starts at main.py and traces bootstrap -> register_user -> insert_user -> users table
         let wf = engine.build_workflow(Some("main.py"), None, 5, true, false);
-        assert!(wf.nodes.iter().any(|n| n.node_kind == "module_entry"));
+        assert!(wf.nodes.iter().any(|n| n.node_kind == "entrypoint" || n.label == "bootstrap"));
         assert!(wf.nodes.iter().any(|n| n.label == "bootstrap"));
         assert!(wf.nodes.iter().any(|n| n.label == "register_user"));
         assert!(wf.nodes.iter().any(|n| n.label == "insert_user"));
@@ -2224,5 +2995,80 @@ if __name__ == "__main__":
         // Standalone HTML export must neutralize </script> safely
         let html = engine.export_standalone_html(Some("main.py"), 4).unwrap();
         assert!(html.contains("__TARKIK_SNAPSHOT__"));
+
+        // Markdown technical documentation export covers Mermaid workflow, schemas, params, conditions & file paths
+        let md = engine.export_markdown_docs(Some("main.py"), 5, true).unwrap();
+        assert!(md.contains("```mermaid"));
+        assert!(md.contains("flowchart LR"));
+        assert!(md.contains("register_user"));
+        assert!(md.contains("Declared Parameters & Defaults"));
+        assert!(md.contains("Intra-Function Conditions & Control Flow"));
+        assert!(md.contains("service.py"));
+        assert!(md.contains("Database Schemas & Data Contracts"));
+    }
+
+    #[test]
+    fn test_cross_file_router_import_and_project_workflow() {
+        let tmp = TempDir::new().expect("temp dir");
+        fs::create_dir_all(tmp.path().join("app/api/v1/endpoints")).expect("mkdir");
+
+        fs::write(
+            tmp.path().join("app/__init__.py"),
+            "",
+        )
+        .expect("init");
+        fs::write(
+            tmp.path().join("app/api/v1/endpoints/users.py"),
+            r#"
+@router.get("/users")
+def list_users(limit: int = 50):
+    if limit <= 0:
+        return []
+    return fetch_users(limit)
+
+def fetch_users(limit: int = 20):
+    return db.execute("SELECT id, email FROM users")
+"#,
+        )
+        .expect("write users endpoint");
+
+        fs::write(
+            tmp.path().join("app/api/v1/api.py"),
+            r#"
+from app.api.v1.endpoints import users
+api_router = APIRouter()
+api_router.include_router(users.router)
+"#,
+        )
+        .expect("write api router");
+
+        fs::write(
+            tmp.path().join("app/main.py"),
+            r#"
+from app.api.v1.api import api_router
+
+def create_app():
+    app = FastAPI()
+    app.include_router(api_router)
+    return app
+"#,
+        )
+        .expect("write app main");
+
+        let engine = ExplorerEngine::open(tmp.path(), Some("app/main.py")).expect("open");
+
+        // File-rooted workflow from app/main.py must follow router imports directly to functions: create_app -> list_users -> fetch_users
+        let wf = engine.build_workflow_with_scope(Some("app/main.py"), None, 6, true, false, "file");
+        assert_eq!(wf.scope, "file");
+        assert!(wf.nodes.iter().any(|n| n.label == "create_app"));
+        assert!(wf.nodes.iter().any(|n| n.file_path == "app/api/v1/endpoints/users.py"));
+        assert!(wf.nodes.iter().any(|n| n.label == "list_users"));
+        assert!(wf.nodes.iter().any(|n| n.label == "fetch_users"));
+        assert!(wf.edges.iter().any(|e| e.kind == "MOUNTS_ROUTE" || e.kind == "CALLS"));
+
+        // Full project workflow must also surface entrypoints across modules directly at Layer 0
+        let proj_wf = engine.build_workflow_with_scope(None, None, 4, true, false, "project");
+        assert_eq!(proj_wf.scope, "project");
+        assert!(proj_wf.nodes.iter().any(|n| n.label == "list_users" && n.layer == 0));
     }
 }

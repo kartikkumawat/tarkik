@@ -101,6 +101,8 @@ pub struct EntrypointSummary {
 pub struct WorkflowGraphResponse {
     /// Current revision number.
     pub revision: u64,
+    /// Graph scope (`"file"` for root-file traced workflow, `"project"` for full-project entrypoints).
+    pub scope: String,
     /// Root file used to generate this workflow.
     pub root_file: Option<String>,
     /// Optional explicit root symbol ID when rooted at a single function.
@@ -150,6 +152,10 @@ pub struct WorkflowNodeDto {
     pub default_param_count: usize,
     /// Number of extracted branch/loop/exit conditions.
     pub condition_count: usize,
+    /// Pydantic schemas or validator contracts associated with this function's parameters.
+    pub input_validators: Vec<String>,
+    /// Return type annotation if present.
+    pub return_type: Option<String>,
     /// Number of DB read operations inside this node.
     pub db_read_count: usize,
     /// Number of DB write operations inside this node.
@@ -179,6 +185,10 @@ pub struct WorkflowEdgeDto {
     pub kind: String,
     /// Compact label shown on the connector (e.g. passed argument preview or query kind).
     pub label: Option<String>,
+    /// Enclosing branch condition guarding this invocation (e.g. `if not email`, `else`, `case Ok(x)`).
+    pub condition: Option<String>,
+    /// Normalized condition branch kind (`if`, `else`, `elif`, `match`, `try`, `except`).
+    pub branch_kind: Option<String>,
     /// 1-based source line number of the call or query.
     pub line: u32,
     /// Confidence tag (`Confirmed`, `Inferred`, `Unresolved`).
@@ -228,10 +238,31 @@ pub struct SymbolDetailResponse {
     pub conditions: Vec<ControlFlowBranch>,
     /// Database queries and ORM calls inside this function with correlated expected schema data.
     pub database_operations: Vec<DbOperationDto>,
+    /// Correlated Pydantic / input validator models and rules for this function.
+    pub validators: Vec<ValidatorDocDto>,
     /// Change impact blast radius summary.
     pub impact: Option<ImpactPreviewDto>,
     /// Line-bounded authoritative source code snippet (`Principle 1`).
     pub source_snippet: String,
+}
+
+/// Correlated input validator rule or Pydantic validation schema contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValidatorDocDto {
+    /// Validator schema or model name (e.g. `RegisterRequest`).
+    pub schema_name: String,
+    /// Associated SchemaModel ID if resolved.
+    pub schema_id: Option<u64>,
+    /// Source file defining the validator schema.
+    pub file_path: String,
+    /// 1-based line number.
+    pub line: u32,
+    /// Target field or `@model` level.
+    pub target_field: String,
+    /// Validator method or function name (e.g. `validate_email`).
+    pub validator_name: String,
+    /// Rule expression or decorator (e.g. `@field_validator("email")`).
+    pub rule_expression: String,
 }
 
 /// Incoming caller or outgoing callee invocation with passed arguments.
@@ -253,6 +284,8 @@ pub struct CallSiteDto {
     pub confidence: Confidence,
     /// Exact positional and keyword arguments passed at this call site.
     pub passed_arguments: Vec<PassedArgument>,
+    /// Enclosing branch condition guarding this call site (e.g. `if not email`, `else`).
+    pub condition: Option<String>,
 }
 
 /// SQL or ORM operation executed inside a function along with correlated expected schema shape.

@@ -84,6 +84,8 @@ pub struct CallSiteRecord {
     pub span: Span,
     /// Ordered positional and keyword arguments passed into the callee.
     pub passed_arguments: SmallVec<[PassedArgument; 4]>,
+    /// Enclosing branch condition guarding this invocation (e.g. `if not email`, `else`, `case Ok(x)`).
+    pub branch_condition: Option<String>,
     /// True if invoked inside Python's `if __name__ == "__main__":` guard or module top-level.
     pub is_module_entrypoint_call: bool,
 }
@@ -735,9 +737,9 @@ fn extract_call_sites(
 ) -> (Vec<CallSiteRecord>, bool) {
     let mut call_sites = Vec::new();
     let mut has_main_guard = false;
-    let mut stack: Vec<(Node<'_>, usize, bool)> = vec![(*root, 0, false)];
+    let mut stack: Vec<(Node<'_>, usize, bool, Option<String>)> = vec![(*root, 0, false, None)];
 
-    while let Some((node, depth, in_main_guard)) = stack.pop() {
+    while let Some((node, depth, in_main_guard, branch_condition)) = stack.pop() {
         if depth > MAX_BODY_DEPTH * 3 {
             continue;
         }
@@ -796,6 +798,7 @@ fn extract_call_sites(
                             line: target_span.start.line,
                             span: target_span,
                             passed_arguments,
+                            branch_condition: branch_condition.clone(),
                             is_module_entrypoint_call: caller_symbol.is_none()
                                 && (next_main_guard || lang == SupportedLanguage::Python),
                         });
@@ -804,10 +807,160 @@ fn extract_call_sites(
             }
         }
 
+        // Branch-aware AST children traversal so calls inherit their branch guard condition
+        match lang {
+            SupportedLanguage::Python => match kind {
+                "if_statement" => {
+                    let cond_str = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source))
+                        .unwrap_or_else(|| "condition".to_string());
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        if alt.kind() == "elif_clause" {
+                            stack.push((alt, depth + 1, next_main_guard, branch_condition.clone()));
+                        } else {
+                            stack.push((alt, depth + 1, next_main_guard, Some("else".to_string())));
+                        }
+                    }
+                    if let Some(csq) = node.child_by_field_name("consequence") {
+                        stack.push((
+                            csq,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("if {cond_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                "elif_clause" => {
+                    let cond_str = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source))
+                        .unwrap_or_else(|| "condition".to_string());
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        if alt.kind() == "elif_clause" {
+                            stack.push((alt, depth + 1, next_main_guard, branch_condition.clone()));
+                        } else {
+                            stack.push((alt, depth + 1, next_main_guard, Some("else".to_string())));
+                        }
+                    }
+                    if let Some(csq) = node.child_by_field_name("consequence") {
+                        stack.push((
+                            csq,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("elif {cond_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                "else_clause" => {
+                    if let Some(body) = node.child_by_field_name("body") {
+                        stack.push((body, depth + 1, next_main_guard, Some("else".to_string())));
+                    }
+                    continue;
+                }
+                "case_clause" => {
+                    let pat_str = node
+                        .child(1)
+                        .and_then(|p| compact_node_text(&p, source))
+                        .unwrap_or_else(|| "pattern".to_string());
+                    if let Some(body) = node.child_by_field_name("body") {
+                        stack.push((
+                            body,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("case {pat_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                "try_statement" => {
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        let ck = child.kind();
+                        if ck == "except_clause" {
+                            let exc = compact_node_text(&child, source)
+                                .map(|s| s.split(':').next().unwrap_or(&s).trim().to_string())
+                                .unwrap_or_else(|| "except".to_string());
+                            stack.push((child, depth + 1, next_main_guard, Some(exc)));
+                        } else if ck == "finally_clause" {
+                            stack.push((
+                                child,
+                                depth + 1,
+                                next_main_guard,
+                                Some("finally".to_string()),
+                            ));
+                        }
+                    }
+                    if let Some(body) = node.child_by_field_name("body") {
+                        stack.push((body, depth + 1, next_main_guard, Some("try".to_string())));
+                    }
+                    continue;
+                }
+                _ => {}
+            },
+            SupportedLanguage::Rust => match kind {
+                "if_expression" => {
+                    let cond_str = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source))
+                        .unwrap_or_else(|| "condition".to_string());
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        let is_else_if = alt.child(1).is_some_and(|c| c.kind() == "if_expression");
+                        let branch_lbl = if is_else_if {
+                            alt.child(1)
+                                .and_then(|c| c.child_by_field_name("condition"))
+                                .and_then(|c| compact_node_text(&c, source))
+                                .map(|s| format!("else if {s}"))
+                                .unwrap_or_else(|| "else if".to_string())
+                        } else {
+                            "else".to_string()
+                        };
+                        stack.push((alt, depth + 1, next_main_guard, Some(branch_lbl)));
+                    }
+                    if let Some(csq) = node.child_by_field_name("consequence") {
+                        stack.push((
+                            csq,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("if {cond_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                "else_clause" => {
+                    let count = node.child_count();
+                    for idx in (0..count).rev() {
+                        if let Some(child) = node.child(idx) {
+                            stack.push((child, depth + 1, next_main_guard, branch_condition.clone()));
+                        }
+                    }
+                    continue;
+                }
+                "match_arm" => {
+                    let pat_str = node
+                        .child_by_field_name("pattern")
+                        .and_then(|p| compact_node_text(&p, source))
+                        .unwrap_or_else(|| "_".to_string());
+                    if let Some(val) = node.child_by_field_name("value") {
+                        stack.push((
+                            val,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("match {pat_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                _ => {}
+            },
+        }
+
         let count = node.child_count();
         for idx in (0..count).rev() {
             if let Some(child) = node.child(idx) {
-                stack.push((child, depth + 1, next_main_guard));
+                stack.push((child, depth + 1, next_main_guard, branch_condition.clone()));
             }
         }
     }

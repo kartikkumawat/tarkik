@@ -28,6 +28,14 @@
       </nav>
 
       <div class="controls-group">
+        <label class="control-field" title="Workflow trace scope: root file (+ imported modules) or full project entrypoints">
+          <span class="control-label">Scope</span>
+          <select id="scopeSelect" class="select-input select-compact">
+            <option value="file" selected>Root File Flow</option>
+            <option value="project">Full Project</option>
+          </select>
+        </label>
+
         <label class="control-field" title="Select starting root file for workflow">
           <span class="control-label">Root File</span>
           <select id="rootFileSelect" class="select-input"></select>
@@ -64,6 +72,9 @@
           <div id="searchResults" class="search-dropdown hidden"></div>
         </div>
 
+        <button id="exportMdBtn" class="btn btn-subtle" type="button" title="Download comprehensive Markdown (.md) technical & workflow documentation">
+          Export Docs (.md)
+        </button>
         <button id="exportBtn" class="btn btn-primary" type="button" title="Download standalone offline HTML snapshot">
           Export HTML
         </button>

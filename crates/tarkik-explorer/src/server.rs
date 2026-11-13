@@ -312,13 +312,15 @@ fn handle_client(
                 .get("include_unresolved")
                 .map(|s| s == "true" || s == "1")
                 .unwrap_or(false);
+            let scope = query.get("scope").map(String::as_str).unwrap_or("file");
 
-            let wf = engine.build_workflow(
+            let wf = engine.build_workflow_with_scope(
                 root_file,
                 root_symbol,
                 depth,
                 include_db,
                 include_unresolved,
+                scope,
             );
             write_json(&mut stream, "200 OK", &wf);
         }
@@ -361,7 +363,8 @@ fn handle_client(
                 .get("depth")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(4);
-            match engine.export_standalone_html(root_file, depth) {
+            let scope = query.get("scope").map(String::as_str).unwrap_or("file");
+            match engine.export_standalone_html_with_scope(root_file, depth, scope) {
                 Ok(html) => {
                     let headers = concat!(
                         "HTTP/1.1 200 OK\r\n",
@@ -374,6 +377,37 @@ fn handle_client(
                     let resp = format!("{headers}Content-Length: {}\r\n\r\n", html.len());
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.write_all(html.as_bytes());
+                }
+                Err(e) => {
+                    write_error_json(&mut stream, "500 Internal Server Error", &e.to_string())
+                }
+            }
+        }
+        ("GET", "/api/export-md") => {
+            let root_file = query.get("root_file").map(String::as_str);
+            let depth = query
+                .get("depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4);
+            let full_project = query
+                .get("scope")
+                .is_some_and(|s| s.eq_ignore_ascii_case("project"))
+                || query
+                    .get("project")
+                    .is_some_and(|s| s == "true" || s == "1");
+            match engine.export_markdown_docs(root_file, depth, full_project) {
+                Ok(md) => {
+                    let headers = concat!(
+                        "HTTP/1.1 200 OK\r\n",
+                        "Content-Type: text/markdown; charset=utf-8\r\n",
+                        "Content-Disposition: attachment; filename=\"tarkik-technical-docs.md\"\r\n",
+                        "X-Content-Type-Options: nosniff\r\n",
+                        "Cache-Control: no-store\r\n",
+                        "Connection: close\r\n"
+                    );
+                    let resp = format!("{headers}Content-Length: {}\r\n\r\n", md.len());
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(md.as_bytes());
                 }
                 Err(e) => {
                     write_error_json(&mut stream, "500 Internal Server Error", &e.to_string())
@@ -598,14 +632,29 @@ mod tests {
         assert!(resp.contains("200 OK"));
         assert!(resp.contains("\"active_root_file\":\"app.py\""));
 
-        // Request /api/workflow
+        // Request /api/workflow (including scope=project)
         let mut wf_conn = TcpStream::connect(addr).expect("connect wf");
         wf_conn
-            .write_all(b"GET /api/workflow?root_file=app.py HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .write_all(
+                b"GET /api/workflow?root_file=app.py&scope=project HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            )
             .expect("write wf");
         let mut wf_resp = String::new();
         wf_conn.read_to_string(&mut wf_resp).expect("read wf");
         assert!(wf_resp.contains("\"label\":\"main\""));
+        assert!(wf_resp.contains("\"scope\":\"project\""));
+
+        // Request /api/export-md
+        let mut md_conn = TcpStream::connect(addr).expect("connect md");
+        md_conn
+            .write_all(b"GET /api/export-md?root_file=app.py&scope=project HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write md");
+        let mut md_resp = String::new();
+        md_conn.read_to_string(&mut md_resp).expect("read md");
+        assert!(md_resp.contains("200 OK"));
+        assert!(md_resp.contains("text/markdown"));
+        assert!(md_resp.contains("# "));
+        assert!(md_resp.contains("```mermaid"));
 
         server.stop();
     }

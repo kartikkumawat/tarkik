@@ -33,6 +33,8 @@ enum CliAction {
         depth: usize,
         no_open: bool,
         export_html: Option<PathBuf>,
+        export_md: Option<PathBuf>,
+        full_project: bool,
     },
 }
 
@@ -66,6 +68,8 @@ where
         let mut depth: usize = 8;
         let mut no_open = false;
         let mut export_html: Option<PathBuf> = None;
+        let mut export_md: Option<PathBuf> = None;
+        let mut full_project = false;
 
         while let Some(arg) = iter.next() {
             if matches!(arg.as_str(), "-h" | "--help") {
@@ -76,6 +80,10 @@ where
             }
             if arg == "--no-open" {
                 no_open = true;
+                continue;
+            }
+            if arg == "--project" || arg == "--all-modules" {
+                full_project = true;
                 continue;
             }
             if arg == "--root-file" || arg == "--main-file" {
@@ -139,6 +147,22 @@ where
                 )?));
                 continue;
             }
+            if arg == "--export-md" {
+                export_md = Some(PathBuf::from(take_flag_value(
+                    "--export-md",
+                    None,
+                    &mut iter,
+                )?));
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--export-md=") {
+                export_md = Some(PathBuf::from(take_flag_value(
+                    "--export-md",
+                    Some(val),
+                    &mut iter,
+                )?));
+                continue;
+            }
             if arg.starts_with('-') {
                 bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
             }
@@ -155,6 +179,8 @@ where
             depth,
             no_open,
             export_html,
+            export_md,
+            full_project,
         });
     }
 
@@ -229,7 +255,7 @@ USAGE:
   tarkik [TARGET_DIRECTORY] [--persist]
   tarkik audit [TARGET_DIRECTORY]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
-  tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--export-html <PATH>]
+  tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--project] [--export-html <PATH>] [--export-md <PATH>]
   tarkik --help | -h
   tarkik --version | -V
 
@@ -245,7 +271,9 @@ OPTIONS:
   --port <PORT>             Bind HTTP UI server to loopback port (default: auto)
   --depth <N>               Default/export call traversal depth (default: 8)
   --no-open                 Start server without opening default web browser
+  --project                 Include full-project entrypoints & all modules (alias: --all-modules)
   --export-html <PATH>      Export self-contained offline HTML workflow snapshot and exit
+  --export-md <PATH>        Export detailed Markdown (.md) technical & workflow documentation and exit
   -h, --help                Print help information
   -V, --version             Print version information",
         env!("CARGO_PKG_VERSION")
@@ -345,7 +373,18 @@ fn main() -> Result<()> {
             depth,
             no_open,
             export_html,
-        } => run_ui(target_dir, root_file, port, depth, no_open, export_html),
+            export_md,
+            full_project,
+        } => run_ui(
+            target_dir,
+            root_file,
+            port,
+            depth,
+            no_open,
+            export_html,
+            export_md,
+            full_project,
+        ),
         CliAction::Run {
             target_dir,
             impact_target,
@@ -725,7 +764,7 @@ fn open_in_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_export_html(export_path: &Path, html: &str) -> Result<()> {
+fn write_export_file(export_path: &Path, content: &str, label: &str) -> Result<()> {
     if let Some(parent) = export_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).with_context(|| {
@@ -736,10 +775,11 @@ fn write_export_html(export_path: &Path, html: &str) -> Result<()> {
             })?;
         }
     }
-    fs::write(export_path, html.as_bytes())
-        .with_context(|| format!("failed to write HTML snapshot to {}", export_path.display()))
+    fs::write(export_path, content.as_bytes())
+        .with_context(|| format!("failed to write {label} to {}", export_path.display()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_ui(
     target_dir_opt: Option<PathBuf>,
     root_file: Option<String>,
@@ -747,6 +787,8 @@ fn run_ui(
     depth: usize,
     no_open: bool,
     export_html: Option<PathBuf>,
+    export_md: Option<PathBuf>,
+    full_project: bool,
 ) -> Result<()> {
     tracing_subscriber::fmt::init();
 
@@ -761,15 +803,11 @@ fn run_ui(
     let overview = engine.get_overview();
     let active_root = overview.active_root_file.as_deref().unwrap_or("(auto)");
 
-    if let Some(export_path) = export_html {
-        let html = engine
-            .export_standalone_html(root_file.as_deref(), depth)
-            .context("failed to export standalone HTML workflow snapshot")?;
-        write_export_html(&export_path, &html)?;
-
+    if export_html.is_some() || export_md.is_some() {
+        let scope = if full_project { "project" } else { "file" };
         println!("============================================================");
         println!(
-            " Tarkik Explorer v{} - Offline Workflow Snapshot",
+            " Tarkik Explorer v{} - Documentation & Workflow Export",
             env!("CARGO_PKG_VERSION")
         );
         println!(
@@ -777,7 +815,7 @@ fn run_ui(
             overview.repo_name,
             target_dir.display()
         );
-        println!(" Active Root:   {}", active_root);
+        println!(" Active Root:   {} (scope: {scope})", active_root);
         println!(
             " Coverage:      {} files, {} symbols, {} edges, {} schemas, {} DB ops",
             overview.total_files,
@@ -786,12 +824,33 @@ fn run_ui(
             overview.total_schemas,
             overview.total_db_operations
         );
-        println!(
-            " Exported HTML: {} ({:.1} KB in {:.2?})",
-            export_path.display(),
-            html.len() as f64 / 1024.0,
-            started.elapsed()
-        );
+
+        if let Some(export_path) = export_html {
+            let html = engine
+                .export_standalone_html_with_scope(root_file.as_deref(), depth, scope)
+                .context("failed to export standalone HTML workflow snapshot")?;
+            write_export_file(&export_path, &html, "HTML snapshot")?;
+            println!(
+                " Exported HTML: {} ({:.1} KB in {:.2?})",
+                export_path.display(),
+                html.len() as f64 / 1024.0,
+                started.elapsed()
+            );
+        }
+
+        if let Some(md_path) = export_md {
+            let md = engine
+                .export_markdown_docs(root_file.as_deref(), depth, full_project)
+                .context("failed to export Markdown technical documentation")?;
+            write_export_file(&md_path, &md, "Markdown documentation")?;
+            println!(
+                " Exported Docs: {} ({:.1} KB in {:.2?})",
+                md_path.display(),
+                md.len() as f64 / 1024.0,
+                started.elapsed()
+            );
+        }
+
         println!("============================================================");
         return Ok(());
     }
@@ -911,6 +970,8 @@ mod tests {
                 depth: 8,
                 no_open: false,
                 export_html: None,
+                export_md: None,
+                full_project: false,
             }
         );
 
@@ -925,8 +986,10 @@ mod tests {
                 "--depth",
                 "12",
                 "--no-open",
+                "--project",
                 "--export-html",
                 "out/workflow.html",
+                "--export-md=out/docs.md",
             ]))
             .unwrap(),
             CliAction::Ui {
@@ -936,6 +999,8 @@ mod tests {
                 depth: 12,
                 no_open: true,
                 export_html: Some(PathBuf::from("out/workflow.html")),
+                export_md: Some(PathBuf::from("out/docs.md")),
+                full_project: true,
             }
         );
 
@@ -948,10 +1013,13 @@ mod tests {
                 depth: 8,
                 no_open: false,
                 export_html: None,
+                export_md: None,
+                full_project: false,
             }
         );
 
         assert!(parse_args(to_args(&["tarkik", "ui", "--root-file"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "ui", "--export-md"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "ui", "--port", "not-a-number"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "ui", "--depth", "0"])).is_err());
         assert!(parse_args(to_args(&["tarkik", "ui", "--unknown"])).is_err());

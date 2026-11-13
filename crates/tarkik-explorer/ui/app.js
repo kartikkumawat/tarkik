@@ -11,6 +11,7 @@
     selectedDetail: null,
     activeView: 'workflow',
     activeDrawerTab: 'overview',
+    scope: 'file',
     rootFile: null,
     rootSymbolId: null,
     depth: 4,
@@ -29,10 +30,10 @@
     layoutBounds: { width: 1200, height: 800 },
   };
 
-  const CARD_W = 256;
-  const CARD_H = 118;
-  const COL_GAP = 105;
-  const ROW_GAP = 26;
+  const CARD_W = 264;
+  const CARD_H = 124;
+  const COL_GAP = 112;
+  const ROW_GAP = 32;
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -60,6 +61,11 @@
     const c = (conf || 'unresolved').toLowerCase();
     const cls = c === 'confirmed' ? 'pill-green' : c === 'inferred' ? 'pill-amber' : 'pill-red';
     return `<span class="mini-pill ${cls}">${esc(conf)}</span>`;
+  }
+
+  function truncateStr(s, n) {
+    if (!s) return '';
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
   }
 
   // Initialization
@@ -159,6 +165,7 @@
       return;
     }
     const params = new URLSearchParams();
+    params.set('scope', state.scope || 'file');
     if (state.rootFile) params.set('root_file', state.rootFile);
     if (state.rootSymbolId) params.set('root_symbol', String(state.rootSymbolId));
     params.set('depth', String(state.depth));
@@ -167,6 +174,10 @@
 
     const wf = await apiGet(`/api/workflow?${params.toString()}`);
     state.workflow = wf;
+    if (wf && wf.scope) {
+      state.scope = wf.scope;
+      if ($('scopeSelect')) $('scopeSelect').value = wf.scope;
+    }
     renderWorkflow(wf, fitCamera);
   }
 
@@ -230,115 +241,140 @@
       columns.get(n.layer).push(n);
     }
 
-    const sortedLayers = Array.from(columns.keys()).sort((a, b) => a - b);
+    // Group columns first, render cards into DOM, measure actual card heights,
+    // then stack vertically with dynamic offsets so cards NEVER overlap.
     state.layoutNodes.clear();
+    const sortedLayers = Array.from(columns.keys()).sort((a, b) => a - b);
+    let maxX = 800;
+    let maxY = 500;
 
-    let maxY = 200;
-    let maxX = 400;
+    const nodeLayer = $('nodeLayer');
+    nodeLayer.innerHTML = '';
+    const placedColumns = [];
 
-    sortedLayers.forEach((layer, colIdx) => {
-      const colNodes = columns.get(layer);
-      // Keep DB nodes grouped neatly at bottom of their column
+    sortedLayers.forEach((layerKey, colIdx) => {
+      const colNodes = columns.get(layerKey) || [];
+      // Keep DB nodes grouped neatly at bottom of their column, then group by file & line
       colNodes.sort((a, b) => {
         const aDb = a.node_kind === 'database' ? 1 : 0;
         const bDb = b.node_kind === 'database' ? 1 : 0;
         if (aDb !== bDb) return aDb - bDb;
-        return (a.line || 0) - (b.line || 0);
+        return (a.file_path || '').localeCompare(b.file_path || '')
+          || ((a.line || 0) - (b.line || 0))
+          || (a.label || '').localeCompare(b.label || '');
       });
-
       const x = 40 + colIdx * (CARD_W + COL_GAP);
-      colNodes.forEach((node, rowIdx) => {
-        const y = 40 + rowIdx * (CARD_H + ROW_GAP);
-        state.layoutNodes.set(node.id, { node, x, y });
-        maxY = Math.max(maxY, y + CARD_H + 80);
-      });
-      maxX = Math.max(maxX, x + CARD_W + 80);
+      const colEntries = [];
+
+      for (const node of colNodes) {
+        const el = document.createElement('div');
+        el.className = 'wf-node';
+        if (node.is_entrypoint || node.route) el.classList.add('kind-entrypoint');
+        else if (node.node_kind === 'module_entry') el.classList.add('kind-module_entry');
+        if (node.node_kind === 'database') el.classList.add('kind-database');
+        if (node.node_kind === 'validator') el.classList.add('kind-validator');
+        if (node.node_kind === 'external') el.classList.add('kind-external');
+        if (node.id === state.selectedNodeId) el.classList.add('selected');
+        el.style.left = `${x}px`;
+        el.style.top = '40px';
+        el.dataset.nodeId = node.id;
+
+        const badges = [];
+        if (node.route) {
+          badges.push(`<span class="mini-pill pill-green">${esc(node.route.kind)} ${esc(node.route.path)}</span>`);
+        } else if (node.is_entrypoint) {
+          badges.push('<span class="mini-pill pill-green">ROOT</span>');
+        } else if (node.node_kind === 'module_entry') {
+          badges.push('<span class="mini-pill pill-purple">MODULE</span>');
+        } else if (node.node_kind === 'validator') {
+          badges.push('<span class="mini-pill pill-purple">VALIDATOR</span>');
+        }
+        if (node.is_async) badges.push('<span class="mini-pill pill-purple">async</span>');
+        if (node.param_count > 0 && node.node_kind !== 'database' && node.node_kind !== 'validator') {
+          const pTxt = node.default_param_count > 0
+            ? `${node.param_count} params (${node.default_param_count} def)`
+            : `${node.param_count} params`;
+          badges.push(`<span class="mini-pill pill-blue">${esc(pTxt)}</span>`);
+        }
+        if (node.input_validators && node.input_validators.length) {
+          badges.push(`<span class="mini-pill pill-purple" title="Input Validator: ${esc(node.input_validators.join(', '))}">val: ${esc(node.input_validators[0])}</span>`);
+        }
+        if (node.return_type) {
+          badges.push(`<span class="mini-pill" title="Returns: ${esc(node.return_type)}">→ ${esc(truncateStr(node.return_type, 14))}</span>`);
+        }
+        if (node.condition_count > 0) {
+          badges.push(`<span class="mini-pill pill-amber">${node.condition_count} cond</span>`);
+        }
+        if (node.db_read_count > 0) {
+          badges.push(`<span class="mini-pill" style="color:var(--cyan)">SQL R:${node.db_read_count}</span>`);
+        }
+        if (node.db_write_count > 0) {
+          badges.push(`<span class="mini-pill pill-red">SQL W:${node.db_write_count}</span>`);
+        }
+
+        const isCollapsed = state.collapsedNodes.has(node.id);
+        const canCollapse = node.callee_count > 0 && node.node_kind !== 'database';
+
+        el.innerHTML = `
+          <div class="wf-node-head">
+            <span class="wf-node-title" title="${esc(node.qualified_name)}">${esc(node.label)}</span>
+            ${confBadge(node.confidence)}
+          </div>
+          <div class="wf-node-file" title="${esc(node.file_path)}:${node.line}">${esc(node.file_path)}:${node.line || 1}</div>
+          <div class="wf-badge-row">${badges.join('')}</div>
+          ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
+          <div class="wf-node-actions">
+            <span>L${node.layer} · ${node.callee_count} out / ${node.caller_count} in</span>
+            <div style="display:flex;gap:4px;">
+              ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
+              ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
+            </div>
+          </div>
+        `;
+
+        el.addEventListener('click', (ev) => {
+          if (ev.target.closest('.js-collapse')) {
+            ev.stopPropagation();
+            if (state.collapsedNodes.has(node.id)) state.collapsedNodes.delete(node.id);
+            else state.collapsedNodes.add(node.id);
+            renderWorkflow(state.workflow, false);
+            return;
+          }
+          if (ev.target.closest('.js-deeper')) {
+            ev.stopPropagation();
+            if (node.symbol_id) {
+              setRootSymbol(node.symbol_id);
+            } else {
+              state.depth = Math.min(12, state.depth + 2);
+              $('depthSelect').value = String(state.depth);
+              loadWorkflow(false);
+            }
+            return;
+          }
+          onNodeClicked(node);
+        });
+
+        nodeLayer.appendChild(el);
+        colEntries.push({ node, el });
+      }
+
+      placedColumns.push({ x, colEntries });
+      maxX = Math.max(maxX, x + CARD_W + 96);
     });
 
-    state.layoutBounds = { width: maxX, height: maxY };
-
-    // Render nodes
-    const nodeLayer = $('nodeLayer');
-    nodeLayer.innerHTML = '';
-
-    for (const { node, x, y } of state.layoutNodes.values()) {
-      const el = document.createElement('div');
-      el.className = 'wf-node';
-      if (node.is_entrypoint || node.route) el.classList.add('kind-entrypoint');
-      if (node.node_kind === 'database') el.classList.add('kind-database');
-      if (node.node_kind === 'external') el.classList.add('kind-external');
-      if (node.id === state.selectedNodeId) el.classList.add('selected');
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
-      el.dataset.nodeId = node.id;
-
-      const badges = [];
-      if (node.route) {
-        badges.push(`<span class="mini-pill pill-green">${esc(node.route.kind)} ${esc(node.route.path)}</span>`);
-      } else if (node.is_entrypoint) {
-        badges.push('<span class="mini-pill pill-green">ROOT</span>');
+    // Pass 2: measure rendered card heights and assign non-overlapping Y coordinates
+    for (const { x, colEntries } of placedColumns) {
+      let curY = 40;
+      for (const { node, el } of colEntries) {
+        const measuredH = Math.max(CARD_H, el.offsetHeight || CARD_H);
+        el.style.top = `${curY}px`;
+        state.layoutNodes.set(node.id, { node, x, y: curY, h: measuredH });
+        curY += measuredH + ROW_GAP;
       }
-      if (node.is_async) badges.push('<span class="mini-pill pill-purple">async</span>');
-      if (node.param_count > 0 && node.node_kind !== 'database') {
-        const pTxt = node.default_param_count > 0
-          ? `${node.param_count} params (${node.default_param_count} def)`
-          : `${node.param_count} params`;
-        badges.push(`<span class="mini-pill pill-blue">${esc(pTxt)}</span>`);
-      }
-      if (node.condition_count > 0) {
-        badges.push(`<span class="mini-pill pill-amber">${node.condition_count} cond</span>`);
-      }
-      if (node.db_read_count > 0) {
-        badges.push(`<span class="mini-pill" style="color:var(--cyan)">SQL R:${node.db_read_count}</span>`);
-      }
-      if (node.db_write_count > 0) {
-        badges.push(`<span class="mini-pill pill-red">SQL W:${node.db_write_count}</span>`);
-      }
-
-      const isCollapsed = state.collapsedNodes.has(node.id);
-      const canCollapse = node.callee_count > 0 && node.node_kind !== 'database';
-
-      el.innerHTML = `
-        <div class="wf-node-head">
-          <span class="wf-node-title" title="${esc(node.qualified_name)}">${esc(node.label)}</span>
-          ${confBadge(node.confidence)}
-        </div>
-        <div class="wf-node-file" title="${esc(node.file_path)}:${node.line}">${esc(node.file_path)}:${node.line || 1}</div>
-        <div class="wf-badge-row">${badges.join('')}</div>
-        ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
-        <div class="wf-node-actions">
-          <span>L${node.layer} · ${node.callee_count} out / ${node.caller_count} in</span>
-          <div style="display:flex;gap:4px;">
-            ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
-            ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
-          </div>
-        </div>
-      `;
-
-      el.addEventListener('click', (ev) => {
-        if (ev.target.closest('.js-collapse')) {
-          ev.stopPropagation();
-          if (state.collapsedNodes.has(node.id)) state.collapsedNodes.delete(node.id);
-          else state.collapsedNodes.add(node.id);
-          renderWorkflow(state.workflow, false);
-          return;
-        }
-        if (ev.target.closest('.js-deeper')) {
-          ev.stopPropagation();
-          if (node.symbol_id) {
-            setRootSymbol(node.symbol_id);
-          } else {
-            state.depth = Math.min(12, state.depth + 2);
-            $('depthSelect').value = String(state.depth);
-            loadWorkflow(false);
-          }
-          return;
-        }
-        onNodeClicked(node);
-      });
-
-      nodeLayer.appendChild(el);
+      maxY = Math.max(maxY, curY + 80);
     }
+
+    state.layoutBounds = { width: maxX, height: maxY };
 
     // Render SVG edges
     const svg = $('edgeLayer');
@@ -375,9 +411,9 @@
       if (!sPos || !tPos) continue;
 
       const x1 = sPos.x + CARD_W;
-      const y1 = sPos.y + CARD_H * 0.45;
+      const y1 = sPos.y + (sPos.h || CARD_H) * 0.45;
       const x2 = tPos.x;
-      const y2 = tPos.y + CARD_H * 0.45;
+      const y2 = tPos.y + (tPos.h || CARD_H) * 0.45;
 
       let d;
       if (edge.is_cycle || x2 <= x1) {
@@ -385,15 +421,21 @@
         const midX = (x1 + x2) / 2;
         const arcY = Math.min(sPos.y, tPos.y) - 48;
         d = `M ${sPos.x + CARD_W * 0.5} ${sPos.y} C ${sPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${tPos.y}`;
+        if (edge.condition) {
+          paths.push(`<text class="wf-edge-condition" x="${midX}" y="${arcY - 2}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
+        }
         if (edge.label) {
           paths.push(`<text class="wf-edge-label" x="${midX}" y="${arcY + 12}" text-anchor="middle">${esc(edge.label)}</text>`);
         }
       } else {
         const dx = Math.max(48, (x2 - x1) * 0.5);
         d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+        const lx = (x1 + x2) / 2;
+        const ly = (y1 + y2) / 2 - 6;
+        if (edge.condition) {
+          paths.push(`<text class="wf-edge-condition" x="${lx}" y="${edge.label ? ly - 10 : ly}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
+        }
         if (edge.label) {
-          const lx = (x1 + x2) / 2;
-          const ly = (y1 + y2) / 2 - 6;
           paths.push(`<text class="wf-edge-label" x="${lx}" y="${ly}" text-anchor="middle">${esc(edge.label)}</text>`);
         }
       }
@@ -402,6 +444,9 @@
       let marker = 'arrow-green';
       if (edge.is_cycle) {
         cls = 'cycle';
+        marker = 'arrow-purple';
+      } else if (edge.kind === 'VALIDATES_WITH') {
+        cls = 'validates';
         marker = 'arrow-purple';
       } else if (edge.kind === 'READS_FROM') {
         cls = 'reads';
@@ -439,7 +484,7 @@
     const el = document.querySelector(`.wf-node[data-node-id="${CSS.escape(node.id)}"]`);
     if (el) el.classList.add('selected');
 
-    if (node.node_kind === 'database') {
+    if (node.node_kind === 'database' || node.node_kind === 'validator') {
       openDatabaseNodeDrawer(node);
       return;
     }
@@ -487,7 +532,7 @@
     state.selectedDetail = detail;
     $('drawerKindBadge').textContent = detail.kind;
     $('drawerTitle').textContent = detail.name;
-    $('drawerSubtitle').textContent = `${detail.file_path}:${detail.line}-${detail.end_line}`;
+    $('drawerSubtitle').textContent = `File: ${detail.file_path} (L${detail.line}-${detail.end_line})`;
     renderDrawerBody();
   }
 
@@ -500,7 +545,7 @@
 
     $('drawerKindBadge').textContent = schema ? schema.kind : 'database';
     $('drawerTitle').textContent = node.label;
-    $('drawerSubtitle').textContent = schema ? `${schema.file_path}:${schema.line}` : 'Unresolved Schema';
+    $('drawerSubtitle').textContent = schema ? `File: ${schema.file_path} (L${schema.line})` : 'Unresolved Schema';
 
     if (!schema) {
       $('drawerBody').innerHTML = `
@@ -523,12 +568,18 @@
     state.selectedDetail = null;
     $('drawerKindBadge').textContent = node.node_kind;
     $('drawerTitle').textContent = node.label;
-    $('drawerSubtitle').textContent = node.qualified_name;
+    const loc = node.file_path && node.file_path !== 'external / unresolved'
+      ? `File: ${node.file_path} (L${node.line || 1})`
+      : node.qualified_name;
+    $('drawerSubtitle').textContent = loc;
     $('drawerBody').innerHTML = `
+      <div class="drawer-file-banner">
+        <div><strong>File Path:</strong> <span class="mono">${esc(node.file_path || 'unknown')}</span>${node.line ? ` <span class="muted">· Line ${node.line}</span>` : ''}</div>
+        <div><strong>Qualified:</strong> <span class="mono muted">${esc(node.qualified_name || node.label)}</span></div>
+      </div>
       <div class="panel-block">
         <h4>Details</h4>
-        <p class="muted">${esc(node.summary || 'External or offline-unloaded symbol.')}</p>
-        <p><strong>Location:</strong> <span class="mono">${esc(node.file_path)}:${node.line}</span></p>
+        <p class="muted">${esc(node.summary || 'External, imported module, or offline-unloaded symbol.')}</p>
       </div>
     `;
   }
@@ -568,6 +619,10 @@
         : '<p class="muted">No outgoing function calls inside this body.</p>';
 
       body.innerHTML = `
+        <div class="drawer-file-banner">
+          <div><strong>Source File:</strong> <span class="mono">${esc(d.file_path)}</span> <span class="muted">(Lines ${d.line}–${d.end_line})</span></div>
+          <div><strong>Qualified Name:</strong> <span class="mono muted">${esc(d.qualified_name)}</span></div>
+        </div>
         <div class="panel-block">
           <h4>Signature &amp; Return Type</h4>
           <div class="code-box">${esc(d.signature || d.name)}</div>
@@ -591,6 +646,23 @@
           <h4>Outgoing Calls — Arguments Passed Out (${d.outgoing_calls.length})</h4>
           ${calleesHtml}
         </div>
+        ${d.validators && d.validators.length ? `
+        <div class="panel-block">
+          <h4>Input Validators &amp; Pydantic Schemas (${d.validators.length})</h4>
+          ${d.validators.map((v) => `
+            <div class="validator-card">
+              <div class="call-card-head">
+                <div>
+                  <span class="mini-pill pill-purple">VALIDATOR</span>
+                  <strong style="margin-left:6px;">${esc(v.schema_name)}</strong>
+                  ${v.target_field ? `<span class="muted" style="margin-left:6px;">target: <code>${esc(v.target_field)}</code></span>` : ''}
+                </div>
+                <span class="mono muted">${esc(v.file_path)}:${v.line}</span>
+              </div>
+              <div class="code-box" style="margin-top:6px;font-size:11px;">${esc(v.rule_expression)}</div>
+            </div>
+          `).join('')}
+        </div>` : ''}
       `;
     } else if (tab === 'conditions') {
       const list = d.conditions || [];
@@ -675,6 +747,10 @@
         `).join('')}</div>`
       : '<div class="muted" style="font-size:11px;margin-top:4px;">Called with () — 0 arguments passed</div>';
 
+    const condHtml = c.condition
+      ? `<div style="margin-top:5px;"><span class="cond-badge">[${esc(c.condition)}]</span></div>`
+      : '';
+
     const titleEl = c.symbol_id
       ? `<button class="link-btn js-jump-sym" data-sym-id="${c.symbol_id}" type="button">${esc(c.qualified_name || c.name)}</button>`
       : `<span class="mono"><strong>${esc(c.receiver ? `${c.receiver}.${c.name}` : c.name)}</strong></span>`;
@@ -685,6 +761,7 @@
           ${titleEl}
           <div>${confBadge(c.confidence)} <span class="mono muted">${c.file_path ? esc(c.file_path) + ':' : 'L'}${c.line}</span></div>
         </div>
+        ${condHtml}
         <div class="muted" style="font-size:10.5px;margin-top:2px;">${dir === 'incoming' ? 'Passed into this function:' : 'Arguments passed by this call:'}</div>
         ${argsHtml}
       </div>
@@ -705,7 +782,7 @@
     const key = `sym:${symbolId}`;
     if (state.layoutNodes.has(key)) {
       const entry = state.layoutNodes.get(key);
-      centerOnPoint(entry.x + CARD_W / 2, entry.y + CARD_H / 2);
+      centerOnPoint(entry.x + CARD_W / 2, entry.y + (entry.h || CARD_H) / 2);
       await onNodeClicked(entry.node);
     } else if (!SNAPSHOT) {
       const det = await apiGet(`/api/symbol/${symbolId}`);
@@ -713,7 +790,7 @@
       $('inspectorDrawer').classList.remove('hidden');
       $('drawerKindBadge').textContent = det.kind;
       $('drawerTitle').textContent = det.name;
-      $('drawerSubtitle').textContent = `${det.file_path}:${det.line}-${det.end_line}`;
+      $('drawerSubtitle').textContent = `File: ${det.file_path} (L${det.line}-${det.end_line})`;
       $('setAsRootBtn').classList.remove('hidden');
       $('setAsRootBtn').onclick = () => setRootSymbol(symbolId);
       renderDrawerBody();
@@ -799,6 +876,8 @@
 
     el.querySelectorAll('.entry-row').forEach((row) => {
       row.addEventListener('click', async () => {
+        state.scope = 'file';
+        if ($('scopeSelect')) $('scopeSelect').value = 'file';
         state.rootFile = row.dataset.file;
         state.rootSymbolId = Number(row.dataset.sym) || null;
         $('rootFileSelect').value = state.rootFile;
@@ -807,6 +886,78 @@
         await loadWorkflow(true);
       });
     });
+  }
+
+  function downloadOfflineMarkdown() {
+    if (!SNAPSHOT) return;
+    const ov = SNAPSHOT.overview || {};
+    const wf = SNAPSHOT.workflow || {};
+    const detailsMap = SNAPSHOT.symbolDetails || {};
+    const schemas = (SNAPSHOT.schemas && SNAPSHOT.schemas.schemas) || [];
+    const lines = [];
+    const cell = (v) => String(v ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+    lines.push(`# ${ov.repo_name || 'Repository'} — Technical & Workflow Documentation`);
+    lines.push('');
+    lines.push(`> Revision \`r${ov.revision || 1}\` • Offline Snapshot Export`);
+    lines.push('');
+    lines.push('## Execution Workflow Diagram');
+    lines.push('');
+    lines.push('```mermaid');
+    lines.push('flowchart LR');
+    for (const n of (wf.nodes || []).slice(0, 120)) {
+      const mid = `N_${String(n.id).replace(/[^A-Za-z0-9_]/g, '_')}`;
+      lines.push(`  ${mid}["${String(n.label).replace(/"/g, '#quot;')} (${cell(n.file_path)}:${n.line || 1})"]`);
+    }
+    for (const e of (wf.edges || []).slice(0, 200)) {
+      const s = `N_${String(e.source).replace(/[^A-Za-z0-9_]/g, '_')}`;
+      const t = `N_${String(e.target).replace(/[^A-Za-z0-9_]/g, '_')}`;
+      lines.push(`  ${s} -- "${cell(e.kind)}" --> ${t}`);
+    }
+    lines.push('```');
+    lines.push('');
+    lines.push('## Function Documentation');
+    lines.push('');
+    for (const d of Object.values(detailsMap)) {
+      lines.push(`### \`${d.name}\` (\`${d.file_path}:${d.line}-${d.end_line}\`)`);
+      lines.push('');
+      if (d.docstring) lines.push(`> ${String(d.docstring).replace(/\r?\n/g, '\n> ')}\n`);
+      if (d.parameters && d.parameters.length) {
+        lines.push('| Parameter | Type | Required | Default |');
+        lines.push('|---|---|---|---|');
+        for (const p of d.parameters) {
+          lines.push(`| \`${cell(p.name)}\` | \`${cell(p.type_annotation || '—')}\` | ${p.required ? 'Yes' : 'No'} | \`${cell(p.default_value || '—')}\` |`);
+        }
+        lines.push('');
+      }
+      if (d.conditions && d.conditions.length) {
+        lines.push('| Line | Step | Condition | Outcome |');
+        lines.push('|---|---|---|---|');
+        for (const c of d.conditions) {
+          lines.push(`| L${c.line} | \`${cell(c.kind)}\` | \`${cell(c.condition || '—')}\` | \`${cell(c.outcome || '—')}\` |`);
+        }
+        lines.push('');
+      }
+    }
+    if (schemas.length) {
+      lines.push('## Database Schemas');
+      lines.push('');
+      for (const s of schemas) {
+        lines.push(`### \`${s.name}\` (\`${s.file_path}:${s.line}\`)`);
+        lines.push('');
+        lines.push('| Field | Column | Type | Null |');
+        lines.push('|---|---|---|---|');
+        for (const f of s.fields || []) {
+          lines.push(`| \`${cell(f.name)}\` | \`${cell(f.column_name)}\` | \`${cell(f.field_type || f.sql_type || '—')}\` | ${f.nullable ? 'NULL' : 'NOT NULL'} |`);
+        }
+        lines.push('');
+      }
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'tarkik-technical-docs.md';
+    a.click();
+    URL.revokeObjectURL(a.href);
   }
 
   function setRootSymbol(symbolId) {
@@ -871,9 +1022,9 @@
     const bh = Math.max(1, state.layoutBounds.height);
     const ms = Math.min(w / bw, h / bh);
 
-    for (const { node, x, y } of state.layoutNodes.values()) {
+    for (const { node, x, y, h: nodeH } of state.layoutNodes.values()) {
       ctx.fillStyle = node.node_kind === 'database' ? '#39c5cf' : node.is_entrypoint ? '#3fb950' : '#58a6ff';
-      ctx.fillRect(x * ms, y * ms, Math.max(4, CARD_W * ms), Math.max(3, CARD_H * ms));
+      ctx.fillRect(x * ms, y * ms, Math.max(4, CARD_W * ms), Math.max(3, (nodeH || CARD_H) * ms));
     }
 
     const vp = $('viewport').getBoundingClientRect();
@@ -894,7 +1045,19 @@
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
+    if ($('scopeSelect')) {
+      $('scopeSelect').addEventListener('change', (e) => {
+        state.scope = e.target.value === 'project' ? 'project' : 'file';
+        state.rootSymbolId = null;
+        state.collapsedNodes.clear();
+        $('clearRootSymbolBtn').classList.add('hidden');
+        loadWorkflow(true);
+      });
+    }
+
     $('rootFileSelect').addEventListener('change', async (e) => {
+      state.scope = 'file';
+      if ($('scopeSelect')) $('scopeSelect').value = 'file';
       state.rootFile = e.target.value;
       state.rootSymbolId = null;
       state.collapsedNodes.clear();
@@ -926,8 +1089,23 @@
       loadWorkflow(false);
     });
 
+    if ($('exportMdBtn')) {
+      $('exportMdBtn').addEventListener('click', () => {
+        if (SNAPSHOT) {
+          downloadOfflineMarkdown();
+          return;
+        }
+        const p = new URLSearchParams();
+        p.set('scope', state.scope || 'file');
+        if (state.rootFile) p.set('root_file', state.rootFile);
+        p.set('depth', String(state.depth));
+        window.location.href = `/api/export-md?${p.toString()}`;
+      });
+    }
+
     $('exportBtn').addEventListener('click', () => {
       const p = new URLSearchParams();
+      p.set('scope', state.scope || 'file');
       if (state.rootFile) p.set('root_file', state.rootFile);
       p.set('depth', String(state.depth));
       window.location.href = `/api/export?${p.toString()}`;
