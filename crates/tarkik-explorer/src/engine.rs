@@ -1450,8 +1450,7 @@ impl ExplorerEngine {
                         if ctx.visited_layer.contains_key(&raw) {
                             continue;
                         }
-                        if let Some(dto) =
-                            self.make_symbol_node_dto(ctx.store, sid, 0, true, false)
+                        if let Some(dto) = self.make_symbol_node_dto(ctx.store, sid, 0, true, false)
                         {
                             ctx.nodes_map.insert(dto.id.clone(), dto);
                             ctx.visited_layer.insert(raw, 0);
@@ -1786,7 +1785,11 @@ impl ExplorerEngine {
             ranked.push((priority, rec.span.start.line, rec.id));
         }
         ranked.sort_by_key(|(p, l, id)| (*p, *l, id.as_u64()));
-        ranked.into_iter().take(limit).map(|(_, _, id)| id).collect()
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, id)| id)
+            .collect()
     }
 
     fn attach_call_from_node(
@@ -2940,7 +2943,10 @@ if __name__ == "__main__":
 
         // Workflow starts at main.py and traces bootstrap -> register_user -> insert_user -> users table
         let wf = engine.build_workflow(Some("main.py"), None, 5, true, false);
-        assert!(wf.nodes.iter().any(|n| n.node_kind == "entrypoint" || n.label == "bootstrap"));
+        assert!(wf
+            .nodes
+            .iter()
+            .any(|n| n.node_kind == "entrypoint" || n.label == "bootstrap"));
         assert!(wf.nodes.iter().any(|n| n.label == "bootstrap"));
         assert!(wf.nodes.iter().any(|n| n.label == "register_user"));
         assert!(wf.nodes.iter().any(|n| n.label == "insert_user"));
@@ -2997,7 +3003,9 @@ if __name__ == "__main__":
         assert!(html.contains("__TARKIK_SNAPSHOT__"));
 
         // Markdown technical documentation export covers Mermaid workflow, schemas, params, conditions & file paths
-        let md = engine.export_markdown_docs(Some("main.py"), 5, true).unwrap();
+        let md = engine
+            .export_markdown_docs(Some("main.py"), 5, true)
+            .unwrap();
         assert!(md.contains("```mermaid"));
         assert!(md.contains("flowchart LR"));
         assert!(md.contains("register_user"));
@@ -3012,11 +3020,7 @@ if __name__ == "__main__":
         let tmp = TempDir::new().expect("temp dir");
         fs::create_dir_all(tmp.path().join("app/api/v1/endpoints")).expect("mkdir");
 
-        fs::write(
-            tmp.path().join("app/__init__.py"),
-            "",
-        )
-        .expect("init");
+        fs::write(tmp.path().join("app/__init__.py"), "").expect("init");
         fs::write(
             tmp.path().join("app/api/v1/endpoints/users.py"),
             r#"
@@ -3058,17 +3062,27 @@ def create_app():
         let engine = ExplorerEngine::open(tmp.path(), Some("app/main.py")).expect("open");
 
         // File-rooted workflow from app/main.py must follow router imports directly to functions: create_app -> list_users -> fetch_users
-        let wf = engine.build_workflow_with_scope(Some("app/main.py"), None, 6, true, false, "file");
+        let wf =
+            engine.build_workflow_with_scope(Some("app/main.py"), None, 6, true, false, "file");
         assert_eq!(wf.scope, "file");
         assert!(wf.nodes.iter().any(|n| n.label == "create_app"));
-        assert!(wf.nodes.iter().any(|n| n.file_path == "app/api/v1/endpoints/users.py"));
+        assert!(wf
+            .nodes
+            .iter()
+            .any(|n| n.file_path == "app/api/v1/endpoints/users.py"));
         assert!(wf.nodes.iter().any(|n| n.label == "list_users"));
         assert!(wf.nodes.iter().any(|n| n.label == "fetch_users"));
-        assert!(wf.edges.iter().any(|e| e.kind == "MOUNTS_ROUTE" || e.kind == "CALLS"));
+        assert!(wf
+            .edges
+            .iter()
+            .any(|e| e.kind == "MOUNTS_ROUTE" || e.kind == "CALLS"));
 
         // Full project workflow must also surface entrypoints across modules directly at Layer 0
         let proj_wf = engine.build_workflow_with_scope(None, None, 4, true, false, "project");
         assert_eq!(proj_wf.scope, "project");
-        assert!(proj_wf.nodes.iter().any(|n| n.label == "list_users" && n.layer == 0));
+        assert!(proj_wf
+            .nodes
+            .iter()
+            .any(|n| n.label == "list_users" && n.layer == 0));
     }
 }

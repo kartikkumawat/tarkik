@@ -4,6 +4,7 @@
 //! Implementation of the 12 Static Code Analysis & Compiler Optimization Rules.
 
 use crate::types::{DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};
+use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use tarkik_core::Confidence;
 use tree_sitter::Node;
@@ -20,6 +21,8 @@ pub struct RuleContext<'a> {
     pub loop_depth: usize,
     /// Functions that are involved in recursive cycles according to Tarkik call graph.
     pub recursive_cycle_symbols: &'a HashSet<String>,
+    /// Whether the current AST location is inside a test function, module, or test file.
+    pub is_test_context: bool,
 }
 
 /// Helper extracting text slice from a tree-sitter Node.
@@ -65,6 +68,7 @@ fn make_suggestion(
         recommended_fix: recommended_fix.to_string(),
         confidence: Confidence::Confirmed,
         snippet: make_snippet(node, cx.source),
+        is_test: cx.is_test_context,
     }
 }
 
@@ -78,7 +82,8 @@ pub fn check_allocation_in_loop(
         return;
     }
 
-    if node.kind() == "call_expression" {
+    let kind = node.kind();
+    if kind == "call_expression" {
         if let Some(func_node) = node.child_by_field_name("function") {
             let func_name = node_text(func_node, cx.source);
             if func_name == "Vec::new"
@@ -97,7 +102,27 @@ pub fn check_allocation_in_loop(
                 ));
             }
         }
-    } else if node.kind() == "macro_invocation" {
+    } else if kind == "call" {
+        // Python calls
+        if let Some(func_node) = node.child_by_field_name("function") {
+            let func_name = node_text(func_node, cx.source);
+            if func_name == "list"
+                || func_name == "dict"
+                || func_name == "set"
+                || func_name == "bytearray"
+            {
+                out.push(make_suggestion(
+                    "OPT001-ALLOC-IN-LOOP",
+                    OptimizationCategory::MemoryAllocation,
+                    DiagnosticSeverity::Warning,
+                    node,
+                    cx,
+                    &format!("Repeated heap allocation via `{func_name}()` inside loop body."),
+                    "Hoist collection allocation outside the loop and reuse buffer capacity.",
+                ));
+            }
+        }
+    } else if kind == "macro_invocation" {
         if let Some(macro_name_node) = node.child(0) {
             let m_name = node_text(macro_name_node, cx.source);
             if m_name == "vec" {
@@ -121,7 +146,8 @@ pub fn check_excessive_cloning(
     cx: &RuleContext<'_>,
     out: &mut Vec<OptimizationSuggestion>,
 ) {
-    if node.kind() == "call_expression" {
+    let kind = node.kind();
+    if kind == "call_expression" {
         if let Some(func_node) = node.child_by_field_name("function") {
             if func_node.kind() == "field_expression" {
                 if let Some(field_node) = func_node.child_by_field_name("field") {
@@ -142,6 +168,25 @@ pub fn check_excessive_cloning(
                         }
                     }
                 }
+            }
+        }
+    } else if kind == "call" {
+        // Python calls: .copy() or copy.deepcopy()
+        if let Some(func_node) = node.child_by_field_name("function") {
+            let func_name = node_text(func_node, cx.source);
+            if func_name.ends_with(".copy")
+                || func_name == "copy.deepcopy"
+                || func_name == "copy.copy"
+            {
+                out.push(make_suggestion(
+                    "OPT002-EXCESSIVE-CLONING",
+                    OptimizationCategory::ExcessiveCloning,
+                    DiagnosticSeverity::Suggestion,
+                    node,
+                    cx,
+                    &format!("Call `{func_name}()` creates an independent copy."),
+                    "Evaluate if views or slices can be used without full duplication.",
+                ));
             }
         }
     }
@@ -185,13 +230,14 @@ pub fn check_stack_storage(
     }
 }
 
-/// Rule 4: Detects indexed loops like `for i in 0..v.len()` causing bounds checking.
+/// Rule 4: Detects indexed loops like `for i in 0..v.len()` or `for i in range(len(v))` causing bounds checking.
 pub fn check_slow_loops(
     node: Node<'_>,
     cx: &RuleContext<'_>,
     out: &mut Vec<OptimizationSuggestion>,
 ) {
-    if node.kind() == "for_expression" {
+    let kind = node.kind();
+    if kind == "for_expression" {
         if let Some(value_node) = node.child_by_field_name("value") {
             if value_node.kind() == "range_expression" {
                 let range_txt = node_text(value_node, cx.source);
@@ -208,21 +254,41 @@ pub fn check_slow_loops(
                 }
             }
         }
+    } else if kind == "for_statement" {
+        // Python: for i in range(len(x)):
+        let iter_txt = node
+            .child_by_field_name("right")
+            .map(|n| node_text(n, cx.source))
+            .unwrap_or_else(|| node_text(node, cx.source));
+        if iter_txt.contains("range(len(") {
+            out.push(make_suggestion(
+                "OPT004-INDEXED-LOOP",
+                OptimizationCategory::SlowLoops,
+                DiagnosticSeverity::Suggestion,
+                node,
+                cx,
+                "Indexed loop over `range(len(...))` incurs boundary lookups on every access.",
+                "Use idiomatic iterators `for item in collection:` or `for i, item in enumerate(collection):`.",
+            ));
+        }
     }
 }
 
 /// Rule 5: Detects repeated calculations or function calls within the same block.
-pub fn check_repeated_calculations(
-    calls_in_scope: &HashMap<String, Vec<Node<'_>>>,
+pub fn check_repeated_calculations<'a>(
+    calls_in_scope: &HashMap<&'a str, SmallVec<[Node<'a>; 4]>>,
     cx: &RuleContext<'_>,
     out: &mut Vec<OptimizationSuggestion>,
 ) {
-    for (expr, nodes) in calls_in_scope {
+    for (&expr, nodes) in calls_in_scope {
         // Only inspect pure-like accessor calls occurring 3 or more times
         if nodes.len() >= 3
             && (expr.ends_with(".to_lowercase()")
                 || expr.ends_with(".to_uppercase()")
-                || expr.ends_with(".trim()"))
+                || expr.ends_with(".trim()")
+                || expr.ends_with(".strip()")
+                || expr.ends_with(".lower()")
+                || expr.ends_with(".upper()"))
         {
             let first_node = nodes[0];
             out.push(make_suggestion(
@@ -387,7 +453,8 @@ pub fn check_slow_functions(
     cx: &RuleContext<'_>,
     out: &mut Vec<OptimizationSuggestion>,
 ) {
-    if node.kind() == "function_item" {
+    let kind = node.kind();
+    if kind == "function_item" || kind == "function_definition" {
         if let Some(name_node) = node.child_by_field_name("name") {
             let fn_name = node_text(name_node, cx.source);
             if cx.recursive_cycle_symbols.contains(fn_name) {

@@ -251,3 +251,70 @@ fn test_repository_analysis_and_health_score() {
         report.health_score
     );
 }
+
+#[test]
+fn test_python_optimization_rules() {
+    let py_code = r#"
+def process_items(items):
+    for i in range(len(items)):
+        buf = list()
+        buf.append(items[i])
+"#;
+
+    let analyzer = StaticAnalyzer::new();
+    let suggestions = analyzer.analyze_source("src/pipeline.py", py_code);
+
+    let has_loop_rule = suggestions
+        .iter()
+        .any(|s| s.rule_id == "OPT004-INDEXED-LOOP");
+    let has_alloc_rule = suggestions
+        .iter()
+        .any(|s| s.rule_id == "OPT001-ALLOC-IN-LOOP");
+
+    assert!(has_loop_rule, "Expected Python OPT004-INDEXED-LOOP finding");
+    assert!(
+        has_alloc_rule,
+        "Expected Python OPT001-ALLOC-IN-LOOP finding"
+    );
+}
+
+#[test]
+fn test_inline_comment_suppression() {
+    let suppressed_code = r#"
+fn run_clone() {
+    // tarkik:allow(OPT002-EXCESSIVE-CLONING)
+    let s = String::from("hello").clone();
+    // tarkik-ignore
+    let s2 = String::from("world").clone();
+}
+"#;
+
+    let analyzer = StaticAnalyzer::new();
+    let suggestions = analyzer.analyze_source("src/suppressed.rs", suppressed_code);
+
+    assert!(
+        suggestions.is_empty(),
+        "Expected suggestions to be suppressed by inline comments, but found: {:?}",
+        suggestions
+    );
+}
+
+#[test]
+fn test_test_context_detection() {
+    let test_file_code = r#"
+#[test]
+fn test_duplicate() {
+    let s = String::from("abc").clone();
+    assert_eq!(s, "abc");
+}
+"#;
+
+    let analyzer = StaticAnalyzer::new();
+    let suggestions = analyzer.analyze_source("tests/sample_test.rs", test_file_code);
+
+    assert!(!suggestions.is_empty());
+    assert!(
+        suggestions.iter().all(|s| s.is_test),
+        "Expected all suggestions in test file to have is_test = true"
+    );
+}

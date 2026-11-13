@@ -933,7 +933,12 @@ fn extract_call_sites(
                     let count = node.child_count();
                     for idx in (0..count).rev() {
                         if let Some(child) = node.child(idx) {
-                            stack.push((child, depth + 1, next_main_guard, branch_condition.clone()));
+                            stack.push((
+                                child,
+                                depth + 1,
+                                next_main_guard,
+                                branch_condition.clone(),
+                            ));
                         }
                     }
                     continue;
