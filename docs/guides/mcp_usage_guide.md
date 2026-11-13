@@ -29,28 +29,46 @@
 
 ## 3. Client Configuration (Cursor, Claude Desktop, Windsurf)
 
-### Option A: Pre-Built Standalone Binary (No Cargo / Rust Required)
-Download and extract `tarkik-mcp.exe` (Windows, statically linked CRT — no VCRUNTIME or Cargo/Rust needed) from GitHub Releases or `dist\tarkik-v0.1.0-x86_64-pc-windows-msvc\tarkik-mcp.exe` after running `.\scripts\build_release.ps1`. Point your MCP client config directly to the extracted `tarkik-mcp.exe`.
+### Option A: Standalone Binary (Zero Cargo / Zero Rust Required)
+Use the pre-compiled `tarkik-mcp` binary:
+- **Linux / macOS:** Run `./scripts/install_local.sh` to install to `~/.local/bin/tarkik-mcp` (or `/usr/local/bin/tarkik-mcp`).
+- **Windows:** Run `.\scripts\install_local.ps1` or point directly to `tarkik-mcp.exe`. It is statically linked (`+crt-static`) with zero external runtime or DLL dependencies.
 
-### Option B: Building from Source
+### Option B: Building from Source (Contributors Only)
 ```bash
 cargo build --release -p tarkik-mcp
-# Binary located at: target/release/tarkik-mcp.exe (Windows) or target/release/tarkik-mcp (Linux/macOS)
-# Or build standalone CRT-static release package into dist/: .\scripts\build_release.ps1
+# Binary located at target/release/tarkik-mcp (Linux/macOS) or target/release/tarkik-mcp.exe (Windows)
 ```
 
 ### 3.1 Claude Desktop Configuration
 Add the server entry to your `claude_desktop_config.json`:
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 
+#### Linux / macOS:
 ```json
 {
   "mcpServers": {
     "tarkik": {
-      "command": "D:\\\\work\\\\tarkik\\target\\release\\tarkik-mcp.exe",
+      "command": "/usr/local/bin/tarkik-mcp",
       "args": [
-        "D:\\work\\salon\\backend\\app",
+        "/path/to/your/project",
+        "--persist"
+      ]
+    }
+  }
+}
+```
+
+#### Windows:
+```json
+{
+  "mcpServers": {
+    "tarkik": {
+      "command": "C:\\Users\\YourUser\\AppData\\Local\\Programs\\tarkik\\bin\\tarkik-mcp.exe",
+      "args": [
+        "D:\\path\\to\\project",
         "--persist"
       ]
     }
@@ -65,7 +83,7 @@ In your project root, create or edit `.cursor/mcp.json`:
 {
   "mcpServers": {
     "tarkik": {
-      "command": "D:\\\\work\\\\tarkik\\target\\release\\tarkik-mcp.exe",
+      "command": "tarkik-mcp",
       "args": [
         "${workspaceFolder}",
         "--persist"
@@ -73,6 +91,7 @@ In your project root, create or edit `.cursor/mcp.json`:
     }
   }
 }
+```
 ```
 
 ### 3.3 Windsurf Configuration

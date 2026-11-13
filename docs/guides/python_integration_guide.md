@@ -22,14 +22,24 @@ The `tarkik` Python package provides zero-overhead native bindings to the Tarkik
 ## 2. Installation & Packaging
 
 ### Option A: Pre-Built Binary Wheel (Recommended — No Cargo / Rust Required)
-Install the pre-compiled `.whl` package directly into any Python 3.10–3.13 environment without installing Cargo or a Rust compiler:
+Install the pre-compiled `.whl` package directly into any Python 3.10–3.14 environment without installing Cargo, Rust, or C/C++ compilers:
 
 ```bash
-# Install from GitHub Releases or local dist/ bundle
+# Linux
+pip install dist/tarkik-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl
+
+# Windows
 pip install dist/tarkik-0.1.0-cp313-cp313-win_amd64.whl
 ```
 
-### Option B: Building from Source (Maintainers / Contributors)
+### Option B: Direct Shared Library (`tarkik.so` / `tarkik.pyd`)
+You can drop the pre-compiled shared library file directly into your Python project root or `site-packages`:
+- **Linux / macOS:** `tarkik.so`
+- **Windows:** `tarkik.pyd`
+
+Then simply `import tarkik` in your Python scripts.
+
+### Option C: Building from Source (Maintainers / Contributors)
 **Prerequisites:** Python 3.10+, Rust 1.80+, and optionally `maturin` (`pip install maturin`).
 
 From the **repository root** (configured via root `pyproject.toml`):

@@ -21,31 +21,61 @@ The CLI provides immediate structural feedback on code health, dependency coupli
 
 ---
 
-## 2. Installation & Standalone Usage
+## 2. Installation & Standalone Usage (No Cargo or Rust Required)
 
-### Option A: Pre-Built Standalone Executable (No Cargo or Rust Required)
-Download and extract `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases (or generate it locally with `.\scripts\build_release.ps1`). The Windows release executables statically embed the C runtime (`+crt-static`) and require zero external DLLs or Rust installation:
+`tarkik` is distributed as a single standalone executable. End users, QA teams, and AI coding assistants **do not need Cargo, Rust, or any build toolchain**.
+
+### 2.1 Linux & macOS
+
+#### Automated Installation Script
+Run the automated installation script to place `tarkik` and `tarkik-mcp` into `~/.local/bin`:
+```bash
+./scripts/install_local.sh
+```
+
+To install system-wide into `/usr/local/bin`:
+```bash
+sudo INSTALL_DIR=/usr/local/bin ./scripts/install_local.sh
+```
+
+#### Manual Download & Placement
+Download the pre-compiled `tarkik` binary from GitHub Releases and place it in your `PATH`:
+```bash
+chmod +x tarkik tarkik-mcp
+mkdir -p ~/.local/bin
+mv tarkik tarkik-mcp ~/.local/bin/
+
+# Ensure ~/.local/bin is in your PATH (add to ~/.bashrc or ~/.zshrc):
+export PATH="$HOME/.local/bin:$PATH"
+
+# Verify standalone execution
+tarkik --version
+tarkik --help
+```
+
+### 2.2 Windows
+
+Download `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases. The Windows release executables statically embed the C runtime (`+crt-static`) and require zero external DLLs (`VCRUNTIME140.dll`), Cargo, or Rust:
 
 ```powershell
-# Verify checksum and run directly from anywhere
+# Automated PowerShell installer (copies to %LOCALAPPDATA%\Programs\tarkik\bin and adds to PATH)
+.\scripts\install_local.ps1
+
+# Or run directly from anywhere:
 .\tarkik.exe --version
 .\tarkik.exe --help
 .\tarkik.exe "C:\projects\my-repo" --persist
 ```
 
-### Option B: Building from Source (Developers)
-**Prerequisites:** Rust 1.80+ (stable) and MSVC Build Tools (`cl.exe`, `link.exe`) or `rust-lld` on Windows.
+### 2.3 Building from Source (Tarkik Engine Contributors Only)
+If you are developing or contributing to the Tarkik Engine itself:
+**Prerequisites:** Rust 1.80+ (stable), LLVM/Clang.
 
 ```bash
 # Build optimized release binary
 cargo build --release -p tarkik-cli
 
-# Or generate full standalone CRT-static bundle + checksums into dist/
-.\scripts\build_release.ps1
-```
-
-### Fast Development Run
-```bash
+# Fast development run directly via Cargo
 cargo run -p tarkik-cli -- [OPTIONS] [TARGET_PATH]
 ```
 
@@ -82,13 +112,15 @@ Usage:
 
 ---
 
-## 4. Usage Examples
+## 4. Usage Examples (Standalone Binary)
+
+All examples below use the standalone `tarkik` executable directly (installed on `PATH` or executed as `./tarkik` / `.\tarkik.exe`).
 
 ### Example 1: In-Memory Fast Scan of Current Repository
 Runs the full pipeline entirely in RAM without creating any disk artifacts:
 
 ```bash
-cargo run -p tarkik-cli -- .
+tarkik .
 ```
 
 ### Example 2: Analyzing an External Repository with SQLite Persistence
@@ -96,37 +128,28 @@ Analyzes an external Python or Rust project and saves a durable checkpoint to di
 
 ```bash
 # Analyze a target Python backend and persist to .tarkik/tarkik.db
-cargo run -p tarkik-cli -- "D:\work\salon\backend\app" --persist
+tarkik /var/www/salon/backend/app --persist
+
+# On Windows:
+tarkik.exe "D:\work\salon\backend\app" --persist
 ```
 
-### Example 3: Running Pre-Compiled Binary Directly
-```powershell
-# Windows PowerShell
-.\target\release\tarkik.exe "C:\projects\my-rust-app" --persist
-```
-
-```bash
-# Linux / macOS Bash
-./target/release/tarkik /var/www/my-python-service --persist
-```
-
-### Example 4: Pre-Edit Change Impact Analysis (For AI Agents & Engineers)
+### Example 3: Pre-Edit Change Impact Analysis (For AI Agents & Engineers)
 Calculates the transitive blast radius and recommended tests before modifying a symbol or file:
 
-```powershell
+```bash
 # Analyze blast radius of modifying a method
-.\target\release\tarkik.exe impact save_snapshot "D:\work\tarkik"
+tarkik impact save_snapshot .
 
-# Analyze impact on an entire source file
-.\target\release\tarkik.exe impact "crates/tarkik-storage/src/db.rs" "D:\work\tarkik"
+# Analyze impact of modifying an entire source file
+tarkik impact crates/tarkik-storage/src/db.rs .
 ```
 
-### Example 5: Deep Static Code & Memory Audit
+### Example 4: Deep Static Code & Memory Audit
 Runs the 12 static analysis rules across the repository to identify zero-cost abstraction bottlenecks:
 
 ```bash
-# Audit current repository
-./target/release/tarkik audit .
+tarkik audit .
 ```
 
 Sample audit output:
@@ -136,30 +159,33 @@ Sample audit output:
  Target Repository: .
  Rules Active:      12 Optimization & Safety Detectors
 ============================================================
-Analyzed 120 source files (31508 lines) in 423.04ms
-Code Health Score:   90.0 / 100.0
+Analyzed 120 source files (31537 lines) in 399.25ms
+Code Health Score:   92.2 / 100.0
 ------------------------------------------------------------
 Findings by Optimization Category:
- - Excessive Cloning: 228
- - Memory Allocation: 19
- - Slow Functions: 11
- - Excessive Synchronization: 9
+ - Excessive Cloning: 224
+ - Slow Functions: 10
  - Dynamic Dispatch: 6
- - Excessive Copying: 3
- - Repeated Calculations: 2
-------------------------------------------------------------
-Optimization & Diagnostic Suggestions (Top 15):
-[1] [WARNING] OPT001-ALLOC-IN-LOOP (Line 193:30)
-    File:        crates/tarkik-explorer/src/engine.rs
-    Function:    open
-    Issue:       Repeated heap allocation via `Vec::new()` inside loop body.
-    Suggestion:  Hoist allocation outside the loop and call `.clear()` before each iteration to reuse existing buffer capacity.
-    Snippet:     Vec::new()
-...
+ - Excessive Synchronization: 4
+ - Excessive Copying: 1
 ============================================================
 ```
 
-### Example 6: Profile-Guided Optimization (PGO) Build
+### Example 5: Interactive Browser Workflow & Database Schema Explorer (`tarkik ui`)
+Launches a self-contained pure-Rust HTTP/SSE server (`127.0.0.1`) with live file watching, interactive zoomable call workflow DAG, function defaults/passed args/conditions drawer, and ORM/SQL schema inspector — or exports an offline single-file HTML snapshot:
+
+```bash
+# Launch live browser explorer rooted at an application entrypoint (No Node/npm needed)
+tarkik ui /path/to/my-repo --root-file app/main.py
+
+# --main-file is an alias for --root-file; pin port and skip auto-opening browser
+tarkik ui . --main-file src/main.rs --port 7432 --no-open
+
+# Export standalone zero-server HTML snapshot for sharing or offline inspection
+tarkik ui . --root-file src/main.rs --depth 8 --export-html workflow.html
+```
+
+### Example 6: Profile-Guided Optimization (PGO) Build (Developers)
 Executes the automated 5-phase PGO build pipeline to compile an LLVM profile-optimized binary:
 
 ```bash
@@ -168,20 +194,6 @@ Executes the automated 5-phase PGO build pipeline to compile an LLVM profile-opt
 ```
 
 Achieves **214,709 lines/sec** pipeline throughput and **180 ms** total ingestion time.
-
-### Example 7: Interactive Browser Workflow & Database Schema Explorer (`tarkik ui`)
-Launches a self-contained pure-Rust HTTP/SSE server (`127.0.0.1`) with live file watching, interactive zoomable call workflow DAG, function defaults/passed args/conditions drawer, and ORM/SQL schema inspector — or exports an offline single-file HTML snapshot:
-
-```powershell
-# Launch live browser explorer rooted at an application entrypoint
-.\target\release\tarkik.exe ui "D:\projects\my-backend" --root-file app/main.py
-
-# --main-file is an alias for --root-file; pin port and skip auto-opening browser
-.\target\release\tarkik.exe ui . --main-file src/main.rs --port 7432 --no-open
-
-# Export standalone zero-server HTML snapshot for sharing or offline inspection
-.\target\release\tarkik.exe ui . --root-file apps/tarkik-cli/src/main.rs --depth 8 --export-html workflow.html
-```
 
 See the [**Workflow & Schema Explorer Guide**](explorer_ui_guide.md) for all canvas controls, 4-tab symbol inspector details, and `/api/*` endpoints.
 
