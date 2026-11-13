@@ -118,7 +118,7 @@
 
           <!-- Interactive Minimap -->
           <div id="minimapWrap" class="minimap-wrap" title="Click or drag to pan viewport">
-            <canvas id="minimapCanvas" width="180" height="116"></canvas>
+            <canvas id="minimapCanvas" width="192" height="124"></canvas>
             <div id="minimapViewport" class="minimap-viewport"></div>
           </div>
         </div>
@@ -156,6 +156,7 @@
             <div id="drawerSubtitle" class="drawer-subtitle"></div>
           </div>
           <div class="drawer-actions">
+            <button id="copyQnBtn" class="btn btn-subtle" type="button" title="Copy qualified name to clipboard" style="font-size:11px;padding:4px 8px;">⎘ Copy</button>
             <button id="setAsRootBtn" class="btn btn-subtle" type="button" title="Re-root workflow starting from this function">
               Set as Root
             </button>
@@ -174,6 +175,9 @@
       </aside>
     </main>
   </div>
+
+  <!-- Global hover tooltip for nodes -->
+  <div id="nodeTooltip" class="node-tooltip" style="display:none"></div>
 
   <script src="/app.js"></script>
 </body>

@@ -31,10 +31,96 @@
     layoutBounds: { width: 1200, height: 800 },
   };
 
-  const CARD_W = 264;
-  const CARD_H = 124;
-  const COL_GAP = 112;
-  const ROW_GAP = 32;
+  const CARD_W = 272;
+  const CARD_H = 128;
+  const COL_GAP = 108;
+  const ROW_GAP = 28;
+
+  // Per-file color accent for quick cross-file tracing
+  const FILE_HUE_CACHE = new Map();
+  function fileHue(filePath) {
+    if (!filePath) return 220;
+    if (FILE_HUE_CACHE.has(filePath)) return FILE_HUE_CACHE.get(filePath);
+    let hash = 0;
+    for (let i = 0; i < filePath.length; i++) hash = (hash * 31 + filePath.charCodeAt(i)) | 0;
+    const hue = ((hash >>> 0) % 300) + 30; // 30–330 range (skip pure reds)
+    FILE_HUE_CACHE.set(filePath, hue);
+    return hue;
+  }
+
+  // Kind → emoji icon mapping
+  function nodeIcon(node) {
+    if (node.route) return '🌐';
+    switch (node.node_kind) {
+      case 'database': return '🗄️';
+      case 'validator': return '🛡️';
+      case 'external': return '📦';
+      case 'entrypoint': return '⚡';
+      case 'module_entry': return '📂';
+      default: return node.is_async ? '⏳' : node.is_entrypoint ? '🚀' : '⚙️';
+    }
+  }
+
+  // Split a file path into (filename, dir)
+  function splitPath(filePath) {
+    if (!filePath) return { name: 'unknown', dir: '' };
+    const parts = filePath.replace(/\\/g, '/').split('/');
+    const name = parts.pop() || '';
+    const dir = parts.length > 0 ? parts.join('/') + '/' : '';
+    return { name, dir };
+  }
+
+  // Node hover tooltips
+  function showNodeTooltip(ev, node) {
+    const tip = $('nodeTooltip');
+    if (!tip) return;
+    const { name: fName } = splitPath(node.file_path);
+    const parts = [
+      `<div><strong style="color:var(--text);font-size:12px;">${esc(node.label)}</strong> <span class="mini-pill" style="margin-left:4px">${esc(node.node_kind)}</span></div>`,
+      `<div class="mono" style="font-size:10px;color:var(--accent);margin-top:3px;"><strong>${esc(fName)}</strong> <span class="muted">:line ${node.line || 1}</span></div>`,
+    ];
+    if (node.qualified_name && node.qualified_name !== node.label) {
+      parts.push(`<div class="mono muted" style="font-size:9.5px;margin-top:2px;">${esc(truncateStr(node.qualified_name, 48))}</div>`);
+    }
+    if (node.route) {
+      parts.push(`<div style="margin-top:3px;"><span class="mini-pill pill-green">${esc(node.route.kind)} ${esc(node.route.path)}</span></div>`);
+    }
+    if (node.param_count > 0 && node.node_kind !== 'database' && node.node_kind !== 'validator') {
+      parts.push(`<div style="font-size:10px;margin-top:3px;color:#93c5fd">${node.param_count} param${node.param_count > 1 ? 's' : ''} ${node.default_param_count ? `(${node.default_param_count} default)` : ''}</div>`);
+    }
+    if (node.return_type) {
+      parts.push(`<div class="mono" style="font-size:9.5px;color:var(--purple);margin-top:2px;">→ ${esc(truncateStr(node.return_type, 36))}</div>`);
+    }
+    if (node.input_validators && node.input_validators.length) {
+      parts.push(`<div style="font-size:10px;color:var(--purple);margin-top:2px;">🛡️ Val: ${esc(node.input_validators.join(', '))}</div>`);
+    }
+    if (node.db_read_count + node.db_write_count > 0) {
+      parts.push(`<div style="font-size:10px;color:var(--cyan);margin-top:2px;">🗄️ SQL: ${node.db_read_count} R / ${node.db_write_count} W</div>`);
+    }
+    if (node.condition_count > 0) {
+      parts.push(`<div style="font-size:10px;color:var(--amber);margin-top:2px;">⚡ ${node.condition_count} branch condition${node.condition_count > 1 ? 's' : ''}</div>`);
+    }
+    tip.innerHTML = parts.join('');
+    tip.style.display = 'block';
+    moveNodeTooltip(ev);
+  }
+
+  function moveNodeTooltip(ev) {
+    const tip = $('nodeTooltip');
+    if (!tip || tip.style.display === 'none') return;
+    const pad = 14;
+    let x = ev.clientX + pad;
+    let y = ev.clientY + pad;
+    if (x + 300 > window.innerWidth) x = Math.max(10, ev.clientX - 300);
+    if (y + 180 > window.innerHeight) y = Math.max(10, ev.clientY - 180);
+    tip.style.left = `${x}px`;
+    tip.style.top = `${y}px`;
+  }
+
+  function hideNodeTooltip() {
+    const tip = $('nodeTooltip');
+    if (tip) tip.style.display = 'none';
+  }
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -319,20 +405,34 @@
 
         const isCollapsed = state.collapsedNodes.has(node.id);
         const canCollapse = node.callee_count > 0 && node.node_kind !== 'database';
+        const icon = nodeIcon(node);
+        const { name: fName, dir: fDir } = splitPath(node.file_path);
+        const hue = fileHue(node.file_path);
+        const accentColor = `hsl(${hue},70%,58%)`;
 
         el.innerHTML = `
-          <div class="wf-node-head">
-            <span class="wf-node-title" title="${esc(node.qualified_name)}">${esc(node.label)}</span>
-            ${confBadge(node.confidence)}
-          </div>
-          <div class="wf-node-file" title="${esc(node.file_path)}:${node.line}">${esc(node.file_path)}:${node.line || 1}</div>
-          <div class="wf-badge-row">${badges.join('')}</div>
-          ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
-          <div class="wf-node-actions">
-            <span>L${node.layer}${node.downstream_depth ? ` · D:${node.downstream_depth}` : ''} · ${node.callee_count} out / ${node.caller_count} in</span>
-            <div style="display:flex;gap:4px;">
-              ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
-              ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
+          <div class="wf-node-accent" style="background:${esc(accentColor)}"></div>
+          <div class="wf-node-inner">
+            <div class="wf-node-head">
+              <div class="wf-node-title-row">
+                <span class="wf-node-icon" aria-hidden="true">${icon}</span>
+                <span class="wf-node-title" title="${esc(node.qualified_name)}">${esc(node.label)}</span>
+              </div>
+              ${confBadge(node.confidence)}
+            </div>
+            <div class="wf-node-file-row">
+              <span class="wf-node-filename" title="${esc(node.file_path)}" style="color:${esc(accentColor)}">${esc(fName)}</span>
+              ${fDir ? `<span class="wf-node-filepath" title="${esc(node.file_path)}">${esc(truncateStr(fDir, 28))}</span>` : ''}
+              <span class="wf-node-lineno">:${node.line || 1}</span>
+            </div>
+            <div class="wf-badge-row">${badges.join('')}</div>
+            ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
+            <div class="wf-node-actions">
+              <span>L${node.layer}${node.downstream_depth ? ` · D:${node.downstream_depth}` : ''} · ${node.callee_count} out / ${node.caller_count} in</span>
+              <div style="display:flex;gap:4px;">
+                ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
+                ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
+              </div>
             </div>
           </div>
         `;
@@ -357,6 +457,20 @@
             return;
           }
           onNodeClicked(node);
+        });
+
+        el.addEventListener('mouseenter', (ev) => {
+          document.querySelectorAll(`.wf-edge-path[data-source="${CSS.escape(node.id)}"], .wf-edge-path[data-target="${CSS.escape(node.id)}"]`)
+            .forEach((p) => p.classList.add('hover-highlight'));
+          showNodeTooltip(ev, node);
+        });
+        el.addEventListener('mousemove', (ev) => {
+          moveNodeTooltip(ev);
+        });
+        el.addEventListener('mouseleave', () => {
+          document.querySelectorAll('.wf-edge-path.hover-highlight')
+            .forEach((p) => p.classList.remove('hover-highlight'));
+          hideNodeTooltip();
         });
 
         nodeLayer.appendChild(el);
@@ -479,7 +593,7 @@
         cls += ' highlighted';
       }
 
-      paths.unshift(`<path class="wf-edge-path ${cls}" d="${d}" marker-end="url(#${marker})"/>`);
+      paths.unshift(`<path class="wf-edge-path ${cls}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${marker})"/>`);
     }
 
     svg.innerHTML = defs + paths.join('');
@@ -1182,6 +1296,60 @@
       state.isPanning = false;
       $('viewport').classList.remove('panning');
     });
+
+    // Copy Qualified Name to Clipboard
+    if ($('copyQnBtn')) {
+      $('copyQnBtn').addEventListener('click', () => {
+        let text = '';
+        if (state.selectedDetail) {
+          text = state.selectedDetail.qualified_name || state.selectedDetail.name || '';
+        } else if (state.selectedNodeId) {
+          const lnode = state.layoutNodes.get(state.selectedNodeId);
+          if (lnode) {
+            text = lnode.node.qualified_name || lnode.node.label || '';
+          }
+        }
+        if (text && navigator.clipboard) {
+          navigator.clipboard.writeText(text).then(() => {
+            const btn = $('copyQnBtn');
+            const orig = btn.textContent;
+            btn.textContent = '✓ Copied!';
+            btn.classList.add('copy-flash');
+            setTimeout(() => {
+              btn.textContent = orig;
+              btn.classList.remove('copy-flash');
+            }, 1200);
+          });
+        }
+      });
+    }
+
+    // Minimap Interactive Pan & Click-to-Center
+    const mmWrap = $('minimapWrap');
+    if (mmWrap) {
+      let mmActive = false;
+      function panFromMinimap(e) {
+        const rect = mmWrap.getBoundingClientRect();
+        const clickX = e.clientX - rect.left;
+        const clickY = e.clientY - rect.top;
+        const bw = Math.max(1, state.layoutBounds.width);
+        const bh = Math.max(1, state.layoutBounds.height);
+        const ms = Math.min(rect.width / bw, rect.height / bh);
+        const wx = clickX / ms;
+        const wy = clickY / ms;
+        centerOnPoint(wx, wy);
+      }
+      mmWrap.addEventListener('mousedown', (e) => {
+        mmActive = true;
+        panFromMinimap(e);
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (mmActive) panFromMinimap(e);
+      });
+      window.addEventListener('mouseup', () => {
+        mmActive = false;
+      });
+    }
 
     // Live Search
     let searchTimer = null;
