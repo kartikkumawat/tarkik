@@ -1046,7 +1046,9 @@ impl ExplorerEngine {
                         if ctx.nodes_map.len() < ctx.max_nodes {
                             let mut mapped_node = node.clone();
                             mapped_node.layer = actual_layer;
-                            ctx.nodes_map.entry(mapped_node.id.clone()).or_insert(mapped_node);
+                            ctx.nodes_map
+                                .entry(mapped_node.id.clone())
+                                .or_insert(mapped_node);
                         } else {
                             truncated = true;
                             merged_all = false;
@@ -3033,7 +3035,12 @@ impl ExplorerEngine {
 
         let callee_counts: HashMap<SymbolId, usize> = outgoing_calls
             .iter()
-            .map(|(&sid, calls)| (sid, calls.iter().filter(|c| c.callee_symbol.is_some()).count()))
+            .map(|(&sid, calls)| {
+                (
+                    sid,
+                    calls.iter().filter(|c| c.callee_symbol.is_some()).count(),
+                )
+            })
             .collect();
         let caller_counts: HashMap<SymbolId, usize> = incoming_calls
             .iter()
@@ -3089,7 +3096,8 @@ impl ExplorerEngine {
                             .is_some_and(|d| d.route.is_some());
                         let priority = if has_route {
                             0
-                        } else if matches!(name_str, "main" | "create_app" | "app" | "run" | "cli") {
+                        } else if matches!(name_str, "main" | "create_app" | "app" | "run" | "cli")
+                        {
                             1
                         } else {
                             2
@@ -3097,10 +3105,8 @@ impl ExplorerEngine {
                         ranked.push((priority, rec.span.start.line, rec.id));
                     }
                     ranked.sort_by_key(|(p, l, id)| (*p, *l, id.as_u64()));
-                    priority_callables_cache.insert(
-                        *fid,
-                        ranked.into_iter().map(|(_, _, id)| id).collect(),
-                    );
+                    priority_callables_cache
+                        .insert(*fid, ranked.into_iter().map(|(_, _, id)| id).collect());
                 }
             }
         }

@@ -95,14 +95,10 @@ Comprehensive documentation is available in [`docs/`](docs/):
 | Guide | Target Audience | Key Contents |
 | :--- | :--- | :--- |
 | [**Standalone Executable Guide**](docs/guides/standalone_executable_guide.md) | End Users & DevOps | Running Tarkik completely standalone on Linux, macOS, and Windows with zero Cargo/Rust. |
+| [**Build, Cross-Platform & CI/CD Guide**](docs/guides/build_and_cross_platform_guide.md) | Developers & DevOps | Compiling for Windows, Linux, and macOS, Python wheel assembly (`.whl`), and GitHub Actions CI/CD workflows. |
 | [**Technical Specification & Blueprint**](docs/architecture/technical_specification.md) | Systems Architects & Engineers | Complete 12-phase architecture specification, memory layout, and production invariants. |
 | [**Salon Backend Production Audit Report**](docs/testing/production_audit/salon_backend_production_audit_report.md) | QA & Platform Engineers | Live validation across 26,131 LOC, 123 files, auth flow tracing, and E.164 phone normalization audit. |
-| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and GitHub Actions CI workflow. |
-| [**Workflow & Schema Explorer Guide (`tarkik ui`)**](docs/guides/explorer_ui_guide.md) | Human Developers & Architects | Interactive DAG navigation, function defaults/args/conditions inspector, DB schema view, HTTP/SSE API, and HTML export. |
-| [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | All 11 tools, parameter tuning matrix, token budgets, and system prompt directives. |
-| [**Python SDK & PEP 703 Guide**](docs/guides/python_integration_guide.md) | Python Developers & AI Pipelines | Maturin wheel building, Python API, LangChain tools, and multi-core parallelism. |
-| [**Master Task Status & Test Matrix**](docs/testing/task_and_test_matrix.md) | Engineering Team | Master verification matrix tracking all 166 passing unit and integration tests. |
-| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and GitHub Actions CI workflow. |
+| [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and terminal workflows. |
 | [**Workflow & Schema Explorer Guide (`tarkik ui`)**](docs/guides/explorer_ui_guide.md) | Human Developers & Architects | Interactive DAG navigation, function defaults/args/conditions inspector, DB schema view, HTTP/SSE API, and HTML export. |
 | [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | All 11 tools, parameter tuning matrix, token budgets, and system prompt directives. |
 | [**Python SDK & PEP 703 Guide**](docs/guides/python_integration_guide.md) | Python Developers & AI Pipelines | Maturin wheel building, Python API, LangChain tools, and multi-core parallelism. |
