@@ -329,3 +329,11 @@ Tarkik requires **no internet access** to operate:
 - **Loopback Binding Security:** The `tarkik ui` server binds strictly to IPv4 loopback (`127.0.0.1`), forbidding external network binding.
 - **Static Assets:** All JavaScript, CSS, and HTML assets for the browser UI and offline snapshots are embedded directly inside the binary compiled machine code at build time. No external CDNs are contacted.
 
+---
+
+## 8. Related Resources & Build Documentation
+
+- [**Build, Cross-Platform & CI/CD Pipeline Guide**](build_and_cross_platform_guide.md): In-depth guide on compiling for Windows, Linux, and macOS, building Python wheels (`.whl`), and understanding GitHub Actions CI/CD workflows.
+- [**CLI Developer & Operator Guide**](cli_usage_guide.md): Command flags, persistent WAL database operations, and live terminal usage.
+- [**Workflow & Schema Explorer Guide**](explorer_ui_guide.md): Real-time interactive browser graph navigation.
+
