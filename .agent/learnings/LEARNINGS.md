@@ -112,4 +112,13 @@ This document serves as the persistent memory and institutional knowledge base f
 - **Solution & Idiom:** Eliminate intermediate module nodes during cross-file router traversal. Connect caller entrypoints directly to route handlers via `MOUNTS_ROUTE` and `CALLS`. Track AST branch conditions (`if <cond>`, `else`, `case <pat>`, `match <pat>`, `try/except`) on call sites to annotate connectors with exact execution guards. Correlate Pydantic models and field validators (`@field_validator`, `#[validate(...)]`) directly to function signatures via `VALIDATES_WITH`.
 - **Inferred Rule:** Execution workflow graphs must strictly map Function -> Function -> Data/Validator contracts. Never insert synthetic file/module filler nodes between call sites. Automated entrypoint scoring must discover root functions (`main`, `create_app`, routes) without requiring hardcoded CLI flags.
 
+---
+
+### [2026-11-16] [EXPLORER] BFS Level-Order Queue Invalidation in Memoized Subgraphs
+- **Problem:** Attempting to cache and splice intermediate subtrees during a breadth-first search (BFS) queue traversal caused missing downstream descendants (e.g., node count dropped from 7 on cold run to 4 on warm run).
+- **Root Cause:** Breadth-first search traverses in level-order, meaning children at layer $L+1$ are discovered immediately, but their children ($L+2$) and descendants are queued and expanded across later iterations. Splicing a sub-slice captured only immediate children, omitting queued descendants when `continue` bypassed queue pushes.
+- **Solution & Idiom:** Memoize computed DAG responses at the request level (`WorkflowCacheMap` keyed by `(root_file, root_symbol_id, depth, include_db, include_unresolved, scope)`), or structure subgraph dynamic programming around post-order depth-first traversal (DFS) where subtrees are fully evaluated before returning up the call stack.
+- **Inferred Rule:** In level-order BFS traversals, never attempt partial sub-slice caching with early loop termination; memoize either complete query responses or fully materialized post-order DAG subtrees.
+
+
 
