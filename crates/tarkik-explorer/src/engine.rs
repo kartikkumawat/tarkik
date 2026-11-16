@@ -80,15 +80,8 @@ struct ExplorerStore {
     priority_callables_cache: HashMap<FileId, Vec<SymbolId>>,
 }
 
-/// Memoized subgraph bundle used for dynamic programming graph projection.
-#[derive(Debug, Clone, Default)]
-struct CachedSubgraph {
-    nodes: Vec<WorkflowNodeDto>,
-    edges: Vec<WorkflowEdgeDto>,
-}
-
-type SubgraphCacheKey = (u64, usize, bool, bool);
-type SubgraphCacheMap = HashMap<SubgraphCacheKey, Arc<CachedSubgraph>>;
+type WorkflowCacheKey = (Option<String>, Option<u64>, usize, bool, bool, String);
+type WorkflowCacheMap = HashMap<WorkflowCacheKey, Arc<WorkflowGraphResponse>>;
 
 /// Mutable traversal state shared across `build_workflow_graph` helpers.
 struct WorkflowBuildCtx<'a> {
@@ -118,7 +111,7 @@ pub struct ExplorerEngine {
     file_id_counter: AtomicU32,
     revision: AtomicU64,
     store: RwLock<ExplorerStore>,
-    subgraph_cache: RwLock<SubgraphCacheMap>,
+    workflow_cache: RwLock<WorkflowCacheMap>,
 }
 
 /// Internal helper holding the results of dynamic programming workflow analytics.
@@ -441,7 +434,7 @@ impl ExplorerEngine {
             file_id_counter,
             revision: AtomicU64::new(1),
             store: RwLock::new(store),
-            subgraph_cache: RwLock::new(HashMap::new()),
+            workflow_cache: RwLock::new(HashMap::new()),
         }))
     }
 
@@ -697,7 +690,7 @@ impl ExplorerEngine {
         let _ = self.search_index.commit();
 
         *self.store.write() = new_store;
-        self.subgraph_cache.write().clear();
+        self.workflow_cache.write().clear();
         self.revision.fetch_add(1, Ordering::Relaxed);
         Ok(true)
     }
@@ -787,6 +780,19 @@ impl ExplorerEngine {
             "file"
         };
         let depth_limit = max_depth.clamp(1, 12);
+        let cache_key: WorkflowCacheKey = (
+            requested_root_file.map(|s| s.to_string()),
+            root_symbol_id,
+            depth_limit,
+            include_db,
+            include_unresolved,
+            normalized_scope.to_string(),
+        );
+
+        if let Some(cached) = self.workflow_cache.read().get(&cache_key).cloned() {
+            return (*cached).clone();
+        }
+
         let max_nodes = if normalized_scope == "project" {
             DEFAULT_MAX_PROJECT_WORKFLOW_NODES
         } else {
@@ -1024,57 +1030,6 @@ impl ExplorerEngine {
                 continue;
             }
 
-            let rem_depth = depth_limit.saturating_sub(layer);
-            let cache_key = (caller_raw, rem_depth, include_db, include_unresolved);
-            if rem_depth > 1 {
-                if let Some(cached) = self.subgraph_cache.read().get(&cache_key).cloned() {
-                    let mut merged_all = true;
-                    for node in &cached.nodes {
-                        let actual_layer = layer + node.layer;
-                        if let Some(sid) = node.symbol_id {
-                            if let Some(&exist_layer) = ctx.visited_layer.get(&sid) {
-                                if actual_layer < exist_layer {
-                                    ctx.visited_layer.insert(sid, actual_layer);
-                                    if let Some(exist_node) = ctx.nodes_map.get_mut(&node.id) {
-                                        exist_node.layer = actual_layer;
-                                    }
-                                }
-                                continue;
-                            }
-                            ctx.visited_layer.insert(sid, actual_layer);
-                        }
-                        if ctx.nodes_map.len() < ctx.max_nodes {
-                            let mut mapped_node = node.clone();
-                            mapped_node.layer = actual_layer;
-                            ctx.nodes_map
-                                .entry(mapped_node.id.clone())
-                                .or_insert(mapped_node);
-                        } else {
-                            truncated = true;
-                            merged_all = false;
-                            break;
-                        }
-                    }
-                    if merged_all {
-                        for edge in &cached.edges {
-                            let ek = (
-                                edge.source.clone(),
-                                edge.target.clone(),
-                                edge.kind.clone(),
-                                edge.line,
-                            );
-                            if ctx.edge_seen.insert(ek) {
-                                ctx.edges_vec.push(edge.clone());
-                            }
-                        }
-                        continue;
-                    }
-                }
-            }
-
-            let nodes_before = ctx.nodes_map.len();
-            let edges_before = ctx.edges_vec.len();
-
             for call in outgoing {
                 if ctx.nodes_map.len() >= ctx.max_nodes {
                     truncated = true;
@@ -1084,33 +1039,6 @@ impl ExplorerEngine {
                     break;
                 }
                 self.attach_call_from_node(&mut ctx, &caller_key, layer, call);
-            }
-
-            // Memoize clean non-cyclic outgoing sub-expansions in DP subgraph cache
-            if rem_depth > 1 && !truncated && ctx.nodes_map.len() > nodes_before {
-                let sub_nodes: Vec<WorkflowNodeDto> = ctx
-                    .nodes_map
-                    .values()
-                    .filter(|n| n.layer > layer && n.layer <= layer + rem_depth)
-                    .map(|n| {
-                        let mut copy = n.clone();
-                        copy.layer = copy.layer.saturating_sub(layer);
-                        copy
-                    })
-                    .collect();
-                let sub_edges: Vec<WorkflowEdgeDto> = ctx.edges_vec[edges_before..].to_vec();
-                if !sub_nodes.is_empty() && !sub_edges.iter().any(|e| e.is_cycle) {
-                    let mut cache = self.subgraph_cache.write();
-                    if cache.len() < 2048 {
-                        cache.insert(
-                            cache_key,
-                            Arc::new(CachedSubgraph {
-                                nodes: sub_nodes,
-                                edges: sub_edges,
-                            }),
-                        );
-                    }
-                }
             }
         }
 
@@ -1128,7 +1056,7 @@ impl ExplorerEngine {
                 .then(a.label.cmp(&b.label))
         });
 
-        WorkflowGraphResponse {
+        let resp = WorkflowGraphResponse {
             revision: rev,
             scope: normalized_scope.to_string(),
             root_file: chosen_root_file,
@@ -1141,7 +1069,16 @@ impl ExplorerEngine {
             critical_path: analytics.critical_path,
             max_execution_depth: analytics.max_execution_depth,
             total_reachable_db_ops: analytics.total_reachable_db_ops,
+        };
+
+        {
+            let mut cache = self.workflow_cache.write();
+            if cache.len() < 1024 {
+                cache.insert(cache_key, Arc::new(resp.clone()));
+            }
         }
+
+        resp
     }
 
     /// Builds the full developer inspection payload for a clicked symbol (`GET /api/symbol/:id`).
