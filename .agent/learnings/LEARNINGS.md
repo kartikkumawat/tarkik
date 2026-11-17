@@ -120,5 +120,22 @@ This document serves as the persistent memory and institutional knowledge base f
 - **Solution & Idiom:** Memoize computed DAG responses at the request level (`WorkflowCacheMap` keyed by `(root_file, root_symbol_id, depth, include_db, include_unresolved, scope)`), or structure subgraph dynamic programming around post-order depth-first traversal (DFS) where subtrees are fully evaluated before returning up the call stack.
 - **Inferred Rule:** In level-order BFS traversals, never attempt partial sub-slice caching with early loop termination; memoize either complete query responses or fully materialized post-order DAG subtrees.
 
+---
+
+### [2026-11-17] [MEMORY & PERFORMANCE] Ephemeral AST Pruning and Lazy Source Loading
+- **Problem:** `tarkik-cli` and `tarkik ui` startup time spiked to 10+ seconds and memory exceeded 5-6 GB on large repositories.
+- **Root Cause:**
+  1. Permanent Source Retention: `CachedExplorerFile` retained `content: Arc<str>` (full source text of every single file) in memory indefinitely.
+  2. ScopeTree & Reference Accumulation: `SemanticFileSummary` held `scope_tree: ScopeTree` (with complete AST lexical scopes) and `references: Vec<Reference>` across thousands of files simultaneously even after graph edges were ingested into `TarkikGraph`.
+  3. Unbounded Parse Concurrency: Rayon `par_iter()` launched on all machine threads (e.g., 16-32), concurrently reading and parsing 32 large files into RAM at once, causing massive allocation spikes.
+  4. HashMap Thrashing: Maps in `ExplorerStore` initialized with default small capacities, causing repeated reallocation and re-hashing across tens of thousands of symbols.
+- **Solution & Idiom:**
+  1. Lazy On-Demand Source: Drop `content: Arc<str>` from `CachedExplorerFile`; store `abs_path: PathBuf` and re-read source lazily on demand when a user clicks a node in the UI.
+  2. Ephemeral AST Pruning: Drop `sem.scope_tree = Default::default()` and `sem.references = Vec::new()` as soon as graph edges are ingested into `TarkikGraph` while preserving lean `symbols: Vec<SymbolSpan>` for search/discovery.
+  3. Bounded Parse Pool: Cap file ingestion to 4 worker threads (`rayon::ThreadPoolBuilder::new().num_threads(4)`), keeping concurrent memory buffers strictly bounded.
+  4. Pre-Allocated Maps: Pre-size all store HashMaps using `HashMap::with_capacity(n_files)` and estimated symbol counts.
+- **Inferred Rule:** Never hold raw source strings or AST scope trees in permanent resident memory. Once graph nodes and edges are ingested, prune all ephemeral AST allocations. Keep resident state lean and fetch source text lazily from disk on demand.
+
+
 
 

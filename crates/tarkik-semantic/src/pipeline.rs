@@ -334,6 +334,13 @@ impl SemanticPipeline {
             total_syntax_errors += f.syntax_errors_count;
         }
 
+        // Drop ephemeral scope tree structures across all processed files now that
+        // references are resolved and aggregated metrics have been computed.
+        // This frees massive heap memory on large projects.
+        for f in &mut processed_files {
+            f.semantic.scope_tree = Default::default();
+        }
+
         Ok(SemanticIngestionSummary {
             total_scanned_files: total_scanned,
             source_files_analyzed,
