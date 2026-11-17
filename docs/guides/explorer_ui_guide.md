@@ -145,3 +145,77 @@ Every schema correlation obeys **Principle 5 (Unknown Stays Unknown)**: matched 
 - **No Shell Execution for Browser Launch:** `open_in_browser` validates `http://127.0.0.1:` prefix and absence of whitespace/control characters before spawning `rundll32.exe` (Windows), `open` (macOS), or `xdg-open` (Linux) directly without a shell.
 - **XSS / HTML Injection Hardening:** UI templates escape dynamic strings via `esc()`, HTTP responses include `X-Content-Type-Options: nosniff`, and standalone HTML exports escape `<`, `>`, and `&` (`\u003c`, `\u003e`, `\u0026`) in embedded JSON.
 
+---
+
+## 7. Troubleshooting, Common Mistakes & Operator Guidance
+
+To ensure a smooth experience when exploring real-world codebases with `tarkik ui`, review the following common pitfalls and recommended patterns:
+
+### Quick Troubleshooting Reference
+
+| Mistake / Symptom | Root Cause | Recommended Fix |
+| :--- | :--- | :--- |
+| **`FileNotFound` or `invalid path` for `--main-file`** | Passing an absolute filesystem path or leading slash instead of a relative path from the repository root. | Use relative path from the scanned root directory: e.g. `tarkik ui . --main-file FlaskWebProject3/runserver.py` (not `/FlaskWebProject3/runserver.py`). |
+| **File not matched on Linux (works on Windows)** | Linux filesystems (ext4) are strictly case-sensitive; Windows (NTFS) is case-insensitive. | Match exact directory and file casing: e.g. `FlaskWebProject3/runserver.py` rather than `flaskwebproject3/runserver.py`. |
+| **`Address already in use` error** | Another service or a previously running Tarkik process is occupying the requested `--port <PORT>`. | Either kill the old process (`lsof -i :7432` / `kill`), choose another port (`--port 7435`), or omit `--port` (defaults to `--port 0` which auto-selects an ephemeral free port). |
+| **Browser doesn't open on remote server / SSH** | Running on a headless Linux host, Docker container, or SSH session without a GUI `$DISPLAY`. | Pass `--no-open` and access via SSH port forwarding: `ssh -L 7432:localhost:7432 user@remote-host`, then open `http://localhost:7432` locally. |
+| **High node count / dense graph in massive repo** | High traversal depth (`--depth 8+`) in large multi-module repositories. | Start with `--depth 4` or `--depth 6`, or use the in-browser depth slider and subtree collapse/expand buttons (`[-]`/`[+]`) to focus on one subsystem. |
+| **"Do I need to activate my Python venv or configure DB credentials?"** | Confusion between static analysis and runtime execution. | **No.** Tarkik uses 100% pure Tree-sitter static parsing. It never executes your Python/Rust files and requires zero database credentials or live connections. |
+
+---
+
+### Detailed Operator Scenarios
+
+#### 1. Specifying Subdirectory Entrypoints (`--main-file` / `--root-file`)
+
+When inspecting projects with nested folder structures (e.g. Django apps, Flask blueprints, multi-crate Rust workspaces, or monorepos):
+
+```bash
+# Correct: Target directory is ".", main file is relative to target
+cd ~/Desktop/apnabackup_server/ApnaBacckup_Backend
+tarkik ui . --main-file FlaskWebProject3/runserver.py --port 7432
+
+# Also Correct: Specifying target directory explicitly
+tarkik ui ~/Desktop/apnabackup_server/ApnaBacckup_Backend --main-file FlaskWebProject3/runserver.py --port 7432
+
+# Avoid: Absolute paths with leading slashes for --main-file
+# ❌ INCORRECT: --main-file /FlaskWebProject3/runserver.py
+```
+
+> [!TIP]
+> Both `--main-file` and `--root-file` are interchangeable aliases. If omitted, Tarkik automatically detects and ranks the most likely entrypoints (`main.py`, `app.py`, `runserver.py`, `wsgi.py`, `manage.py`, `main.rs`, `lib.rs`).
+
+#### 2. Linux vs. Windows Path Casing
+
+Linux environments enforce strict case sensitivity:
+- `ApnaBacckup_Backend/FlaskWebProject3/runserver.py` is **not** identical to `apnabackup_backend/flaskwebproject3/runserver.py`.
+- Always verify exact directory spelling using `ls` or tab-completion in bash/zsh.
+
+#### 3. Remote Development & SSH Port Tunneling
+
+If you run `tarkik ui` on a remote Linux development box, cloud VM, or CI server:
+
+```bash
+# 1. On remote server: run with --no-open to suppress local xdg-open browser attempts
+tarkik ui . --main-file FlaskWebProject3/runserver.py --port 7432 --no-open
+
+# Output:
+# [Tarkik UI] Server listening at http://127.0.0.1:7432/
+# [Tarkik UI] Serving interactive workflow explorer...
+
+# 2. On your local laptop: forward port 7432 over SSH
+ssh -N -L 7432:localhost:7432 user@remote-server-ip
+
+# 3. Open in your local browser:
+# Navigate to http://localhost:7432
+```
+
+#### 4. Safe Static SQL & ORM Parsing (Zero Runtime Panics)
+
+Tarkik extracts SQL and ORM operations directly from source code ASTs:
+- Raw SQL queries inside string literals (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`).
+- SQLAlchemy, Django ORM, and Pydantic model definitions.
+- SQL queries with leading/trailing newlines, multi-byte UTF-8 Unicode characters (`üser`, `märket`), subqueries inside parentheses, and complex `FROM` clauses are safely parsed using boundary-checked `.get()` and paren-depth tracking.
+- Tarkik never establishes live database connections, never sends queries to your production or dev database, and never executes untrusted code.
+
+
