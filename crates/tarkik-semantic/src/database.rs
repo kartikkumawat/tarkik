@@ -1076,11 +1076,18 @@ fn parse_create_table_statements(
     let lower = text.to_ascii_lowercase();
     let mut search_from = 0usize;
 
-    while let Some(pos) = lower[search_from..].find("create table") {
+    while let Some(pos) = lower
+        .get(search_from..)
+        .and_then(|s| s.find("create table"))
+    {
         let abs_pos = search_from + pos;
-        let line_offset = text[..abs_pos].bytes().filter(|&b| b == b'\n').count() as u32;
-        let rest = &text[abs_pos..];
-        let rest_lower = &lower[abs_pos..];
+        let line_offset = text
+            .get(..abs_pos)
+            .map(|s| s.bytes().filter(|&b| b == b'\n').count() as u32)
+            .unwrap_or(0);
+        let Some(rest) = text.get(abs_pos..) else {
+            break;
+        };
 
         // Find opening '(' of column definition block
         let Some(open_paren) = rest.find('(') else {
@@ -1088,7 +1095,15 @@ fn parse_create_table_statements(
             continue;
         };
 
-        let header = &rest["create table".len()..open_paren];
+        if open_paren < 12 {
+            search_from = abs_pos + 12;
+            continue;
+        }
+
+        let Some(header) = rest.get(12..open_paren) else {
+            search_from = abs_pos + 12;
+            continue;
+        };
         let header_clean = collapse_ws(header);
         let tbl_raw = header_clean
             .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '"' && c != '`')
@@ -1107,17 +1122,19 @@ fn parse_create_table_statements(
         // Balance parentheses safely
         let mut depth = 0i32;
         let mut close_paren = None;
-        for (i, ch) in rest[open_paren..].char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close_paren = Some(open_paren + i);
-                        break;
+        if let Some(after_open) = rest.get(open_paren..) {
+            for (i, ch) in after_open.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close_paren = Some(open_paren + i);
+                            break;
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
@@ -1126,7 +1143,10 @@ fn parse_create_table_statements(
             continue;
         };
 
-        let body = &rest[open_paren + 1..end_idx];
+        let Some(body) = rest.get(open_paren + 1..end_idx) else {
+            search_from = abs_pos + 12;
+            continue;
+        };
         let fields = parse_sql_column_defs(body);
 
         results.push(SchemaModel {
@@ -1141,7 +1161,6 @@ fn parse_create_table_statements(
             validation_rules: Vec::new(),
         });
 
-        let _ = rest_lower;
         search_from = abs_pos + end_idx + 1;
     }
 
@@ -1199,160 +1218,247 @@ fn parse_sql_column_defs(body: &str) -> Vec<SchemaField> {
     fields
 }
 
+/// Scans for a top-level SQL keyword outside of string literals and parentheses.
+fn find_top_level_keyword(input: &str, keyword: &str) -> Option<(usize, usize)> {
+    let mut depth = 0i32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let kw_len = keyword.len();
+    let mut prev_char = ' ';
+
+    for (i, ch) in input.char_indices() {
+        match ch {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                prev_char = '\'';
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                prev_char = '"';
+            }
+            '(' if !in_single && !in_double => {
+                depth += 1;
+                prev_char = '(';
+            }
+            ')' if !in_single && !in_double => {
+                depth = (depth - 1).max(0);
+                prev_char = ')';
+            }
+            _ => {
+                if depth == 0 && !in_single && !in_double {
+                    let prev_ok = prev_char.is_whitespace() || prev_char == '(' || prev_char == ',';
+                    if prev_ok {
+                        if let Some(sub) = input.get(i..i + kw_len) {
+                            if sub.eq_ignore_ascii_case(keyword) {
+                                let next_char =
+                                    input.get(i + kw_len..).and_then(|rem| rem.chars().next());
+                                let next_ok = match next_char {
+                                    None => true,
+                                    Some(c) => {
+                                        c.is_whitespace()
+                                            || c == '('
+                                            || c == ';'
+                                            || c == ','
+                                            || c == ')'
+                                    }
+                                };
+                                if next_ok {
+                                    return Some((i, i + kw_len));
+                                }
+                            }
+                        }
+                    }
+                }
+                prev_char = ch;
+            }
+        }
+    }
+    None
+}
+
 fn parse_sql_query(
     file_id: FileId,
     caller_symbol: Option<SymbolId>,
     line: u32,
     sql: &str,
 ) -> Option<DbOperation> {
-    let lower = sql.to_ascii_lowercase();
-    let trimmed_lower = lower.trim_start();
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower_trimmed = trimmed.to_ascii_lowercase();
 
-    if trimmed_lower.starts_with("select ") {
-        let from_idx = lower.find(" from ")?;
-        let select_part = sql["select ".len()..from_idx].trim();
-        let after_from = sql[from_idx + 6..].trim();
-        let table_raw = after_from.split_whitespace().next()?;
-        let table = normalize_identifier(table_raw);
-        if table.is_empty() || table.starts_with('(') {
-            return None;
+    if lower_trimmed.starts_with("select") {
+        let next_char = trimmed.get(6..).and_then(|s| s.chars().next());
+        if next_char.map(|c| c.is_whitespace()).unwrap_or(false) {
+            let after_select = trimmed.get(6..)?.trim_start();
+            if let Some((from_start, from_end)) = find_top_level_keyword(after_select, "from") {
+                let select_part = after_select.get(..from_start)?.trim();
+                let after_from = after_select.get(from_end..)?.trim();
+                let table_raw = after_from.split_whitespace().next()?;
+                let table = normalize_identifier(table_raw);
+                if table.is_empty() || table.starts_with('(') {
+                    return None;
+                }
+                let columns = split_top_level_commas(select_part)
+                    .into_iter()
+                    .filter_map(|c| {
+                        let c_trim = c.trim();
+                        if c_trim.is_empty() {
+                            None
+                        } else {
+                            // Strip trailing `AS alias` if present so column maps cleanly to schema
+                            let lower_c = c_trim.to_ascii_lowercase();
+                            let bare = if let Some(idx) = lower_c.find(" as ") {
+                                c_trim.get(..idx).map(|s| s.trim()).unwrap_or(c_trim)
+                            } else {
+                                c_trim
+                            };
+                            Some(bare.to_string())
+                        }
+                    })
+                    .collect();
+
+                return Some(DbOperation {
+                    kind: DbOperationKind::Select,
+                    table_or_model: table,
+                    matched_schema_id: None,
+                    matched_schema_name: None,
+                    raw_query: truncate_str(sql, 200),
+                    caller_symbol,
+                    file_id,
+                    line,
+                    columns,
+                    bound_parameters: Vec::new(),
+                    expected_data: Vec::new(),
+                    confidence: Confidence::Confirmed,
+                });
+            }
         }
-        let columns = split_top_level_commas(select_part)
-            .into_iter()
-            .filter_map(|c| {
-                let c_trim = c.trim();
-                if c_trim.is_empty() {
-                    None
-                } else {
-                    // Strip trailing `AS alias` if present so column maps cleanly to schema
-                    let lower_c = c_trim.to_ascii_lowercase();
-                    let bare = if let Some(idx) = lower_c.find(" as ") {
-                        c_trim[..idx].trim()
+    }
+
+    if lower_trimmed.starts_with("insert") {
+        let next_char = trimmed.get(6..).and_then(|s| s.chars().next());
+        if next_char.map(|c| c.is_whitespace()).unwrap_or(false) {
+            let after_insert = trimmed.get(6..)?.trim_start();
+            if let Some((_, into_end)) = find_top_level_keyword(after_insert, "into") {
+                let after_into = after_insert.get(into_end..)?.trim_start();
+                let table_end = after_into
+                    .find(|c: char| c.is_whitespace() || c == '(')
+                    .unwrap_or(after_into.len());
+                let table_raw = after_into.get(..table_end).unwrap_or("");
+                let table = normalize_identifier(table_raw);
+                if table.is_empty() {
+                    return None;
+                }
+
+                let mut columns = Vec::new();
+                let after_table = after_into.get(table_end..).unwrap_or("").trim_start();
+                if let Some(after_open) = after_table.strip_prefix('(') {
+                    if let Some(close) = after_open.find(')') {
+                        if let Some(cols_slice) = after_open.get(..close) {
+                            for col in cols_slice.split(',') {
+                                let clean = normalize_identifier(col);
+                                if !clean.is_empty() {
+                                    columns.push(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return Some(DbOperation {
+                    kind: DbOperationKind::Insert,
+                    table_or_model: table,
+                    matched_schema_id: None,
+                    matched_schema_name: None,
+                    raw_query: truncate_str(sql, 200),
+                    caller_symbol,
+                    file_id,
+                    line,
+                    columns,
+                    bound_parameters: Vec::new(),
+                    expected_data: Vec::new(),
+                    confidence: Confidence::Confirmed,
+                });
+            }
+        }
+    }
+
+    if lower_trimmed.starts_with("update") {
+        let next_char = trimmed.get(6..).and_then(|s| s.chars().next());
+        if next_char.map(|c| c.is_whitespace()).unwrap_or(false) {
+            let after_update = trimmed.get(6..)?.trim_start();
+            let table_raw = after_update.split_whitespace().next()?;
+            let table = normalize_identifier(table_raw);
+            if table.is_empty() {
+                return None;
+            }
+
+            let mut columns = Vec::new();
+            if let Some((_, set_end)) = find_top_level_keyword(after_update, "set") {
+                let after_set = after_update.get(set_end..).unwrap_or("").trim_start();
+                let set_clause =
+                    if let Some((where_start, _)) = find_top_level_keyword(after_set, "where") {
+                        after_set.get(..where_start).unwrap_or(after_set)
                     } else {
-                        c_trim
+                        after_set
                     };
-                    Some(bare.to_string())
-                }
-            })
-            .collect();
 
-        return Some(DbOperation {
-            kind: DbOperationKind::Select,
-            table_or_model: table,
-            matched_schema_id: None,
-            matched_schema_name: None,
-            raw_query: truncate_str(sql, 200),
-            caller_symbol,
-            file_id,
-            line,
-            columns,
-            bound_parameters: Vec::new(),
-            expected_data: Vec::new(),
-            confidence: Confidence::Confirmed,
-        });
-    }
-
-    if trimmed_lower.starts_with("insert ") {
-        let into_pos = lower.find(" into ")?;
-        let after_into = sql[into_pos + 6..].trim();
-        let table_end = after_into
-            .find(|c: char| c.is_whitespace() || c == '(')
-            .unwrap_or(after_into.len());
-        let table = normalize_identifier(&after_into[..table_end]);
-        if table.is_empty() {
-            return None;
-        }
-
-        let mut columns = Vec::new();
-        let after_table = after_into[table_end..].trim_start();
-        if let Some(after_open) = after_table.strip_prefix('(') {
-            if let Some(close) = after_open.find(')') {
-                for col in after_open[..close].split(',') {
-                    let clean = normalize_identifier(col);
-                    if !clean.is_empty() {
-                        columns.push(clean);
+                for assign in split_top_level_commas(set_clause) {
+                    if let Some((col, _)) = assign.split_once('=') {
+                        let clean = normalize_identifier(col);
+                        if !clean.is_empty() {
+                            columns.push(clean);
+                        }
                     }
                 }
             }
-        }
 
-        return Some(DbOperation {
-            kind: DbOperationKind::Insert,
-            table_or_model: table,
-            matched_schema_id: None,
-            matched_schema_name: None,
-            raw_query: truncate_str(sql, 200),
-            caller_symbol,
-            file_id,
-            line,
-            columns,
-            bound_parameters: Vec::new(),
-            expected_data: Vec::new(),
-            confidence: Confidence::Confirmed,
-        });
+            return Some(DbOperation {
+                kind: DbOperationKind::Update,
+                table_or_model: table,
+                matched_schema_id: None,
+                matched_schema_name: None,
+                raw_query: truncate_str(sql, 200),
+                caller_symbol,
+                file_id,
+                line,
+                columns,
+                bound_parameters: Vec::new(),
+                expected_data: Vec::new(),
+                confidence: Confidence::Confirmed,
+            });
+        }
     }
 
-    if trimmed_lower.starts_with("update ") {
-        let after_update = sql["update ".len()..].trim();
-        let table_raw = after_update.split_whitespace().next()?;
-        let table = normalize_identifier(table_raw);
-        if table.is_empty() {
-            return None;
-        }
-
-        let mut columns = Vec::new();
-        if let Some(set_idx) = lower.find(" set ") {
-            let end_idx = lower[set_idx + 5..]
-                .find(" where ")
-                .map(|i| set_idx + 5 + i)
-                .unwrap_or(sql.len());
-            let set_clause = &sql[set_idx + 5..end_idx];
-            for assign in split_top_level_commas(set_clause) {
-                if let Some((col, _)) = assign.split_once('=') {
-                    let clean = normalize_identifier(col);
-                    if !clean.is_empty() {
-                        columns.push(clean);
-                    }
+    if lower_trimmed.starts_with("delete") {
+        let next_char = trimmed.get(6..).and_then(|s| s.chars().next());
+        if next_char.map(|c| c.is_whitespace()).unwrap_or(false) {
+            let after_delete = trimmed.get(6..)?.trim_start();
+            if let Some((_, from_end)) = find_top_level_keyword(after_delete, "from") {
+                let after_from = after_delete.get(from_end..)?.trim_start();
+                let table_raw = after_from.split_whitespace().next()?;
+                let table = normalize_identifier(table_raw);
+                if table.is_empty() {
+                    return None;
                 }
+                return Some(DbOperation {
+                    kind: DbOperationKind::Delete,
+                    table_or_model: table,
+                    matched_schema_id: None,
+                    matched_schema_name: None,
+                    raw_query: truncate_str(sql, 200),
+                    caller_symbol,
+                    file_id,
+                    line,
+                    columns: Vec::new(),
+                    bound_parameters: Vec::new(),
+                    expected_data: Vec::new(),
+                    confidence: Confidence::Confirmed,
+                });
             }
         }
-
-        return Some(DbOperation {
-            kind: DbOperationKind::Update,
-            table_or_model: table,
-            matched_schema_id: None,
-            matched_schema_name: None,
-            raw_query: truncate_str(sql, 200),
-            caller_symbol,
-            file_id,
-            line,
-            columns,
-            bound_parameters: Vec::new(),
-            expected_data: Vec::new(),
-            confidence: Confidence::Confirmed,
-        });
-    }
-
-    if trimmed_lower.starts_with("delete from ") {
-        let after_from = sql["delete from ".len()..].trim();
-        let table = normalize_identifier(after_from.split_whitespace().next()?);
-        if table.is_empty() {
-            return None;
-        }
-        return Some(DbOperation {
-            kind: DbOperationKind::Delete,
-            table_or_model: table,
-            matched_schema_id: None,
-            matched_schema_name: None,
-            raw_query: truncate_str(sql, 200),
-            caller_symbol,
-            file_id,
-            line,
-            columns: Vec::new(),
-            bound_parameters: Vec::new(),
-            expected_data: Vec::new(),
-            confidence: Confidence::Confirmed,
-        });
     }
 
     None
@@ -1398,11 +1504,13 @@ fn find_enclosing_symbol(
 ) -> Option<SymbolId> {
     let part = fn_spans.partition_point(|(s, _, _)| *s <= start_byte);
     let mut best: Option<(SymbolId, usize)> = None;
-    for &(s, e, sym_id) in fn_spans[..part].iter().rev() {
-        if e >= end_byte {
-            let len = e.saturating_sub(s);
-            if best.map_or(true, |(_, b_len)| len < b_len) {
-                best = Some((sym_id, len));
+    if let Some(sub) = fn_spans.get(..part) {
+        for &(s, e, sym_id) in sub.iter().rev() {
+            if e >= end_byte {
+                let len = e.saturating_sub(s);
+                if best.map_or(true, |(_, b_len)| len < b_len) {
+                    best = Some((sym_id, len));
+                }
             }
         }
     }
@@ -1414,33 +1522,39 @@ fn strip_string_literal(raw: &str) -> String {
     // Strip Python string prefixes (`f`, `r`, `b`, `u`) up to 2 chars
     for _ in 0..2 {
         if let Some(first) = s.chars().next() {
-            if matches!(first, 'f' | 'F' | 'r' | 'R' | 'b' | 'B' | 'u' | 'U')
-                && (s[1..].starts_with('"')
-                    || s[1..].starts_with('\'')
-                    || s[1..].starts_with('#')
-                    || s[1..].starts_with('r')
-                    || s[1..].starts_with('f'))
-            {
-                s = &s[1..];
-            } else {
-                break;
+            if matches!(first, 'f' | 'F' | 'r' | 'R' | 'b' | 'B' | 'u' | 'U') {
+                if let Some(rest) = s.get(first.len_utf8()..) {
+                    if rest.starts_with('"')
+                        || rest.starts_with('\'')
+                        || rest.starts_with('#')
+                        || rest.starts_with('r')
+                        || rest.starts_with('f')
+                    {
+                        s = rest;
+                        continue;
+                    }
+                }
             }
         }
+        break;
     }
-    if s.starts_with("\"\"\"") && s.ends_with("\"\"\"") && s.len() >= 6 {
-        return s[3..s.len() - 3].to_string();
+    if let Some(inner) = s
+        .strip_prefix("\"\"\"")
+        .and_then(|t| t.strip_suffix("\"\"\""))
+    {
+        return inner.to_string();
     }
-    if s.starts_with("'''") && s.ends_with("'''") && s.len() >= 6 {
-        return s[3..s.len() - 3].to_string();
+    if let Some(inner) = s.strip_prefix("'''").and_then(|t| t.strip_suffix("'''")) {
+        return inner.to_string();
     }
     // Handle Rust raw strings (`r#"..."#`)
     if let Some(stripped) = s.strip_prefix('#') {
         s = stripped;
     }
-    if ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-        && s.len() >= 2
-    {
-        s = &s[1..s.len() - 1];
+    if let Some(inner) = s.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        s = inner;
+    } else if let Some(inner) = s.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+        s = inner;
     }
     s.trim_end_matches('#')
         .trim_start_matches('#')
@@ -1462,22 +1576,26 @@ fn split_top_level_commas(input: &str) -> Vec<String> {
             '(' if !in_single && !in_double => depth += 1,
             ')' if !in_single && !in_double => depth = (depth - 1).max(0),
             ',' if depth == 0 && !in_single && !in_double => {
-                parts.push(input[start..i].trim().to_string());
+                if let Some(sub) = input.get(start..i) {
+                    parts.push(sub.trim().to_string());
+                }
                 start = i + 1;
             }
             _ => {}
         }
     }
-    let tail = input[start..].trim();
-    if !tail.is_empty() {
-        parts.push(tail.to_string());
+    if let Some(tail) = input.get(start..) {
+        let trimmed_tail = tail.trim();
+        if !trimmed_tail.is_empty() {
+            parts.push(trimmed_tail.to_string());
+        }
     }
     parts
 }
 
 fn extract_sqlalchemy_col_type(rhs: &str) -> Option<String> {
     let open = rhs.find('(')?;
-    let inner = &rhs[open + 1..];
+    let inner = rhs.get(open + 1..)?;
     let first = split_top_level_commas(inner).into_iter().next()?;
     let trimmed = first.trim();
     if trimmed.is_empty() || trimmed.contains('=') {
@@ -1489,7 +1607,7 @@ fn extract_sqlalchemy_col_type(rhs: &str) -> Option<String> {
 
 fn extract_django_field_type(rhs: &str) -> Option<String> {
     let idx = rhs.find("models.")?;
-    let rest = &rhs[idx + "models.".len()..];
+    let rest = rhs.get(idx + "models.".len()..)?;
     let name = rest.split('(').next()?.trim();
     if name.is_empty() {
         None
@@ -1500,7 +1618,7 @@ fn extract_django_field_type(rhs: &str) -> Option<String> {
 
 fn extract_call_target_kwarg(text: &str, marker: &str) -> Option<String> {
     let idx = text.find(marker)?;
-    let rest = &text[idx + marker.len()..];
+    let rest = text.get(idx + marker.len()..)?;
     extract_quoted(rest)
 }
 
@@ -1513,11 +1631,13 @@ fn extract_default_kwarg(text: &str) -> Option<String> {
         "default =",
     ] {
         if let Some(pos) = lower.find(key) {
-            let val_part = text[pos + key.len()..].trim_start();
-            let first = split_top_level_commas(val_part).into_iter().next()?;
-            let clean = first.trim_end_matches(')').trim();
-            if !clean.is_empty() {
-                return Some(clean.to_string());
+            if let Some(val_part) = text.get(pos + key.len()..) {
+                let val_part = val_part.trim_start();
+                let first = split_top_level_commas(val_part).into_iter().next()?;
+                let clean = first.trim_end_matches(')').trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
             }
         }
     }
@@ -1528,7 +1648,7 @@ fn extract_sql_keyword_value(text: &str, keyword: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let needle = format!(" {keyword} ");
     let idx = lower.find(&needle)?;
-    let rest = text[idx + needle.len()..].trim_start();
+    let rest = text.get(idx + needle.len()..)?.trim_start();
     let val = rest.split_whitespace().next()?.trim_end_matches(',');
     if val.is_empty() {
         None
@@ -1540,12 +1660,12 @@ fn extract_sql_keyword_value(text: &str, keyword: &str) -> Option<String> {
 fn extract_sql_references(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let idx = lower.find(" references ")?;
-    let rest = text[idx + " references ".len()..].trim_start();
+    let rest = text.get(idx + " references ".len()..)?.trim_start();
     let tbl = rest.split(|c: char| c.is_whitespace() || c == '(').next()?;
     let col = rest.find('(').and_then(|o| {
-        rest[o + 1..]
-            .find(')')
-            .map(|c| rest[o + 1..o + 1 + c].trim())
+        let after_open = rest.get(o + 1..)?;
+        let c = after_open.find(')')?;
+        after_open.get(..c).map(|s| s.trim())
     });
     match col {
         Some(c) if !c.is_empty() => Some(format!(
@@ -1564,15 +1684,19 @@ fn extract_quoted_rhs(rhs: &str) -> Option<String> {
 
 fn extract_quoted_after(text: &str, needle: &str) -> Option<String> {
     let idx = text.find(needle)?;
-    extract_quoted(&text[idx + needle.len()..])
+    let rest = text.get(idx + needle.len()..)?;
+    extract_quoted(rest)
 }
 
 fn extract_quoted(text: &str) -> Option<String> {
     for q in ['"', '\''] {
         if let Some(start) = text.find(q) {
-            let rest = &text[start + 1..];
-            if let Some(end) = rest.find(q) {
-                return Some(rest[..end].to_string());
+            if let Some(rest) = text.get(start + 1..) {
+                if let Some(end) = rest.find(q) {
+                    if let Some(val) = rest.get(..end) {
+                        return Some(val.to_string());
+                    }
+                }
             }
         }
     }
@@ -1763,5 +1887,87 @@ CREATE TABLE IF NOT EXISTS invoices (
             .iter()
             .any(|f| f.name == "amount_cents"
                 && f.constraint.as_deref() == Some("REQUIRED_BY_SCHEMA")));
+    }
+
+    #[test]
+    fn test_parse_sql_query_edge_cases_and_panic_safety() {
+        let file_id = FileId::new(99);
+
+        // 1. The exact panic case: "select from tbl"
+        let op1 = parse_sql_query(file_id, None, 1, "select from tbl");
+        // Must not panic!
+        if let Some(op) = op1 {
+            assert_eq!(op.kind, DbOperationKind::Select);
+            assert_eq!(op.table_or_model, "tbl");
+            assert!(op.columns.is_empty());
+        }
+
+        // 2. Query with leading whitespace, newlines, and mixed casing
+        let query2 = "\n   \t  SELECT email, role FROM   users   WHERE active = 1";
+        let op2 = parse_sql_query(file_id, None, 10, query2).expect("SELECT with whitespace");
+        assert_eq!(op2.kind, DbOperationKind::Select);
+        assert_eq!(op2.table_or_model, "users");
+        assert_eq!(op2.columns, vec!["email", "role"]);
+
+        // 3. Identifier starting with "from_" (e.g. from_date)
+        let query3 = "SELECT from_date, to_date FROM orders";
+        let op3 = parse_sql_query(file_id, None, 15, query3).expect("SELECT with from_date");
+        assert_eq!(op3.kind, DbOperationKind::Select);
+        assert_eq!(op3.table_or_model, "orders");
+        assert_eq!(op3.columns, vec!["from_date", "to_date"]);
+
+        // 4. Keyword inside function parentheses
+        let query4 = "SELECT EXTRACT(YEAR FROM created_at) AS yr, total FROM sales";
+        let op4 = parse_sql_query(file_id, None, 20, query4).expect("SELECT with paren from");
+        assert_eq!(op4.kind, DbOperationKind::Select);
+        assert_eq!(op4.table_or_model, "sales");
+        assert_eq!(op4.columns, vec!["EXTRACT(YEAR FROM created_at)", "total"]);
+
+        // 5. Keyword inside string literal
+        let query5 = "SELECT 'hello from world' AS msg, id FROM greetings";
+        let op5 = parse_sql_query(file_id, None, 25, query5).expect("SELECT with quoted from");
+        assert_eq!(op5.kind, DbOperationKind::Select);
+        assert_eq!(op5.table_or_model, "greetings");
+        assert_eq!(op5.columns, vec!["'hello from world'", "id"]);
+
+        // 6. INSERT query with multiline or whitespace
+        let query6 = "  \n  INSERT INTO customers (id, name, email) VALUES (1, 'Alice', 'a@b.com')";
+        let op6 = parse_sql_query(file_id, None, 30, query6).expect("INSERT op");
+        assert_eq!(op6.kind, DbOperationKind::Insert);
+        assert_eq!(op6.table_or_model, "customers");
+        assert_eq!(op6.columns, vec!["id", "name", "email"]);
+
+        // 7. UPDATE query with WHERE clause
+        let query7 =
+            "   UPDATE accounts SET balance = balance + 100, updated_at = NOW() WHERE id = 5";
+        let op7 = parse_sql_query(file_id, None, 35, query7).expect("UPDATE op");
+        assert_eq!(op7.kind, DbOperationKind::Update);
+        assert_eq!(op7.table_or_model, "accounts");
+        assert_eq!(op7.columns, vec!["balance", "updated_at"]);
+
+        // 8. DELETE query with whitespace
+        let query8 = " \t DELETE   FROM   sessions   WHERE expires_at < NOW()";
+        let op8 = parse_sql_query(file_id, None, 40, query8).expect("DELETE op");
+        assert_eq!(op8.kind, DbOperationKind::Delete);
+        assert_eq!(op8.table_or_model, "sessions");
+
+        // 9. Malformed, truncated, or empty queries - MUST NOT PANIC
+        assert!(parse_sql_query(file_id, None, 50, "").is_none());
+        assert!(parse_sql_query(file_id, None, 51, "   \n\t  ").is_none());
+        assert!(parse_sql_query(file_id, None, 52, "select").is_none());
+        assert!(parse_sql_query(file_id, None, 53, "select ").is_none());
+        assert!(parse_sql_query(file_id, None, 54, "select from").is_none());
+        assert!(parse_sql_query(file_id, None, 55, "update").is_none());
+        assert!(parse_sql_query(file_id, None, 56, "delete").is_none());
+        assert!(parse_sql_query(file_id, None, 57, "delete from").is_none());
+        assert!(parse_sql_query(file_id, None, 58, "insert").is_none());
+        assert!(parse_sql_query(file_id, None, 59, "random non-sql text string").is_none());
+
+        // 10. Multi-byte UTF-8 Unicode characters - MUST NOT PANIC
+        let query10 = "SELECT üser_id, näme FROM märket_über WHERE c = '🎉'";
+        let op10 = parse_sql_query(file_id, None, 60, query10).expect("Unicode query");
+        assert_eq!(op10.kind, DbOperationKind::Select);
+        assert_eq!(op10.table_or_model, "märket_über");
+        assert_eq!(op10.columns, vec!["üser_id", "näme"]);
     }
 }

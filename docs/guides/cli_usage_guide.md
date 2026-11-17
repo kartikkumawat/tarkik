@@ -295,3 +295,17 @@ jobs:
           path: .tarkik/tarkik.db
 ```
 
+---
+
+## 7. Troubleshooting & Common CLI Pitfalls
+
+| Issue | Cause | Solution |
+| :--- | :--- | :--- |
+| **`FileNotFound` with `--main-file` or `--root-file`** | Using an absolute path or leading slash (`/`) instead of a relative path from the target repository directory. | Specify the path relative to the analyzed directory, e.g. `tarkik ui . --main-file FlaskWebProject3/runserver.py`. |
+| **Case mismatch on Linux** | Linux filesystems (ext4) are case-sensitive. `flaskwebproject3` does not match `FlaskWebProject3`. | Check exact directory and file casing using `ls` or shell auto-completion. |
+| **`Address already in use` with `tarkik ui --port`** | The requested port (e.g. 7432) is already occupied by another application or previous Tarkik instance. | Free the port, pick a different port (`--port 7435`), or omit `--port` to let the OS auto-assign a free ephemeral port (`--port 0`). |
+| **Browser fails to open in headless / remote SSH environment** | Running on a headless Linux server or container without a GUI `$DISPLAY`. | Pass `--no-open` and connect via SSH port forwarding: `ssh -N -L 7432:localhost:7432 user@host`, then navigate to `http://localhost:7432` on your local browser. |
+| **Code execution / environment dependencies** | Assuming Tarkik needs Python virtualenv activation or database credentials. | **No runtime execution occurs.** Tarkik uses 100% Tree-sitter static parsing and never executes your source code or queries your database. |
+
+For full UI explorer features, 4-tab symbol inspection, and live architecture DAG controls, see [Tarkik Browser Explorer Guide](explorer_ui_guide.md).
+
