@@ -295,6 +295,15 @@ impl ScopeTree {
     }
 }
 
+impl Default for ScopeTree {
+    fn default() -> Self {
+        Self::new(Span::new(
+            tarkik_core::Position::new(0, 0, 0),
+            tarkik_core::Position::new(0, 0, 0),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

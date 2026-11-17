@@ -39,15 +39,10 @@ impl Default for WatcherConfig {
         Self {
             debounce_duration: Duration::from_millis(60),
             exclude_secrets: true,
-            custom_exclusions: vec![
-                ".git".to_string(),
-                "node_modules".to_string(),
-                ".venv".to_string(),
-                "__pycache__".to_string(),
-                "target".to_string(),
-                "dist".to_string(),
-                "build".to_string(),
-            ],
+            custom_exclusions: crate::scanner::DEFAULT_EXCLUSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }

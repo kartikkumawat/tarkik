@@ -234,8 +234,12 @@
     const others = (ov.all_files || []).filter((f) => !candSet.has(f));
     if (others.length > 0) {
       optHtml.push('<optgroup label="All Source Files">');
-      for (const f of others) {
+      const maxOthers = 150;
+      for (const f of others.slice(0, maxOthers)) {
         optHtml.push(`<option value="${esc(f)}">${esc(f)}</option>`);
+      }
+      if (others.length > maxOthers) {
+        optHtml.push(`<option disabled>... and ${others.length - maxOthers} more files</option>`);
       }
       optHtml.push('</optgroup>');
     }
@@ -941,7 +945,13 @@
       return;
     }
 
-    grid.innerHTML = list.map((s) => `<div class="schema-card">${renderSingleSchemaHtml(s)}</div>`).join('');
+    const maxSchemas = 60;
+    const visibleList = list.slice(0, maxSchemas);
+    let html = visibleList.map((s) => `<div class="schema-card">${renderSingleSchemaHtml(s)}</div>`).join('');
+    if (list.length > maxSchemas) {
+      html += `<div style="grid-column: 1 / -1; padding: 16px; text-align: center; color: var(--text-muted); font-size: 13px;">Showing ${maxSchemas} of ${list.length} schemas. Use the filter box above to search specific tables or models.</div>`;
+    }
+    grid.innerHTML = html;
     bindDrawerLinks();
   }
 
@@ -990,7 +1000,9 @@
       el.innerHTML = '<p class="muted">No explicit main(), route decorators, or __main__ blocks found yet.</p>';
       return;
     }
-    el.innerHTML = entries.map((e) => `
+    const maxEntries = 80;
+    const visibleEntries = entries.slice(0, maxEntries);
+    let html = visibleEntries.map((e) => `
       <div class="entry-row" data-file="${esc(e.file_path)}" data-sym="${e.symbol_id}">
         <div>
           <span class="mini-pill ${e.entry_kind === 'Route' ? 'pill-green' : 'pill-blue'}">${esc(e.entry_kind)}</span>
@@ -1000,6 +1012,11 @@
         <div class="mono muted">${esc(e.file_path)}:${e.line}</div>
       </div>
     `).join('');
+
+    if (entries.length > maxEntries) {
+      html += `<div style="padding: 12px; text-align: center; color: var(--text-muted); font-size: 13px;">Showing top ${maxEntries} of ${entries.length} entrypoints</div>`;
+    }
+    el.innerHTML = html;
 
     el.querySelectorAll('.entry-row').forEach((row) => {
       row.addEventListener('click', async () => {

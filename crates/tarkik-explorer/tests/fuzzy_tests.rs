@@ -109,9 +109,13 @@ fn unclosed_rust() {
     assert!(wf.nodes.iter().any(|n| n.label.contains("总数")));
 
     // Standalone HTML and Markdown export must succeed without panicking
-    let html = engine.export_standalone_html(Some("unicode_calc.py"), 3).unwrap();
+    let html = engine
+        .export_standalone_html(Some("unicode_calc.py"), 3)
+        .unwrap();
     assert!(!html.is_empty());
-    let md = engine.export_markdown_docs(Some("unicode_calc.py"), 3, false).unwrap();
+    let md = engine
+        .export_markdown_docs(Some("unicode_calc.py"), 3, false)
+        .unwrap();
     assert!(!md.is_empty());
 }
 
@@ -153,11 +157,19 @@ fn test_fuzzy_randomized_cyclic_graph_dp_stress() {
 
     // Invariant 1: DP workflow construction must terminate rapidly and safely on arbitrary cyclic graph
     for depth in [1, 2, 4, 6, 8, 12] {
-        let wf = engine.build_workflow_with_scope(Some("cyclic_fuzz.py"), None, depth, true, true, "file");
+        let wf = engine.build_workflow_with_scope(
+            Some("cyclic_fuzz.py"),
+            None,
+            depth,
+            true,
+            true,
+            "file",
+        );
         assert!(!wf.nodes.is_empty());
 
         // Invariant 2: Every edge in the workflow references existing nodes in nodes_map
-        let node_ids: std::collections::HashSet<&str> = wf.nodes.iter().map(|n| n.id.as_str()).collect();
+        let node_ids: std::collections::HashSet<&str> =
+            wf.nodes.iter().map(|n| n.id.as_str()).collect();
         for edge in &wf.edges {
             assert!(
                 node_ids.contains(edge.source.as_str()),
@@ -306,10 +318,12 @@ def fetch_db(v):
     // Run 50 iterations comparing cold-run vs warm-run (cached) results
     for depth in 2..=8 {
         // Cold run: populates DP subgraph cache
-        let cold = engine.build_workflow_with_scope(Some("main.py"), None, depth, true, false, "file");
+        let cold =
+            engine.build_workflow_with_scope(Some("main.py"), None, depth, true, false, "file");
 
         // Warm run: hits the memoized subgraph_cache
-        let warm = engine.build_workflow_with_scope(Some("main.py"), None, depth, true, false, "file");
+        let warm =
+            engine.build_workflow_with_scope(Some("main.py"), None, depth, true, false, "file");
 
         // Invariant: Cold and warm runs must produce exactly the same number of nodes & edges
         assert_eq!(

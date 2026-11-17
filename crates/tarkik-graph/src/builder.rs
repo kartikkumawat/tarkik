@@ -6,10 +6,10 @@
 //! - Resolves caller-callee scopes via spatial span containment.
 //! - Enforces Principle 5: unresolved references are not fabricated into false edges.
 
-use tarkik_core::{RelationshipKind, Span, SymbolId};
+use tarkik_core::{RelationshipKind, RevisionId, Span, SymbolId};
 use tarkik_semantic::{
-    ProcessedFileReport, ReferenceKind, SemanticIngestionSummary, SymbolRecord, SymbolSpan,
-    SymbolTable,
+    ProcessedFileReport, Reference, ReferenceKind, SemanticIngestionSummary, SymbolRecord,
+    SymbolSpan, SymbolTable,
 };
 
 use crate::edge::GraphEdge;
@@ -66,10 +66,21 @@ impl GraphBuilder {
 
     /// Ingests resolved references from a `ProcessedFileReport` as directed `GraphEdge`s into an existing `TarkikGraph`.
     pub fn ingest_file_references(graph: &mut TarkikGraph, file_report: &ProcessedFileReport) {
-        let symbols = &file_report.semantic.symbols;
-        let references = &file_report.semantic.references;
-        let revision = &file_report.revision;
+        Self::ingest_references_slice(
+            graph,
+            &file_report.revision,
+            &file_report.semantic.symbols,
+            &file_report.semantic.references,
+        );
+    }
 
+    /// Ingests resolved references directly from symbols and references slices as directed `GraphEdge`s into an existing `TarkikGraph`.
+    pub fn ingest_references_slice(
+        graph: &mut TarkikGraph,
+        revision: &RevisionId,
+        symbols: &[SymbolSpan],
+        references: &[Reference],
+    ) {
         for reference in references {
             // Principle 5: Unknown stays unknown. Skip unresolved references with no target.
             let Some(target_id) = reference.resolved_symbol else {

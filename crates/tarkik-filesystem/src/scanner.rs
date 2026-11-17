@@ -75,6 +75,63 @@ impl DiscoveredFile {
     }
 }
 
+/// Standard directories excluded across all project scans: virtual environments, caches, build targets, version control, and IDE metadata.
+pub const DEFAULT_EXCLUSIONS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "venv",
+    ".venv",
+    "env",
+    ".env",
+    "virtualenv",
+    ".virtualenv",
+    "site-packages",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".coverage",
+    ".eggs",
+    "node_modules",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".pnpm-store",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "bin",
+    "obj",
+    ".gradle",
+    ".cargo",
+    ".idea",
+    ".vscode",
+    ".vs",
+    ".tarkik",
+    ".agent",
+    ".gemini",
+];
+
+/// Checks if a directory name matches standard or custom exclusion rules.
+pub fn is_excluded_dir_name(name: &str, custom_exclusions: &[String]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if DEFAULT_EXCLUSIONS
+        .iter()
+        .any(|exc| exc.eq_ignore_ascii_case(&lower))
+        || lower.ends_with(".egg-info")
+    {
+        return true;
+    }
+    custom_exclusions
+        .iter()
+        .any(|exc| exc.eq_ignore_ascii_case(&lower))
+}
+
 /// Configuration options for the repository scanner.
 #[derive(Clone, Debug)]
 pub struct ScannerConfig {
@@ -95,15 +152,7 @@ impl Default for ScannerConfig {
         Self {
             max_file_size_bytes: 20 * 1024 * 1024, // 20 MB limit to prevent DoS
             follow_symlinks: false,
-            custom_exclusions: vec![
-                ".git".to_string(),
-                "node_modules".to_string(),
-                ".venv".to_string(),
-                "__pycache__".to_string(),
-                "target".to_string(),
-                "dist".to_string(),
-                "build".to_string(),
-            ],
+            custom_exclusions: DEFAULT_EXCLUSIONS.iter().map(|s| s.to_string()).collect(),
             exclude_secrets: true,
             exclude_binaries: false,
         }
@@ -169,6 +218,18 @@ impl RepositoryScanner {
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true);
+
+        let filter_exclusions = Arc::new(self.config.custom_exclusions.clone());
+        builder.filter_entry(move |entry| {
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                if let Some(name) = entry.file_name().to_str() {
+                    if is_excluded_dir_name(name, &filter_exclusions) {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
 
         // Add custom ignore rules across all configured exclusions
         let mut overrides = ignore::overrides::OverrideBuilder::new(repo_root);
@@ -293,6 +354,18 @@ impl RepositoryScanner {
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true);
+
+        let filter_exclusions = Arc::new(self.config.custom_exclusions.clone());
+        builder.filter_entry(move |entry| {
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                if let Some(name) = entry.file_name().to_str() {
+                    if is_excluded_dir_name(name, &filter_exclusions) {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
 
         let mut overrides = ignore::overrides::OverrideBuilder::new(repo_root);
         for exclusion in &self.config.custom_exclusions {
