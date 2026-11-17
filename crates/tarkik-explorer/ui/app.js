@@ -36,6 +36,22 @@
   const COL_GAP = 108;
   const ROW_GAP = 28;
 
+  // VIEWPORT BUFFER: render nodes that are within this many px of the viewport
+  const VIRT_BUFFER_PX = 300;
+
+  // ─── Virtual DOM state ───────────────────────────────────────────────────────
+  const vdom = {
+    allNodes: [],       // [{node, x, y, h}] — full layout, never touched during pan
+    allEdges: [],       // all visible edges from computeVisibleGraph
+    renderedIds: new Set(),   // node IDs currently in DOM
+    nodeEls: new Map(),       // nodeId → DOM element
+    recyclePool: [],          // detached elements available for reuse
+    edgeEls: new Map(),       // edgeId → SVGPathElement
+    edgeById: new Map(),      // edgeId → edge object
+    rafId: null,
+    pendingTransform: false,
+  };
+
   // Per-file color accent for quick cross-file tracing
   const FILE_HUE_CACHE = new Map();
   function fileHue(filePath) {
@@ -178,6 +194,8 @@
   }
 
   async function reloadAll(fitCamera) {
+    // Clear file hue cache on reload so stale colors don't persist across different roots
+    FILE_HUE_CACHE.clear();
     const overview = await apiGet('/api/overview');
     state.overview = overview;
     if (!state.rootFile) {
@@ -255,6 +273,29 @@
       renderWorkflow(SNAPSHOT.workflow, fitCamera);
       return;
     }
+
+    // Try paginated endpoint first; fall back to classic /api/workflow
+    try {
+      await loadWorkflowPaged(fitCamera);
+    } catch (_) {
+      const params = new URLSearchParams();
+      params.set('scope', state.scope || 'file');
+      if (state.rootFile) params.set('root_file', state.rootFile);
+      if (state.rootSymbolId) params.set('root_symbol', String(state.rootSymbolId));
+      params.set('depth', String(state.depth));
+      params.set('include_db', state.includeDb ? 'true' : 'false');
+      params.set('include_unresolved', state.includeUnresolved ? 'true' : 'false');
+      const wf = await apiGet(`/api/workflow?${params.toString()}`);
+      state.workflow = wf;
+      if (wf && wf.scope) {
+        state.scope = wf.scope;
+        if ($('scopeSelect')) $('scopeSelect').value = wf.scope;
+      }
+      renderWorkflow(wf, fitCamera);
+    }
+  }
+
+  async function loadWorkflowPaged(fitCamera = false) {
     const params = new URLSearchParams();
     params.set('scope', state.scope || 'file');
     if (state.rootFile) params.set('root_file', state.rootFile);
@@ -263,13 +304,42 @@
     params.set('include_db', state.includeDb ? 'true' : 'false');
     params.set('include_unresolved', state.includeUnresolved ? 'true' : 'false');
 
-    const wf = await apiGet(`/api/workflow?${params.toString()}`);
-    state.workflow = wf;
-    if (wf && wf.scope) {
-      state.scope = wf.scope;
-      if ($('scopeSelect')) $('scopeSelect').value = wf.scope;
+    // Load first page
+    const page0 = await apiGet(`/api/workflow/page?${params.toString()}&page=0&page_size=60`);
+    state.workflow = page0;
+    if (page0 && page0.scope) {
+      state.scope = page0.scope;
+      if ($('scopeSelect')) $('scopeSelect').value = page0.scope;
     }
-    renderWorkflow(wf, fitCamera);
+    renderWorkflow(page0, fitCamera);
+
+    // Load remaining pages in background if multi-page
+    if (page0.total_pages && page0.total_pages > 1) {
+      for (let p = 1; p < page0.total_pages; p++) {
+        const pageN = await apiGet(`/api/workflow/page?${params.toString()}&page=${p}&page_size=60`);
+        mergeWorkflowPage(pageN);
+      }
+    }
+  }
+
+  function mergeWorkflowPage(pageN) {
+    if (!state.workflow || !pageN) return;
+    // Merge new nodes and edges into existing workflow state
+    const existingIds = new Set(state.workflow.nodes.map((n) => n.id));
+    for (const n of pageN.nodes) {
+      if (!existingIds.has(n.id)) {
+        state.workflow.nodes.push(n);
+      }
+    }
+    const existingEdgeKeys = new Set(state.workflow.edges.map((e) => `${e.source}→${e.target}`));
+    for (const e of pageN.edges) {
+      const key = `${e.source}→${e.target}`;
+      if (!existingEdgeKeys.has(key)) {
+        state.workflow.edges.push(e);
+      }
+    }
+    // Re-run layout with merged data, keeping camera position
+    renderWorkflow(state.workflow, false);
   }
 
   async function loadSchemas() {
@@ -311,199 +381,295 @@
     };
   }
 
-  function renderWorkflow(wf, fitCamera) {
-    const banner = $('graphBanner');
-    if (wf.notice) {
-      banner.textContent = wf.notice;
-      banner.classList.remove('hidden');
-    } else if (wf.truncated) {
-      banner.textContent = `Showing up to depth ${wf.max_depth} (${wf.nodes.length} nodes). Increase Depth or click "+ Expand" / "Set as Root" on boundary cards to explore deeper.`;
-      banner.classList.remove('hidden');
-    } else {
-      banner.classList.add('hidden');
+  // ─── Object Pool: acquire / release node elements ───────────────────────────
+  function acquireNodeEl() {
+    return vdom.recyclePool.pop() || document.createElement('div');
+  }
+
+  function releaseNodeEl(el) {
+    el.className = 'wf-node';
+    el.innerHTML = '';
+    el.style.cssText = '';
+    el.dataset.nodeId = '';
+    vdom.recyclePool.push(el);
+  }
+
+  // ─── Create a fully populated node card element ──────────────────────────────
+  function createNodeElement(node) {
+    const el = acquireNodeEl();
+    el.className = 'wf-node';
+    if (node.is_entrypoint || node.route) el.classList.add('kind-entrypoint');
+    else if (node.node_kind === 'module_entry') el.classList.add('kind-module_entry');
+    if (node.node_kind === 'database') el.classList.add('kind-database');
+    if (node.node_kind === 'validator') el.classList.add('kind-validator');
+    if (node.node_kind === 'external') el.classList.add('kind-external');
+    if (state.highlightCritical && node.is_critical_path) el.classList.add('critical-highlight');
+    if (node.id === state.selectedNodeId) el.classList.add('selected');
+    el.dataset.nodeId = node.id;
+
+    const badges = [];
+    if (node.route) {
+      badges.push(`<span class="mini-pill pill-green">${esc(node.route.kind)} ${esc(node.route.path)}</span>`);
+    } else if (node.is_entrypoint) {
+      badges.push('<span class="mini-pill pill-green">ROOT</span>');
+    } else if (node.node_kind === 'module_entry') {
+      badges.push('<span class="mini-pill pill-purple">MODULE</span>');
+    } else if (node.node_kind === 'validator') {
+      badges.push('<span class="mini-pill pill-purple">VALIDATOR</span>');
+    }
+    if (node.is_critical_path) {
+      badges.push('<span class="mini-pill pill-amber" title="Critical Execution Path (DP Longest Chain)">⚡ CP</span>');
+    }
+    if (node.is_async) badges.push('<span class="mini-pill pill-purple">async</span>');
+    if (node.param_count > 0 && node.node_kind !== 'database' && node.node_kind !== 'validator') {
+      const pTxt = node.default_param_count > 0
+        ? `${node.param_count} params (${node.default_param_count} def)`
+        : `${node.param_count} params`;
+      badges.push(`<span class="mini-pill pill-blue">${esc(pTxt)}</span>`);
+    }
+    if (node.input_validators && node.input_validators.length) {
+      badges.push(`<span class="mini-pill pill-purple" title="Input Validator: ${esc(node.input_validators.join(', '))}">val: ${esc(node.input_validators[0])}</span>`);
+    }
+    if (node.return_type) {
+      badges.push(`<span class="mini-pill" title="Returns: ${esc(node.return_type)}">→ ${esc(truncateStr(node.return_type, 14))}</span>`);
+    }
+    if (node.condition_count > 0) {
+      badges.push(`<span class="mini-pill pill-amber">${node.condition_count} cond</span>`);
+    }
+    if (node.db_read_count > 0) {
+      badges.push(`<span class="mini-pill" style="color:var(--cyan)">SQL R:${node.db_read_count}</span>`);
+    }
+    if (node.db_write_count > 0) {
+      badges.push(`<span class="mini-pill pill-red">SQL W:${node.db_write_count}</span>`);
     }
 
-    const { nodes, edges } = computeVisibleGraph(wf);
+    const isCollapsed = state.collapsedNodes.has(node.id);
+    const canCollapse = node.callee_count > 0 && node.node_kind !== 'database';
+    const icon = nodeIcon(node);
+    const { name: fName, dir: fDir } = splitPath(node.file_path);
+    const hue = fileHue(node.file_path);
+    const accentColor = `hsl(${hue},70%,58%)`;
 
-    // Group nodes into vertical layer columns
-    const columns = new Map();
-    for (const n of nodes) {
-      if (!columns.has(n.layer)) columns.set(n.layer, []);
-      columns.get(n.layer).push(n);
-    }
-
-    // Group columns first, render cards into DOM, measure actual card heights,
-    // then stack vertically with dynamic offsets so cards NEVER overlap.
-    state.layoutNodes.clear();
-    const sortedLayers = Array.from(columns.keys()).sort((a, b) => a - b);
-    let maxX = 800;
-    let maxY = 500;
-
-    const nodeLayer = $('nodeLayer');
-    nodeLayer.innerHTML = '';
-    const placedColumns = [];
-
-    sortedLayers.forEach((layerKey, colIdx) => {
-      const colNodes = columns.get(layerKey) || [];
-      // Keep DB nodes grouped neatly at bottom of their column, then group by file & line
-      colNodes.sort((a, b) => {
-        const aDb = a.node_kind === 'database' ? 1 : 0;
-        const bDb = b.node_kind === 'database' ? 1 : 0;
-        if (aDb !== bDb) return aDb - bDb;
-        return (a.file_path || '').localeCompare(b.file_path || '')
-          || ((a.line || 0) - (b.line || 0))
-          || (a.label || '').localeCompare(b.label || '');
-      });
-      const x = 40 + colIdx * (CARD_W + COL_GAP);
-      const colEntries = [];
-
-      for (const node of colNodes) {
-        const el = document.createElement('div');
-        el.className = 'wf-node';
-        if (node.is_entrypoint || node.route) el.classList.add('kind-entrypoint');
-        else if (node.node_kind === 'module_entry') el.classList.add('kind-module_entry');
-        if (node.node_kind === 'database') el.classList.add('kind-database');
-        if (node.node_kind === 'validator') el.classList.add('kind-validator');
-        if (node.node_kind === 'external') el.classList.add('kind-external');
-        if (state.highlightCritical && node.is_critical_path) el.classList.add('critical-highlight');
-        if (node.id === state.selectedNodeId) el.classList.add('selected');
-        el.style.left = `${x}px`;
-        el.style.top = '40px';
-        el.dataset.nodeId = node.id;
-
-        const badges = [];
-        if (node.route) {
-          badges.push(`<span class="mini-pill pill-green">${esc(node.route.kind)} ${esc(node.route.path)}</span>`);
-        } else if (node.is_entrypoint) {
-          badges.push('<span class="mini-pill pill-green">ROOT</span>');
-        } else if (node.node_kind === 'module_entry') {
-          badges.push('<span class="mini-pill pill-purple">MODULE</span>');
-        } else if (node.node_kind === 'validator') {
-          badges.push('<span class="mini-pill pill-purple">VALIDATOR</span>');
-        }
-        if (node.is_critical_path) {
-          badges.push('<span class="mini-pill pill-amber" title="Critical Execution Path (DP Longest Chain)">⚡ CP</span>');
-        }
-        if (node.is_async) badges.push('<span class="mini-pill pill-purple">async</span>');
-        if (node.param_count > 0 && node.node_kind !== 'database' && node.node_kind !== 'validator') {
-          const pTxt = node.default_param_count > 0
-            ? `${node.param_count} params (${node.default_param_count} def)`
-            : `${node.param_count} params`;
-          badges.push(`<span class="mini-pill pill-blue">${esc(pTxt)}</span>`);
-        }
-        if (node.input_validators && node.input_validators.length) {
-          badges.push(`<span class="mini-pill pill-purple" title="Input Validator: ${esc(node.input_validators.join(', '))}">val: ${esc(node.input_validators[0])}</span>`);
-        }
-        if (node.return_type) {
-          badges.push(`<span class="mini-pill" title="Returns: ${esc(node.return_type)}">→ ${esc(truncateStr(node.return_type, 14))}</span>`);
-        }
-        if (node.condition_count > 0) {
-          badges.push(`<span class="mini-pill pill-amber">${node.condition_count} cond</span>`);
-        }
-        if (node.db_read_count > 0) {
-          badges.push(`<span class="mini-pill" style="color:var(--cyan)">SQL R:${node.db_read_count}</span>`);
-        }
-        if (node.db_write_count > 0) {
-          badges.push(`<span class="mini-pill pill-red">SQL W:${node.db_write_count}</span>`);
-        }
-
-        const isCollapsed = state.collapsedNodes.has(node.id);
-        const canCollapse = node.callee_count > 0 && node.node_kind !== 'database';
-        const icon = nodeIcon(node);
-        const { name: fName, dir: fDir } = splitPath(node.file_path);
-        const hue = fileHue(node.file_path);
-        const accentColor = `hsl(${hue},70%,58%)`;
-
-        el.innerHTML = `
-          <div class="wf-node-accent" style="background:${esc(accentColor)}"></div>
-          <div class="wf-node-inner">
-            <div class="wf-node-head">
-              <div class="wf-node-title-row">
-                <span class="wf-node-icon" aria-hidden="true">${icon}</span>
-                <span class="wf-node-title" title="${esc(node.qualified_name)}">${esc(node.label)}</span>
-              </div>
-              ${confBadge(node.confidence)}
-            </div>
-            <div class="wf-node-file-row">
-              <span class="wf-node-filename" title="${esc(node.file_path)}" style="color:${esc(accentColor)}">${esc(fName)}</span>
-              ${fDir ? `<span class="wf-node-filepath" title="${esc(node.file_path)}">${esc(truncateStr(fDir, 28))}</span>` : ''}
-              <span class="wf-node-lineno">:${node.line || 1}</span>
-            </div>
-            <div class="wf-badge-row">${badges.join('')}</div>
-            ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
-            <div class="wf-node-actions">
-              <span>L${node.layer}${node.downstream_depth ? ` · D:${node.downstream_depth}` : ''} · ${node.callee_count} out / ${node.caller_count} in</span>
-              <div style="display:flex;gap:4px;">
-                ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
-                ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
-              </div>
-            </div>
+    el.innerHTML = `
+      <div class="wf-node-accent" style="background:${esc(accentColor)}"></div>
+      <div class="wf-node-inner">
+        <div class="wf-node-head">
+          <div class="wf-node-title-row">
+            <span class="wf-node-icon" aria-hidden="true">${icon}</span>
+            <span class="wf-node-title" title="${esc(node.qualified_name)}">${esc(node.label)}</span>
           </div>
-        `;
+          ${confBadge(node.confidence)}
+        </div>
+        <div class="wf-node-file-row">
+          <span class="wf-node-filename" title="${esc(node.file_path)}" style="color:${esc(accentColor)}">${esc(fName)}</span>
+          ${fDir ? `<span class="wf-node-filepath" title="${esc(node.file_path)}">${esc(truncateStr(fDir, 28))}</span>` : ''}
+          <span class="wf-node-lineno">:${node.line || 1}</span>
+        </div>
+        <div class="wf-badge-row">${badges.join('')}</div>
+        ${node.summary ? `<div class="wf-node-summary">${esc(node.summary)}</div>` : ''}
+        <div class="wf-node-actions">
+          <span>L${node.layer}${node.downstream_depth ? ` · D:${node.downstream_depth}` : ''} · ${node.callee_count} out / ${node.caller_count} in</span>
+          <div style="display:flex;gap:4px;">
+            ${canCollapse ? `<button class="node-btn js-collapse" type="button">${isCollapsed ? '+ Show' : '− Hide'}</button>` : ''}
+            ${node.has_more_children ? '<button class="node-btn js-deeper" type="button">+ Deeper</button>' : ''}
+          </div>
+        </div>
+      </div>
+    `;
 
-        el.addEventListener('click', (ev) => {
-          if (ev.target.closest('.js-collapse')) {
-            ev.stopPropagation();
-            if (state.collapsedNodes.has(node.id)) state.collapsedNodes.delete(node.id);
-            else state.collapsedNodes.add(node.id);
-            renderWorkflow(state.workflow, false);
-            return;
-          }
-          if (ev.target.closest('.js-deeper')) {
-            ev.stopPropagation();
-            if (node.symbol_id) {
-              setRootSymbol(node.symbol_id);
-            } else {
-              state.depth = Math.min(12, state.depth + 2);
-              $('depthSelect').value = String(state.depth);
-              loadWorkflow(false);
-            }
-            return;
-          }
-          onNodeClicked(node);
-        });
-
-        el.addEventListener('mouseenter', (ev) => {
-          document.querySelectorAll(`.wf-edge-path[data-source="${CSS.escape(node.id)}"], .wf-edge-path[data-target="${CSS.escape(node.id)}"]`)
-            .forEach((p) => p.classList.add('hover-highlight'));
-          showNodeTooltip(ev, node);
-        });
-        el.addEventListener('mousemove', (ev) => {
-          moveNodeTooltip(ev);
-        });
-        el.addEventListener('mouseleave', () => {
-          document.querySelectorAll('.wf-edge-path.hover-highlight')
-            .forEach((p) => p.classList.remove('hover-highlight'));
-          hideNodeTooltip();
-        });
-
-        nodeLayer.appendChild(el);
-        colEntries.push({ node, el });
+    el.addEventListener('click', (ev) => {
+      if (ev.target.closest('.js-collapse')) {
+        ev.stopPropagation();
+        if (state.collapsedNodes.has(node.id)) state.collapsedNodes.delete(node.id);
+        else state.collapsedNodes.add(node.id);
+        renderWorkflow(state.workflow, false);
+        return;
       }
-
-      placedColumns.push({ x, colEntries });
-      maxX = Math.max(maxX, x + CARD_W + 96);
+      if (ev.target.closest('.js-deeper')) {
+        ev.stopPropagation();
+        if (node.symbol_id) {
+          setRootSymbol(node.symbol_id);
+        } else {
+          state.depth = Math.min(12, state.depth + 2);
+          $('depthSelect').value = String(state.depth);
+          loadWorkflow(false);
+        }
+        return;
+      }
+      onNodeClicked(node);
     });
 
-    // Pass 2: measure rendered card heights and assign non-overlapping Y coordinates
-    for (const { x, colEntries } of placedColumns) {
-      let curY = 40;
-      for (const { node, el } of colEntries) {
-        const measuredH = Math.max(CARD_H, el.offsetHeight || CARD_H);
-        el.style.top = `${curY}px`;
-        state.layoutNodes.set(node.id, { node, x, y: curY, h: measuredH });
-        curY += measuredH + ROW_GAP;
+    el.addEventListener('mouseenter', (ev) => {
+      document.querySelectorAll(`.wf-edge-path[data-source="${CSS.escape(node.id)}"], .wf-edge-path[data-target="${CSS.escape(node.id)}"]`)
+        .forEach((p) => p.classList.add('hover-highlight'));
+      showNodeTooltip(ev, node);
+    });
+    el.addEventListener('mousemove', (ev) => {
+      moveNodeTooltip(ev);
+    });
+    el.addEventListener('mouseleave', () => {
+      document.querySelectorAll('.wf-edge-path.hover-highlight')
+        .forEach((p) => p.classList.remove('hover-highlight'));
+      hideNodeTooltip();
+    });
+
+    return el;
+  }
+
+  // ─── Viewport bounds in world (canvas) coordinates ───────────────────────────
+  function getViewportBoundsInWorld() {
+    const vp = $('viewport').getBoundingClientRect();
+    const x0 = (-state.tx - VIRT_BUFFER_PX) / state.scale;
+    const y0 = (-state.ty - VIRT_BUFFER_PX) / state.scale;
+    const x1 = (vp.width - state.tx + VIRT_BUFFER_PX) / state.scale;
+    const y1 = (vp.height - state.ty + VIRT_BUFFER_PX) / state.scale;
+    return { x0, y0, x1, y1 };
+  }
+
+  // ─── Virtual viewport update (called every RAF during pan/zoom) ──────────────
+  function updateVirtualViewport() {
+    if (vdom.rafId) return; // already scheduled
+    vdom.rafId = requestAnimationFrame(() => {
+      vdom.rafId = null;
+      const vb = getViewportBoundsInWorld();
+      const nodeLayer = $('nodeLayer');
+
+      // Determine which nodes should be visible
+      const shouldShow = new Set();
+      for (const entry of vdom.allNodes) {
+        if (
+          entry.x + CARD_W >= vb.x0 && entry.x <= vb.x1 &&
+          entry.y + entry.h >= vb.y0 && entry.y <= vb.y1
+        ) {
+          shouldShow.add(entry.node.id);
+        }
       }
-      maxY = Math.max(maxY, curY + 80);
+
+      // Remove nodes that scrolled out
+      for (const id of vdom.renderedIds) {
+        if (!shouldShow.has(id)) {
+          const el = vdom.nodeEls.get(id);
+          if (el) {
+            nodeLayer.removeChild(el);
+            vdom.nodeEls.delete(id);
+            releaseNodeEl(el);
+          }
+          vdom.renderedIds.delete(id);
+        }
+      }
+
+      // Add nodes that scrolled into view
+      const frag = document.createDocumentFragment();
+      for (const id of shouldShow) {
+        if (!vdom.renderedIds.has(id)) {
+          const entry = vdom.allNodes.find((e) => e.node.id === id);
+          if (entry) {
+            const el = createNodeElement(entry.node);
+            el.style.position = 'absolute';
+            el.style.left = `${entry.x}px`;
+            el.style.top = `${entry.y}px`;
+            vdom.nodeEls.set(id, el);
+            vdom.renderedIds.add(id);
+            frag.appendChild(el);
+          }
+        }
+      }
+      nodeLayer.appendChild(frag);
+
+      // Update edge visibility: show edges where at least one endpoint is visible
+      updateVirtualEdges(shouldShow);
+
+      renderMinimap();
+    });
+  }
+
+  // ─── Show/hide SVG edge paths based on visible node set ─────────────────────
+  function updateVirtualEdges(visibleNodeIds) {
+    for (const [eid, pathEl] of vdom.edgeEls) {
+      const edge = vdom.edgeById.get(eid);
+      if (!edge) continue;
+      const show = visibleNodeIds.has(edge.source) || visibleNodeIds.has(edge.target);
+      pathEl.style.display = show ? '' : 'none';
+    }
+  }
+
+  // ─── Build SVG edge path string for a single edge ───────────────────────────
+  function buildEdgePathData(edge) {
+    const sPos = state.layoutNodes.get(edge.source);
+    const tPos = state.layoutNodes.get(edge.target);
+    if (!sPos || !tPos) return null;
+
+    const x1 = sPos.x + CARD_W;
+    const y1 = sPos.y + (sPos.h || CARD_H) * 0.45;
+    const x2 = tPos.x;
+    const y2 = tPos.y + (tPos.h || CARD_H) * 0.45;
+
+    let d;
+    const extraTexts = []; // label/condition text elements
+    if (edge.is_cycle || x2 <= x1) {
+      const midX = (x1 + x2) / 2;
+      const arcY = Math.min(sPos.y, tPos.y) - 48;
+      d = `M ${sPos.x + CARD_W * 0.5} ${sPos.y} C ${sPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${tPos.y}`;
+      if (edge.condition) {
+        extraTexts.push(`<text class="wf-edge-condition" x="${midX}" y="${arcY - 2}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
+      }
+      if (edge.label) {
+        extraTexts.push(`<text class="wf-edge-label" x="${midX}" y="${arcY + 12}" text-anchor="middle">${esc(edge.label)}</text>`);
+      }
+    } else {
+      const dx = Math.max(48, (x2 - x1) * 0.5);
+      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      const lx = (x1 + x2) / 2;
+      const ly = (y1 + y2) / 2 - 6;
+      if (edge.condition) {
+        extraTexts.push(`<text class="wf-edge-condition" x="${lx}" y="${edge.label ? ly - 10 : ly}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
+      }
+      if (edge.label) {
+        extraTexts.push(`<text class="wf-edge-label" x="${lx}" y="${ly}" text-anchor="middle">${esc(edge.label)}</text>`);
+      }
     }
 
-    state.layoutBounds = { width: maxX, height: maxY };
+    let cls = 'confirmed';
+    let marker = 'arrow-green';
+    if (edge.is_cycle) {
+      cls = 'cycle';
+      marker = 'arrow-purple';
+    } else if (edge.kind === 'VALIDATES_WITH') {
+      cls = 'validates';
+      marker = 'arrow-purple';
+    } else if (edge.kind === 'READS_FROM') {
+      cls = 'reads';
+      marker = 'arrow-cyan';
+    } else if (edge.kind === 'WRITES_TO' || edge.kind === 'DDL') {
+      cls = 'writes';
+      marker = 'arrow-red';
+    } else if (edge.confidence === 'Inferred') {
+      cls = 'inferred';
+      marker = 'arrow-amber';
+    } else if (edge.confidence === 'Unresolved') {
+      cls = 'unresolved';
+      marker = 'arrow-gray';
+    }
 
-    // Render SVG edges
+    if (state.highlightCritical && edge.is_critical_path) {
+      cls += ' critical-edge';
+      marker = 'arrow-critical';
+    }
+
+    if (state.selectedNodeId && (edge.source === state.selectedNodeId || edge.target === state.selectedNodeId)) {
+      cls += ' highlighted';
+    }
+
+    return { d, cls, marker, extraTexts };
+  }
+
+  // ─── Render SVG edges into a persistent <g> element ─────────────────────────
+  function renderSvgEdges(edges, maxX, maxY) {
     const svg = $('edgeLayer');
     svg.setAttribute('width', String(maxX));
     svg.setAttribute('height', String(maxY));
 
+    // Build defs once
     const defs = `
       <defs>
         <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
@@ -530,89 +696,185 @@
       </defs>
     `;
 
-    const paths = [];
-    for (const edge of edges) {
-      const sPos = state.layoutNodes.get(edge.source);
-      const tPos = state.layoutNodes.get(edge.target);
-      if (!sPos || !tPos) continue;
+    // Clear and rebuild edge elements, storing them in vdom.edgeEls map
+    vdom.edgeEls.clear();
+    vdom.edgeById.clear();
 
-      const x1 = sPos.x + CARD_W;
-      const y1 = sPos.y + (sPos.h || CARD_H) * 0.45;
-      const x2 = tPos.x;
-      const y2 = tPos.y + (tPos.h || CARD_H) * 0.45;
-
-      let d;
-      if (edge.is_cycle || x2 <= x1) {
-        // Arc neatly above back-edges
-        const midX = (x1 + x2) / 2;
-        const arcY = Math.min(sPos.y, tPos.y) - 48;
-        d = `M ${sPos.x + CARD_W * 0.5} ${sPos.y} C ${sPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${tPos.y}`;
-        if (edge.condition) {
-          paths.push(`<text class="wf-edge-condition" x="${midX}" y="${arcY - 2}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
-        }
-        if (edge.label) {
-          paths.push(`<text class="wf-edge-label" x="${midX}" y="${arcY + 12}" text-anchor="middle">${esc(edge.label)}</text>`);
-        }
-      } else {
-        const dx = Math.max(48, (x2 - x1) * 0.5);
-        d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-        const lx = (x1 + x2) / 2;
-        const ly = (y1 + y2) / 2 - 6;
-        if (edge.condition) {
-          paths.push(`<text class="wf-edge-condition" x="${lx}" y="${edge.label ? ly - 10 : ly}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
-        }
-        if (edge.label) {
-          paths.push(`<text class="wf-edge-label" x="${lx}" y="${ly}" text-anchor="middle">${esc(edge.label)}</text>`);
-        }
+    const svgNS = 'http://www.w3.org/2000/svg';
+    // We'll rebuild the whole SVG content; edge paths are lightweight
+    const pathMarkup = [];
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i];
+      const result = buildEdgePathData(edge);
+      if (!result) continue;
+      const { d, cls, marker, extraTexts } = result;
+      const edgeId = `e_${i}`;
+      vdom.edgeById.set(edgeId, edge);
+      // Prepend path so later edges render on top
+      pathMarkup.unshift(
+        `<path id="${edgeId}" class="wf-edge-path ${cls}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${marker})"/>`
+      );
+      for (const txt of extraTexts) {
+        pathMarkup.push(txt);
       }
-
-      let cls = 'confirmed';
-      let marker = 'arrow-green';
-      if (edge.is_cycle) {
-        cls = 'cycle';
-        marker = 'arrow-purple';
-      } else if (edge.kind === 'VALIDATES_WITH') {
-        cls = 'validates';
-        marker = 'arrow-purple';
-      } else if (edge.kind === 'READS_FROM') {
-        cls = 'reads';
-        marker = 'arrow-cyan';
-      } else if (edge.kind === 'WRITES_TO' || edge.kind === 'DDL') {
-        cls = 'writes';
-        marker = 'arrow-red';
-      } else if (edge.confidence === 'Inferred') {
-        cls = 'inferred';
-        marker = 'arrow-amber';
-      } else if (edge.confidence === 'Unresolved') {
-        cls = 'unresolved';
-        marker = 'arrow-gray';
-      }
-
-      if (state.highlightCritical && edge.is_critical_path) {
-        cls += ' critical-edge';
-        marker = 'arrow-critical';
-      }
-
-      if (state.selectedNodeId && (edge.source === state.selectedNodeId || edge.target === state.selectedNodeId)) {
-        cls += ' highlighted';
-      }
-
-      paths.unshift(`<path class="wf-edge-path ${cls}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${marker})"/>`);
     }
 
-    svg.innerHTML = defs + paths.join('');
+    svg.innerHTML = defs + pathMarkup.join('');
+
+    // Populate edgeEls map from rendered DOM
+    for (const [eid] of vdom.edgeById) {
+      const el = svg.getElementById(eid);
+      if (el) vdom.edgeEls.set(eid, el);
+    }
+  }
+
+  // ─── Compute layout for ALL nodes (no DOM insertion) ────────────────────────
+  function computeLayout(nodes) {
+    const columns = new Map();
+    for (const n of nodes) {
+      if (!columns.has(n.layer)) columns.set(n.layer, []);
+      columns.get(n.layer).push(n);
+    }
+
+    state.layoutNodes.clear();
+    const sortedLayers = Array.from(columns.keys()).sort((a, b) => a - b);
+    let maxX = 800;
+    let maxY = 500;
+
+    vdom.allNodes = [];
+
+    sortedLayers.forEach((layerKey, colIdx) => {
+      const colNodes = columns.get(layerKey) || [];
+      colNodes.sort((a, b) => {
+        const aDb = a.node_kind === 'database' ? 1 : 0;
+        const bDb = b.node_kind === 'database' ? 1 : 0;
+        if (aDb !== bDb) return aDb - bDb;
+        return (a.file_path || '').localeCompare(b.file_path || '')
+          || ((a.line || 0) - (b.line || 0))
+          || (a.label || '').localeCompare(b.label || '');
+      });
+
+      const x = 40 + colIdx * (CARD_W + COL_GAP);
+      let curY = 40;
+
+      for (const node of colNodes) {
+        const h = CARD_H; // estimated; we'll measure after first insert
+        state.layoutNodes.set(node.id, { node, x, y: curY, h });
+        vdom.allNodes.push({ node, x, y: curY, h });
+        curY += h + ROW_GAP;
+      }
+
+      maxX = Math.max(maxX, x + CARD_W + 96);
+      maxY = Math.max(maxY, curY + 80);
+    });
+
+    state.layoutBounds = { width: maxX, height: maxY };
+    return { maxX, maxY };
+  }
+
+  // ─── Measure real heights for visible nodes and re-layout affected columns ───
+  function measureAndRelayout() {
+    // Group vdom.allNodes by X (column)
+    const colMap = new Map();
+    for (const entry of vdom.allNodes) {
+      if (!colMap.has(entry.x)) colMap.set(entry.x, []);
+      colMap.get(entry.x).push(entry);
+    }
+
+    let maxY = 500;
+    for (const [, colEntries] of colMap) {
+      let curY = 40;
+      for (const entry of colEntries) {
+        const domEl = vdom.nodeEls.get(entry.node.id);
+        const measuredH = domEl ? Math.max(CARD_H, domEl.offsetHeight || CARD_H) : CARD_H;
+        entry.y = curY;
+        entry.h = measuredH;
+        // Update layoutNodes too (used by minimap + centerOnPoint)
+        const ln = state.layoutNodes.get(entry.node.id);
+        if (ln) { ln.y = curY; ln.h = measuredH; }
+        curY += measuredH + ROW_GAP;
+      }
+      maxY = Math.max(maxY, curY + 80);
+
+      // Update top position on already-rendered elements
+      for (const entry of colEntries) {
+        const domEl = vdom.nodeEls.get(entry.node.id);
+        if (domEl) domEl.style.top = `${entry.y}px`;
+      }
+    }
+
+    state.layoutBounds.height = maxY;
+  }
+
+  // ─── Main renderWorkflow: layout + initial virtual render ───────────────────
+  function renderWorkflow(wf, fitCamera) {
+    const banner = $('graphBanner');
+    if (wf.notice) {
+      banner.textContent = wf.notice;
+      banner.classList.remove('hidden');
+    } else if (wf.truncated) {
+      banner.textContent = `Showing up to depth ${wf.max_depth} (${wf.nodes.length} nodes). Increase Depth or click "+ Expand" / "Set as Root" on boundary cards to explore deeper.`;
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+
+    const { nodes, edges } = computeVisibleGraph(wf);
+
+    // Dispose old vdom state
+    if (vdom.rafId) {
+      cancelAnimationFrame(vdom.rafId);
+      vdom.rafId = null;
+    }
+    vdom.renderedIds.clear();
+    vdom.nodeEls.clear();
+    // Return pooled elements
+    // (recyclePool grows; cap it to avoid unbounded memory)
+    if (vdom.recyclePool.length > 200) vdom.recyclePool.length = 100;
+
+    // Clear node layer
+    const nodeLayer = $('nodeLayer');
+    nodeLayer.innerHTML = '';
+
+    // 1. Compute layout positions (no DOM writes)
+    const { maxX, maxY } = computeLayout(nodes);
+
+    // Store edges for virtual culling
+    vdom.allEdges = edges;
+
+    // 2. Render SVG edges (persistent map, show/hide by display)
+    renderSvgEdges(edges, maxX, maxY);
+
+    // 3. Do an initial virtual viewport pass to populate the first visible set
+    updateVirtualViewport();
 
     if (fitCamera) {
-      fitToViewport();
+      // Wait one frame for DOM to settle, then fit
+      requestAnimationFrame(() => {
+        fitToViewport();
+        // After fit, measure real heights and re-layout
+        requestAnimationFrame(() => {
+          measureAndRelayout();
+          // Re-render edges with updated positions
+          renderSvgEdges(vdom.allEdges, state.layoutBounds.width, state.layoutBounds.height);
+          updateVirtualViewport();
+        });
+      });
     } else {
       applyTransform();
+      // Measure after one frame
+      requestAnimationFrame(() => {
+        measureAndRelayout();
+        renderSvgEdges(vdom.allEdges, state.layoutBounds.width, state.layoutBounds.height);
+        updateVirtualViewport();
+      });
     }
   }
 
   async function onNodeClicked(node) {
     state.selectedNodeId = node.id;
     document.querySelectorAll('.wf-node.selected').forEach((n) => n.classList.remove('selected'));
-    const el = document.querySelector(`.wf-node[data-node-id="${CSS.escape(node.id)}"]`);
+    const el = vdom.nodeEls.get(node.id);
     if (el) el.classList.add('selected');
 
     if (node.node_kind === 'database' || node.node_kind === 'validator') {
@@ -945,14 +1207,28 @@
       return;
     }
 
-    const maxSchemas = 60;
+    const maxSchemas = 100; // bumped from 60 to 100; "Load More" for the rest
     const visibleList = list.slice(0, maxSchemas);
     let html = visibleList.map((s) => `<div class="schema-card">${renderSingleSchemaHtml(s)}</div>`).join('');
     if (list.length > maxSchemas) {
-      html += `<div style="grid-column: 1 / -1; padding: 16px; text-align: center; color: var(--text-muted); font-size: 13px;">Showing ${maxSchemas} of ${list.length} schemas. Use the filter box above to search specific tables or models.</div>`;
+      html += `
+        <div style="grid-column: 1 / -1; padding: 16px; text-align: center;">
+          <p class="muted" style="margin-bottom:8px;">Showing ${maxSchemas} of ${list.length} schemas. Use the filter box above to narrow results.</p>
+          <button class="btn btn-subtle" id="loadMoreSchemasBtn" type="button">Load More (${list.length - maxSchemas} remaining)</button>
+        </div>`;
     }
     grid.innerHTML = html;
     bindDrawerLinks();
+
+    const loadMoreBtn = $('loadMoreSchemasBtn');
+    if (loadMoreBtn) {
+      loadMoreBtn.addEventListener('click', () => {
+        const extra = list.slice(maxSchemas).map((s) => `<div class="schema-card">${renderSingleSchemaHtml(s)}</div>`).join('');
+        loadMoreBtn.parentElement.remove();
+        grid.insertAdjacentHTML('beforeend', extra);
+        bindDrawerLinks();
+      });
+    }
   }
 
   function renderSingleSchemaHtml(s) {
@@ -1000,7 +1276,7 @@
       el.innerHTML = '<p class="muted">No explicit main(), route decorators, or __main__ blocks found yet.</p>';
       return;
     }
-    const maxEntries = 80;
+    const maxEntries = 100;
     const visibleEntries = entries.slice(0, maxEntries);
     let html = visibleEntries.map((e) => `
       <div class="entry-row" data-file="${esc(e.file_path)}" data-sym="${e.symbol_id}">
@@ -1014,7 +1290,11 @@
     `).join('');
 
     if (entries.length > maxEntries) {
-      html += `<div style="padding: 12px; text-align: center; color: var(--text-muted); font-size: 13px;">Showing top ${maxEntries} of ${entries.length} entrypoints</div>`;
+      html += `
+        <div style="padding: 12px; text-align: center;">
+          <p class="muted" style="margin-bottom:8px;">Showing top ${maxEntries} of ${entries.length} entrypoints</p>
+          <button class="btn btn-subtle" id="loadMoreEntriesBtn" type="button">Load More (${entries.length - maxEntries} remaining)</button>
+        </div>`;
     }
     el.innerHTML = html;
 
@@ -1030,6 +1310,40 @@
         await loadWorkflow(true);
       });
     });
+
+    const loadMoreBtn = $('loadMoreEntriesBtn');
+    if (loadMoreBtn) {
+      loadMoreBtn.addEventListener('click', () => {
+        const extra = entries.slice(maxEntries).map((e) => `
+          <div class="entry-row" data-file="${esc(e.file_path)}" data-sym="${e.symbol_id}">
+            <div>
+              <span class="mini-pill ${e.entry_kind === 'Route' ? 'pill-green' : 'pill-blue'}">${esc(e.entry_kind)}</span>
+              <strong style="margin-left:8px;">${esc(e.qualified_name)}</strong>
+              ${e.route ? `<span class="mini-pill pill-green" style="margin-left:6px;">${esc(e.route.kind)} ${esc(e.route.path)}</span>` : ''}
+            </div>
+            <div class="mono muted">${esc(e.file_path)}:${e.line}</div>
+          </div>
+        `).join('');
+        loadMoreBtn.parentElement.remove();
+        el.insertAdjacentHTML('beforeend', extra);
+        // Rebind click events on new rows
+        el.querySelectorAll('.entry-row').forEach((row) => {
+          if (!row._bound) {
+            row._bound = true;
+            row.addEventListener('click', async () => {
+              state.scope = 'file';
+              if ($('scopeSelect')) $('scopeSelect').value = 'file';
+              state.rootFile = row.dataset.file;
+              state.rootSymbolId = Number(row.dataset.sym) || null;
+              $('rootFileSelect').value = state.rootFile;
+              $('clearRootSymbolBtn').classList.toggle('hidden', !state.rootSymbolId);
+              switchView('workflow');
+              await loadWorkflow(true);
+            });
+          }
+        });
+      });
+    }
   }
 
   function downloadOfflineMarkdown() {
@@ -1101,6 +1415,7 @@
     a.href = URL.createObjectURL(blob);
     a.download = 'tarkik-technical-docs.md';
     a.click();
+    // Revoke immediately to free memory
     URL.revokeObjectURL(a.href);
   }
 
@@ -1116,11 +1431,17 @@
     document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === `view-${viewName}`));
   }
 
-  // Camera Pan, Zoom & Minimap
+  // ─── Camera Pan, Zoom & Minimap ───────────────────────────────────────────────
   function applyTransform() {
-    $('stage').style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
-    $('zoomReadout').textContent = `${Math.round(state.scale * 100)}%`;
-    renderMinimap();
+    if (!vdom.pendingTransform) {
+      vdom.pendingTransform = true;
+      requestAnimationFrame(() => {
+        vdom.pendingTransform = false;
+        $('stage').style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
+        $('zoomReadout').textContent = `${Math.round(state.scale * 100)}%`;
+        updateVirtualViewport();
+      });
+    }
   }
 
   function zoomAt(factor, clientX, clientY) {
@@ -1434,4 +1755,3 @@
     $('repoStats').textContent = `Error: ${err.message}`;
   });
 })();
-

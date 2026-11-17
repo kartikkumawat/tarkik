@@ -29,6 +29,7 @@ tracing.workspace = true
 blake3.workspace = true
 notify.workspace = true
 ignore.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

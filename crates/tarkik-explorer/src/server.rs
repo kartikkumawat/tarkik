@@ -26,8 +26,8 @@ const APP_JS: &str = include_str!("../ui/app.js");
 
 const MAX_HEADER_LINE_BYTES: usize = 8192;
 const MAX_REQUEST_LINES: usize = 64;
-const WORKER_POOL_SIZE: usize = 8;
-const REQUEST_QUEUE_CAPACITY: usize = 128;
+const WORKER_POOL_SIZE: usize = 12;
+const REQUEST_QUEUE_CAPACITY: usize = 256;
 const MAX_SSE_CLIENTS: usize = 16;
 
 /// Live HTTP + SSE explorer server handle.
@@ -246,13 +246,22 @@ fn handle_client(
 
     // Drain HTTP headers boundedly
     let mut header_line = String::new();
+    let mut accept_encoding = String::new();
+    let mut if_none_match = String::new();
     for _ in 0..MAX_REQUEST_LINES {
         header_line.clear();
         let n = reader.read_line(&mut header_line).unwrap_or(0);
         if n == 0 || header_line == "\r\n" || header_line == "\n" {
             break;
         }
+        let lower = header_line.to_ascii_lowercase();
+        if lower.starts_with("accept-encoding:") {
+            accept_encoding = header_line[16..].trim().to_ascii_lowercase();
+        } else if lower.starts_with("if-none-match:") {
+            if_none_match = header_line[14..].trim().to_owned();
+        }
     }
+    let accept_gzip = accept_encoding.contains("gzip");
 
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -277,35 +286,32 @@ fn handle_client(
 
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
-            let _ = write_response(
+            let _ = write_static(
                 &mut stream,
-                "200 OK",
                 "text/html; charset=utf-8",
                 INDEX_HTML.as_bytes(),
-                false,
+                &if_none_match,
             );
         }
         ("GET", "/styles.css") => {
-            let _ = write_response(
+            let _ = write_static(
                 &mut stream,
-                "200 OK",
                 "text/css; charset=utf-8",
                 STYLES_CSS.as_bytes(),
-                false,
+                &if_none_match,
             );
         }
         ("GET", "/app.js") => {
-            let _ = write_response(
+            let _ = write_static(
                 &mut stream,
-                "200 OK",
                 "application/javascript; charset=utf-8",
                 APP_JS.as_bytes(),
-                false,
+                &if_none_match,
             );
         }
         ("GET", "/api/overview") => {
             let payload = engine.get_overview();
-            write_json(&mut stream, "200 OK", &payload);
+            write_json(&mut stream, "200 OK", &payload, accept_gzip);
         }
         ("GET", "/api/workflow") => {
             let root_file = query.get("root_file").map(String::as_str);
@@ -332,7 +338,68 @@ fn handle_client(
                 include_unresolved,
                 scope,
             );
-            write_json(&mut stream, "200 OK", &wf);
+            write_json(&mut stream, "200 OK", &wf, accept_gzip);
+        }
+        ("GET", "/api/workflow/page") => {
+            let root_file = query.get("root_file").map(String::as_str);
+            let root_symbol = query.get("root_symbol").and_then(|s| s.parse::<u64>().ok());
+            let depth = query
+                .get("depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4);
+            let include_db = query
+                .get("include_db")
+                .map(|s| s != "false" && s != "0")
+                .unwrap_or(true);
+            let include_unresolved = query
+                .get("include_unresolved")
+                .map(|s| s == "true" || s == "1")
+                .unwrap_or(false);
+            let scope = query.get("scope").map(String::as_str).unwrap_or("file");
+            let page = query
+                .get("page")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let page_size = query
+                .get("page_size")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(60)
+                .max(1);
+
+            let wf = engine.build_workflow_with_scope(
+                root_file,
+                root_symbol,
+                depth,
+                include_db,
+                include_unresolved,
+                scope,
+            );
+
+            let total_nodes = wf.nodes.len();
+            let total_pages = total_nodes.div_ceil(page_size);
+            let start = (page * page_size).min(total_nodes);
+            let end = ((page + 1) * page_size).min(total_nodes);
+            let page_nodes: Vec<crate::models::WorkflowNodeDto> =
+                wf.nodes[start..end].to_vec();
+
+            let page_resp = crate::models::WorkflowPageResponse {
+                revision: wf.revision,
+                scope: wf.scope.clone(),
+                root_file: wf.root_file.clone(),
+                max_depth: wf.max_depth,
+                total_nodes,
+                total_pages,
+                page,
+                page_size,
+                nodes: page_nodes,
+                edges: wf.edges.clone(),
+                truncated: wf.truncated,
+                notice: wf.notice.clone(),
+                critical_path: wf.critical_path.clone(),
+                max_execution_depth: wf.max_execution_depth,
+                total_reachable_db_ops: wf.total_reachable_db_ops,
+            };
+            write_json(&mut stream, "200 OK", &page_resp, accept_gzip);
         }
         ("GET", "/api/workflow/critical-path") => {
             let root_file = query.get("root_file").map(String::as_str);
@@ -343,15 +410,15 @@ fn handle_client(
             let scope = query.get("scope").map(String::as_str).unwrap_or("file");
 
             let analysis = engine.get_critical_path_analysis(root_file, depth, scope);
-            write_json(&mut stream, "200 OK", &analysis);
+            write_json(&mut stream, "200 OK", &analysis, accept_gzip);
         }
         ("GET", "/api/analysis/scc") => {
             let scc = engine.get_scc_analysis();
-            write_json(&mut stream, "200 OK", &scc);
+            write_json(&mut stream, "200 OK", &scc, accept_gzip);
         }
         ("GET", "/api/schemas") => {
             let schemas = engine.get_schemas();
-            write_json(&mut stream, "200 OK", &schemas);
+            write_json(&mut stream, "200 OK", &schemas, accept_gzip);
         }
         ("GET", "/api/search") => {
             let q = query.get("q").map(String::as_str).unwrap_or("");
@@ -360,7 +427,7 @@ fn handle_client(
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(20);
             let hits = engine.search(q, limit);
-            write_json(&mut stream, "200 OK", &hits);
+            write_json(&mut stream, "200 OK", &hits, accept_gzip);
         }
         ("GET" | "POST", "/api/set-root") => {
             let Some(file) = query.get("file").map(String::as_str) else {
@@ -377,6 +444,7 @@ fn handle_client(
                         &mut stream,
                         "200 OK",
                         &serde_json::json!({ "root_file": resolved }),
+                        accept_gzip,
                     );
                 }
                 Err(e) => write_error_json(&mut stream, "400 Bad Request", &e.to_string()),
@@ -449,7 +517,7 @@ fn handle_client(
                 return;
             };
             match engine.get_symbol_detail(sym_id) {
-                Ok(det) => write_json(&mut stream, "200 OK", &det),
+                Ok(det) => write_json(&mut stream, "200 OK", &det, accept_gzip),
                 Err(e) => write_error_json(&mut stream, "404 Not Found", &e.to_string()),
             }
         }
@@ -460,7 +528,7 @@ fn handle_client(
                 return;
             };
             match engine.get_entry_detail(file_id) {
-                Ok(det) => write_json(&mut stream, "200 OK", &det),
+                Ok(det) => write_json(&mut stream, "200 OK", &det, accept_gzip),
                 Err(e) => write_error_json(&mut stream, "404 Not Found", &e.to_string()),
             }
         }
@@ -528,21 +596,97 @@ fn serve_sse(
     }
 }
 
-fn write_json<T: serde::Serialize>(stream: &mut TcpStream, status: &str, value: &T) {
+fn write_json<T: serde::Serialize>(stream: &mut TcpStream, status: &str, value: &T, accept_gzip: bool) {
     match serde_json::to_vec(value) {
         Ok(bytes) => {
-            let _ = write_response(
-                stream,
-                status,
-                "application/json; charset=utf-8",
-                &bytes,
-                true,
-            );
+            if accept_gzip {
+                match gzip_compress(&bytes) {
+                    Ok(compressed) => {
+                        let _ = write_response_gzip(
+                            stream,
+                            status,
+                            "application/json; charset=utf-8",
+                            &compressed,
+                        );
+                    }
+                    Err(_) => {
+                        let _ = write_response(
+                            stream,
+                            status,
+                            "application/json; charset=utf-8",
+                            &bytes,
+                            true,
+                        );
+                    }
+                }
+            } else {
+                let _ = write_response(
+                    stream,
+                    status,
+                    "application/json; charset=utf-8",
+                    &bytes,
+                    true,
+                );
+            }
         }
         Err(e) => {
             write_error_json(stream, "500 Internal Server Error", &e.to_string());
         }
     }
+}
+
+fn gzip_compress(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(data)?;
+    encoder.finish()
+}
+
+/// Write a gzip-encoded response with `Content-Encoding: gzip`.
+fn write_response_gzip(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+/// Serve a static (cacheable) asset with ETag support.
+///
+/// Computes a BLAKE3 hash of the body and uses it as the ETag value.  
+/// Returns `304 Not Modified` when `if_none_match` matches, saving bandwidth.
+fn write_static(
+    stream: &mut TcpStream,
+    content_type: &str,
+    body: &[u8],
+    if_none_match: &str,
+) -> std::io::Result<()> {
+    let hash = blake3::hash(body);
+    let etag = format!("\"{}\"", &hash.to_hex()[..16]);
+
+    // Strip any W/ prefix and surrounding quotes from client ETag for comparison
+    let client_etag = if_none_match.trim().trim_start_matches("W/");
+    if !client_etag.is_empty() && client_etag == etag {
+        let head = "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n";
+        stream.write_all(head.as_bytes())?;
+        return stream.flush();
+    }
+
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: public, max-age=60\r\nETag: {etag}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
 }
 
 fn write_error_json(stream: &mut TcpStream, status: &str, msg: &str) {
@@ -577,7 +721,6 @@ fn write_response(
     stream.write_all(body)?;
     stream.flush()
 }
-
 fn parse_query(query: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     if query.is_empty() {
@@ -680,6 +823,51 @@ mod tests {
         assert!(md_resp.contains("text/markdown"));
         assert!(md_resp.contains("# "));
         assert!(md_resp.contains("```mermaid"));
+
+        // Request /api/workflow/page (paginated chunk endpoint)
+        let mut page_conn = TcpStream::connect(addr).expect("connect page");
+        page_conn
+            .write_all(b"GET /api/workflow/page?root_file=app.py&page=0&page_size=5 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write page");
+        let mut page_resp = String::new();
+        page_conn.read_to_string(&mut page_resp).expect("read page");
+        assert!(page_resp.contains("200 OK"));
+        assert!(page_resp.contains("\"total_nodes\":"));
+        assert!(page_resp.contains("\"total_pages\":"));
+        assert!(page_resp.contains("\"page\":0"));
+        assert!(page_resp.contains("\"page_size\":5"));
+
+        // Test ETag conditional caching on static asset
+        let mut static_conn = TcpStream::connect(addr).expect("connect static");
+        static_conn
+            .write_all(b"GET /styles.css HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write static");
+        let mut static_resp = String::new();
+        static_conn.read_to_string(&mut static_resp).expect("read static");
+        assert!(static_resp.contains("200 OK"));
+        assert!(static_resp.contains("ETag:"));
+
+        // Extract etag and send If-None-Match
+        if let Some(etag_line) = static_resp.lines().find(|l| l.starts_with("ETag:")) {
+            let etag_val = etag_line["ETag:".len()..].trim();
+            let mut cached_conn = TcpStream::connect(addr).expect("connect cached");
+            let req = format!("GET /styles.css HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {etag_val}\r\n\r\n");
+            cached_conn.write_all(req.as_bytes()).expect("write cached");
+            let mut cached_resp = String::new();
+            cached_conn.read_to_string(&mut cached_resp).expect("read cached");
+            assert!(cached_resp.contains("304 Not Modified"));
+        }
+
+        // Test gzip compression with Accept-Encoding
+        let mut gzip_conn = TcpStream::connect(addr).expect("connect gzip");
+        gzip_conn
+            .write_all(b"GET /api/overview HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, deflate\r\n\r\n")
+            .expect("write gzip");
+        let mut gzip_bytes = Vec::new();
+        gzip_conn.read_to_end(&mut gzip_bytes).expect("read gzip");
+        let head_str = String::from_utf8_lossy(&gzip_bytes);
+        assert!(head_str.contains("200 OK"));
+        assert!(head_str.contains("Content-Encoding: gzip"));
 
         server.stop();
     }
