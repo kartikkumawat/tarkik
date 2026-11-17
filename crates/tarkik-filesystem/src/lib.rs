@@ -33,5 +33,7 @@ pub use filter::{
 };
 pub use hasher::ContentHasher;
 pub use path::{is_safe_relative_path, normalize_relative_path, validate_repo_path};
-pub use scanner::{DiscoveredFile, RepositoryScanner, ScannerConfig};
+pub use scanner::{
+    is_excluded_dir_name, DiscoveredFile, RepositoryScanner, ScannerConfig, DEFAULT_EXCLUSIONS,
+};
 pub use watcher::{FileEvent, RepositoryWatcher, WatcherConfig};

@@ -20,8 +20,8 @@ use tarkik_parser::{count_source_lines, ParsedFile, ParserPool, TarkikParser};
 use tarkik_semantic::{
     correlate_db_operations, extract_file_database_artifacts, extract_rich_file_details,
     parse_sql_ddl_document, sync_call_sites_with_references, CallSiteRecord, DbOperation,
-    DbOperationKind, ProcessedFileReport, ReferenceResolver, SchemaModel, SemanticAnalyzer,
-    SemanticFileSummary, SemanticIngestionSummary, SymbolDetails, SymbolTable,
+    DbOperationKind, ProcessedFileReport, ReferenceResolver, SchemaModel, ScopeTree,
+    SemanticAnalyzer, SemanticFileSummary, SymbolDetails, SymbolTable,
 };
 use tree_sitter::Tree;
 
@@ -331,7 +331,7 @@ impl ExplorerEngine {
                     revision: disc.revision.clone(),
                     line_count: count_source_lines(&source),
                     content: Arc::from(source),
-                    tree: Some(parsed.tree),
+                    tree: None,
                     imports: parsed.imports,
                     syntax_errors_count: parsed.syntax_errors.len(),
                     semantic: Some(semantic),
@@ -630,7 +630,7 @@ impl ExplorerEngine {
                     revision: rev,
                     line_count: count_source_lines(&content),
                     content: Arc::from(content),
-                    tree: Some(parsed.tree),
+                    tree: None,
                     imports: parsed.imports,
                     syntax_errors_count: parsed.syntax_errors.len(),
                     semantic: Some(semantic),
@@ -714,6 +714,9 @@ impl ExplorerEngine {
             }
         }
         all_files.sort_unstable();
+        if all_files.len() > 300 {
+            all_files.truncate(300);
+        }
 
         let languages = lang_counts
             .into_iter()
@@ -2901,63 +2904,52 @@ impl ExplorerEngine {
                 }
             }
 
-            if let (Some(lang), Some(ref sem)) = (f.language, &f.semantic) {
+            if let Some(lang) = f.language {
                 processed_reports.push(ProcessedFileReport {
                     relative_path: f.relative_path.clone(),
                     revision: f.revision.clone(),
                     language: lang,
                     size_bytes: f.content.len() as u64,
                     line_count: f.line_count,
-                    semantic: sem.clone(),
-                    imports: f.imports.clone(),
+                    semantic: SemanticFileSummary {
+                        file_id: f.file_id,
+                        symbols: Vec::new(),
+                        references: Vec::new(),
+                        scope_tree: ScopeTree::default(),
+                        confirmed_references: 0,
+                        inferred_references: 0,
+                        unresolved_references: 0,
+                    },
+                    imports: Vec::new(),
                     syntax_errors_count: f.syntax_errors_count,
                 });
             }
         }
 
-        // Build ingestion summary for TarkikGraph construction
+        // Build ingestion reference metrics directly from cached files without duplicating ASTs
         let total_symbols_indexed = symbol_table.len();
-        let (mut confirmed_refs, mut inferred_refs, mut unresolved_refs, mut total_refs) =
-            (0usize, 0usize, 0usize, 0usize);
-        for rep in &processed_reports {
-            confirmed_refs += rep.semantic.confirmed_references;
-            inferred_refs += rep.semantic.inferred_references;
-            unresolved_refs += rep.semantic.unresolved_references;
-            total_refs += rep.semantic.references.len();
+        let (mut confirmed_refs, mut inferred_refs) = (0usize, 0usize);
+        for f in files.values() {
+            if let Some(ref sem) = f.semantic {
+                confirmed_refs += sem.confirmed_references;
+                inferred_refs += sem.inferred_references;
+            }
         }
-        let dummy_summary = SemanticIngestionSummary {
-            total_scanned_files: processed_reports.len(),
-            source_files_analyzed: processed_reports.len(),
-            total_source_lines: processed_reports.iter().map(|r| r.line_count).sum(),
-            total_source_bytes: processed_reports.iter().map(|r| r.size_bytes).sum(),
-            total_symbols_indexed,
-            total_scopes_created: processed_reports
-                .iter()
-                .map(|r| r.semantic.scope_tree.len())
-                .sum(),
-            total_references: total_refs,
-            confirmed_references: confirmed_refs,
-            inferred_references: inferred_refs,
-            unresolved_references: unresolved_refs,
-            total_syntax_errors: processed_reports
-                .iter()
-                .map(|r| r.syntax_errors_count)
-                .sum(),
-            files: Vec::new(),
-            scan_duration: Default::default(),
-            parse_duration: Default::default(),
-            resolution_duration: Default::default(),
-            total_duration: Default::default(),
-        };
-        let mut graph = TarkikGraph::with_capacity(
-            dummy_summary.total_symbols_indexed,
-            dummy_summary.confirmed_references + dummy_summary.inferred_references,
-        );
+
+        let mut graph =
+            TarkikGraph::with_capacity(total_symbols_indexed, confirmed_refs + inferred_refs);
         symbol_table.for_each_record(|rec| {
             GraphBuilder::ingest_symbol_record(&mut graph, rec);
         });
-        for rep in &processed_reports {
-            GraphBuilder::ingest_file_references(&mut graph, rep);
+        for f in files.values() {
+            if let Some(ref sem) = f.semantic {
+                GraphBuilder::ingest_references_slice(
+                    &mut graph,
+                    &f.revision,
+                    &sem.symbols,
+                    &sem.references,
+                );
+            }
         }
         let cycles = detect_cycles(&graph);
 
@@ -2985,13 +2977,19 @@ impl ExplorerEngine {
             .collect();
 
         let mut symbol_validators: HashMap<SymbolId, Vec<String>> = HashMap::new();
+        let schema_name_set: HashSet<&str> = all_schemas.iter().map(|s| s.name.as_str()).collect();
+
         for (&sid, det) in &symbol_details {
             let mut vals = Vec::new();
             for param in &det.parameters {
                 if let Some(ann) = &param.type_annotation {
-                    for schema in &all_schemas {
-                        if ann.contains(&schema.name) && !vals.contains(&schema.name) {
-                            vals.push(schema.name.clone());
+                    for token in ann.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                        let token_trim = token.trim();
+                        if !token_trim.is_empty()
+                            && schema_name_set.contains(token_trim)
+                            && !vals.iter().any(|v: &String| v == token_trim)
+                        {
+                            vals.push(token_trim.to_string());
                         }
                     }
                 }
@@ -3112,11 +3110,6 @@ impl ExplorerEngine {
                     .resolve(rec.qualified_name)
                     .map(|s| s.to_string())
                     .unwrap_or_default();
-                let snippet = slice_lines(
-                    &file.content,
-                    rec.span.start.line,
-                    (rec.span.start.line + 12).min(rec.span.end.line),
-                );
                 docs.push(SearchDoc {
                     symbol_id: rec.id,
                     file_id: file.file_id,
@@ -3126,7 +3119,7 @@ impl ExplorerEngine {
                     file_path: file.relative_path.clone(),
                     docstring: rec.docstring,
                     signature: rec.signature,
-                    code_tokens: Some(snippet),
+                    code_tokens: None,
                     revision: rev_str.clone(),
                 });
             }
@@ -3160,7 +3153,7 @@ fn detect_roots_and_entrypoints(
         let mut reasons: Vec<&str> = Vec::with_capacity(4);
         let mut hints: Vec<EntrySymbolHint> = Vec::with_capacity(4);
 
-        if matches!(
+        let is_conventional = matches!(
             file_name.as_str(),
             "main.py"
                 | "app.py"
@@ -3170,7 +3163,10 @@ fn detect_roots_and_entrypoints(
                 | "__main__.py"
                 | "main.rs"
                 | "run.py"
-        ) {
+                | "runserver.py"
+        );
+
+        if is_conventional {
             score += 60;
             reasons.push("conventional entrypoint file");
         } else if file_name == "lib.rs" || file_name == "__init__.py" || file_name == "cli.py" {
@@ -3187,7 +3183,7 @@ fn detect_roots_and_entrypoints(
                 score += 20;
                 reasons.push("top-level execution");
             }
-            if file.details.has_main_guard || !calls.is_empty() {
+            if file.details.has_main_guard || (is_conventional && !calls.is_empty()) {
                 entrypoints.push(EntrypointSummary {
                     symbol_id: 0,
                     name: format!("{} (Module Entry)", file_short_name(&file.relative_path)),
@@ -3306,6 +3302,8 @@ fn detect_roots_and_entrypoints(
     }
 
     candidates.sort_by(|a, b| b.score.cmp(&a.score).then(a.file_path.cmp(&b.file_path)));
+    candidates.truncate(50);
+
     if candidates.is_empty() {
         for fid in sorted_ids.iter().take(5) {
             if let Some(file) = files.get(fid) {
@@ -3321,6 +3319,20 @@ fn detect_roots_and_entrypoints(
             }
         }
     }
+
+    entrypoints.sort_by(|a, b| {
+        let rank = |k: &str| match k {
+            "Route" => 0,
+            "Main" => 1,
+            "AppFactory" => 2,
+            "CliCommand" => 3,
+            _ => 4,
+        };
+        rank(&a.entry_kind)
+            .cmp(&rank(&b.entry_kind))
+            .then(a.name.cmp(&b.name))
+    });
+    entrypoints.truncate(100);
 
     (candidates, entrypoints)
 }
@@ -3369,10 +3381,24 @@ fn resolve_validated_root_path(
 
 fn discover_sql_files(repo_root: &Path) -> Vec<DiscoveredFile> {
     let mut sql_files = Vec::new();
-    let walker = WalkBuilder::new(repo_root)
-        .hidden(false)
-        .git_ignore(true)
-        .build();
+    let mut builder = WalkBuilder::new(repo_root);
+    builder.hidden(true).git_ignore(true).filter_entry(|entry| {
+        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            if let Some(name) = entry.file_name().to_str() {
+                let lower = name.to_ascii_lowercase();
+                if tarkik_filesystem::DEFAULT_EXCLUSIONS
+                    .iter()
+                    .any(|exc| exc.eq_ignore_ascii_case(&lower))
+                    || lower.ends_with(".egg-info")
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+
+    let walker = builder.build();
 
     for entry in walker.flatten() {
         let path = entry.path();
@@ -3413,17 +3439,16 @@ fn discover_sql_files(repo_root: &Path) -> Vec<DiscoveredFile> {
     sql_files
 }
 
-fn is_ignored_path(norm: &str) -> bool {
+pub(crate) fn is_ignored_path(norm: &str) -> bool {
     let lower = norm.to_ascii_lowercase();
-    lower.contains("/.git/")
-        || lower.starts_with(".git/")
-        || lower.contains("/target/")
-        || lower.starts_with("target/")
-        || lower.contains("/node_modules/")
-        || lower.contains("/__pycache__/")
-        || lower.contains("/.venv/")
-        || lower.contains("/venv/")
-        || lower.contains("/.tarkik/")
+    for exc in tarkik_filesystem::DEFAULT_EXCLUSIONS {
+        let pattern_slash = format!("/{exc}/");
+        let pattern_start = format!("{exc}/");
+        if lower.contains(&pattern_slash) || lower.starts_with(&pattern_start) || lower == *exc {
+            return true;
+        }
+    }
+    lower.contains(".egg-info")
         || lower.ends_with(".env")
         || lower.ends_with(".pem")
         || lower.ends_with(".key")

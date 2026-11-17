@@ -176,7 +176,12 @@ fn run_watcher_loop(
                     event.kind,
                     EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
                 ) {
-                    batch.extend(event.paths);
+                    for p in event.paths {
+                        let norm = p.to_string_lossy().replace('\\', "/");
+                        if !crate::engine::is_ignored_path(&norm) {
+                            batch.push(p);
+                        }
+                    }
                 }
             }
         }
@@ -186,7 +191,12 @@ fn run_watcher_loop(
             thread::sleep(Duration::from_millis(120));
             while let Ok(evt_res) = fs_rx.try_recv() {
                 if let Ok(event) = evt_res {
-                    batch.extend(event.paths);
+                    for p in event.paths {
+                        let norm = p.to_string_lossy().replace('\\', "/");
+                        if !crate::engine::is_ignored_path(&norm) {
+                            batch.push(p);
+                        }
+                    }
                 }
             }
 
