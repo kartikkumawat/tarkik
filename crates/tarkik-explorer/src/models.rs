@@ -495,3 +495,41 @@ pub struct SccAnalysisResponse {
     /// Cluster details.
     pub clusters: Vec<SccClusterDto>,
 }
+
+/// Paginated workflow graph response served at `GET /api/workflow/page`.
+///
+/// Returns a window of nodes for the requested page while always including all edges
+/// (edges are lightweight and required for correct graph rendering).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowPageResponse {
+    /// Current revision number.
+    pub revision: u64,
+    /// Graph scope (`"file"` or `"project"`).
+    pub scope: String,
+    /// Root file used to generate this workflow.
+    pub root_file: Option<String>,
+    /// Maximum depth requested.
+    pub max_depth: usize,
+    /// Total number of nodes in the full (un-paginated) graph.
+    pub total_nodes: usize,
+    /// Total pages available given `page_size`.
+    pub total_pages: usize,
+    /// Zero-based page index returned.
+    pub page: usize,
+    /// Maximum nodes per page.
+    pub page_size: usize,
+    /// Workflow graph nodes for this page slice.
+    pub nodes: Vec<WorkflowNodeDto>,
+    /// All directed edges (not paginated).
+    pub edges: Vec<WorkflowEdgeDto>,
+    /// True if the full graph was truncated by `max_depth` or node cap.
+    pub truncated: bool,
+    /// Warning or informational message.
+    pub notice: Option<String>,
+    /// Ordered node keys along the Dynamic Programming critical execution path.
+    pub critical_path: Vec<String>,
+    /// Maximum topological depth computed via Dynamic Programming.
+    pub max_execution_depth: usize,
+    /// Total distinct database operations reachable across the full workflow.
+    pub total_reachable_db_ops: usize,
+}

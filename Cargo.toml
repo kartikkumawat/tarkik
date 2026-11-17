@@ -95,6 +95,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Python Bindings & PyO3 (Phase 9)
 pyo3 = "0.22"
 
+# Compression
+flate2 = "1.0"
+
 # Testing & Property tests
 tempfile = "3.13"
 
