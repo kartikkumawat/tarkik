@@ -40,16 +40,23 @@ const DEFAULT_MAX_PROJECT_WORKFLOW_NODES: usize = 480;
 const MAX_SNIPPET_LINES: usize = 220;
 
 /// Per-file cached analysis bundle enabling fast $O(1)$ lookups and per-file incremental updates.
+///
+/// `content` is **not** retained after the graph is built to keep resident memory low.
+/// Source text is re-read from disk on demand (symbol detail drawer, export).
 struct CachedExplorerFile {
     file_id: FileId,
     relative_path: String,
+    /// Absolute path used for lazy on-demand source re-reads.
+    abs_path: PathBuf,
     language: Option<SupportedLanguage>,
     revision: RevisionId,
     line_count: usize,
-    content: Arc<str>,
+    /// Byte length of the source file (retained for metrics; content itself is not).
+    file_bytes: u64,
     tree: Option<Tree>,
     imports: Vec<ImportInfo>,
     syntax_errors_count: usize,
+    /// Dropped to `None` after graph + derived indexes are built to free AST memory.
     semantic: Option<SemanticFileSummary>,
     details: tarkik_semantic::RichFileDetails,
     schemas: Vec<SchemaModel>,
@@ -299,48 +306,60 @@ impl ExplorerEngine {
         let sql_files = discover_sql_files(&canonical_root);
         let file_id_counter = AtomicU32::new(1);
 
-        // Concurrent parse & extract for Python + Rust files
-        let analyzer = SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
-        let mut parsed_entries: Vec<CachedExplorerFile> = discovered_sources
-            .par_iter()
-            .filter_map(|disc| {
-                let full_path = canonical_root.join(&disc.relative_path);
-                let adapter = registry.get_for_path(&full_path)?;
-                let lang = adapter.language();
-                let source = fs::read_to_string(&full_path).ok()?;
-                let parsed = parser_pool.parse_source(lang, &source).ok()?;
-                let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
-                let semantic = analyzer
-                    .analyze_file(file_id, &parsed, source.as_bytes())
-                    .ok()?;
-                let rich = extract_rich_file_details(
-                    file_id,
-                    &parsed,
-                    source.as_bytes(),
-                    &semantic,
-                    &symbol_table,
-                    &interner,
-                );
-                let db_ext =
-                    extract_file_database_artifacts(file_id, &parsed, source.as_bytes(), &semantic);
+        // Concurrent parse & extract — bounded thread pool to cap peak memory from simultaneous
+        // in-flight file buffers. 4 threads each holding one file at a time keeps peak concurrency
+        // well below the full core count while still being much faster than sequential parsing.
+        let parse_pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("tarkik-parse-{i}"))
+            .build()
+            .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().unwrap());
 
-                Some(CachedExplorerFile {
-                    file_id,
-                    relative_path: disc.relative_path.replace('\\', "/"),
-                    language: Some(lang),
-                    revision: disc.revision.clone(),
-                    line_count: count_source_lines(&source),
-                    content: Arc::from(source),
-                    tree: None,
-                    imports: parsed.imports,
-                    syntax_errors_count: parsed.syntax_errors.len(),
-                    semantic: Some(semantic),
-                    details: rich,
-                    schemas: db_ext.schemas,
-                    db_operations: db_ext.operations,
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+        let mut parsed_entries: Vec<CachedExplorerFile> = parse_pool.install(|| {
+            discovered_sources
+                .par_iter()
+                .filter_map(|disc| {
+                    let full_path = canonical_root.join(&disc.relative_path);
+                    let adapter = registry.get_for_path(&full_path)?;
+                    let lang = adapter.language();
+                    let source = fs::read_to_string(&full_path).ok()?;
+                    let file_bytes = source.len() as u64;
+                    let parsed = parser_pool.parse_source(lang, &source).ok()?;
+                    let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
+                    let semantic = analyzer
+                        .analyze_file(file_id, &parsed, source.as_bytes())
+                        .ok()?;
+                    let rich = extract_rich_file_details(
+                        file_id,
+                        &parsed,
+                        source.as_bytes(),
+                        &semantic,
+                        &symbol_table,
+                        &interner,
+                    );
+                    let db_ext =
+                        extract_file_database_artifacts(file_id, &parsed, source.as_bytes(), &semantic);
+
+                    Some(CachedExplorerFile {
+                        file_id,
+                        relative_path: disc.relative_path.replace('\\', "/"),
+                        abs_path: full_path,
+                        language: Some(lang),
+                        revision: disc.revision.clone(),
+                        line_count: count_source_lines(&source),
+                        file_bytes,
+                        tree: None,
+                        imports: parsed.imports,
+                        syntax_errors_count: parsed.syntax_errors.len(),
+                        semantic: Some(semantic),
+                        details: rich,
+                        schemas: db_ext.schemas,
+                        db_operations: db_ext.operations,
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        });
 
         // Parse standalone .sql files sequentially (typically small/few)
         for sql_disc in sql_files {
@@ -348,13 +367,16 @@ impl ExplorerEngine {
             if let Ok(source) = fs::read_to_string(&full_path) {
                 let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
                 let schemas = parse_sql_ddl_document(file_id, &source);
+                let file_bytes = source.len() as u64;
+                let line_count = count_source_lines(&source);
                 parsed_entries.push(CachedExplorerFile {
                     file_id,
                     relative_path: sql_disc.relative_path.replace('\\', "/"),
+                    abs_path: full_path,
                     language: None,
                     revision: sql_disc.revision,
-                    line_count: count_source_lines(&source),
-                    content: Arc::from(source),
+                    line_count,
+                    file_bytes,
                     tree: None,
                     imports: Vec::default(),
                     syntax_errors_count: 0,
@@ -542,15 +564,18 @@ impl ExplorerEngine {
                     FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed))
                 });
                 let schemas = parse_sql_ddl_document(fid, &content);
+                let file_bytes = content.len() as u64;
+                let line_count = count_source_lines(&content);
                 files_map.insert(
                     fid,
                     CachedExplorerFile {
                         file_id: fid,
                         relative_path: rel,
+                        abs_path: full_path,
                         language: None,
                         revision: rev,
-                        line_count: count_source_lines(&content),
-                        content: Arc::from(content),
+                        line_count,
+                        file_bytes,
                         tree: None,
                         imports: Vec::default(),
                         syntax_errors_count: 0,
@@ -626,10 +651,11 @@ impl ExplorerEngine {
                 CachedExplorerFile {
                     file_id: fid,
                     relative_path: rel,
+                    abs_path: full_path,
                     language: Some(lang),
                     revision: rev,
                     line_count: count_source_lines(&content),
-                    content: Arc::from(content),
+                    file_bytes: content.len() as u64,
                     tree: None,
                     imports: parsed.imports,
                     syntax_errors_count: parsed.syntax_errors.len(),
@@ -646,7 +672,7 @@ impl ExplorerEngine {
         let touched_set: HashSet<FileId> = touched_file_ids.iter().copied().collect();
         for (fid, entry) in files_map.iter_mut() {
             if let Some(ref mut sem) = entry.semantic {
-                let needs_resolve = touched_set.contains(fid) || sem.unresolved_references > 0;
+                let needs_resolve = touched_set.contains(fid);
                 if needs_resolve {
                     resolver.resolve_all(
                         &mut sem.references,
@@ -1220,7 +1246,12 @@ impl ExplorerEngine {
             });
 
         let source_snippet = file_entry
-            .map(|f| slice_lines(&f.content, record.span.start.line, record.span.end.line))
+            .map(|f| {
+                // Lazy on-demand read: source is not retained in memory after graph build.
+                fs::read_to_string(&f.abs_path)
+                    .map(|src| slice_lines(&src, record.span.start.line, record.span.end.line))
+                    .unwrap_or_default()
+            })
             .unwrap_or_default();
 
         Ok(SymbolDetailResponse {
@@ -1276,7 +1307,10 @@ impl ExplorerEngine {
             .unwrap_or_default();
 
         let end_line = (file_entry.line_count as u32).clamp(1, 120);
-        let source_snippet = slice_lines(&file_entry.content, 1, end_line);
+        // Lazy on-demand read: source is not retained in memory after graph build.
+        let source_snippet = fs::read_to_string(&file_entry.abs_path)
+            .map(|src| slice_lines(&src, 1, end_line))
+            .unwrap_or_default();
 
         Ok(SymbolDetailResponse {
             symbol_id: 0,
@@ -2874,13 +2908,16 @@ impl ExplorerEngine {
             }
         }
 
-        // Build ProcessedFileReport vec & call-site maps
-        let mut processed_reports = Vec::with_capacity(files.len());
-        let mut symbol_details: HashMap<SymbolId, SymbolDetails> = HashMap::new();
-        let mut symbol_paths: HashMap<SymbolId, String> = HashMap::new();
-        let mut outgoing_calls: HashMap<SymbolId, Vec<CallSiteRecord>> = HashMap::new();
-        let mut incoming_calls: HashMap<SymbolId, Vec<CallSiteRecord>> = HashMap::new();
-        let mut module_calls_by_file: HashMap<FileId, Vec<CallSiteRecord>> = HashMap::new();
+        // Build ProcessedFileReport vec & call-site maps — pre-sized from known file count
+        let n_files = files.len();
+        // Estimate ~8 symbols per file on average for initial capacity
+        let est_syms = n_files.saturating_mul(8).max(64);
+        let mut processed_reports = Vec::with_capacity(n_files);
+        let mut symbol_details: HashMap<SymbolId, SymbolDetails> = HashMap::with_capacity(est_syms);
+        let mut symbol_paths: HashMap<SymbolId, String> = HashMap::with_capacity(est_syms);
+        let mut outgoing_calls: HashMap<SymbolId, Vec<CallSiteRecord>> = HashMap::with_capacity(est_syms);
+        let mut incoming_calls: HashMap<SymbolId, Vec<CallSiteRecord>> = HashMap::with_capacity(est_syms);
+        let mut module_calls_by_file: HashMap<FileId, Vec<CallSiteRecord>> = HashMap::with_capacity(n_files);
 
         for fid in &sorted_file_ids {
             let Some(f) = files.get(fid) else {
@@ -2909,7 +2946,7 @@ impl ExplorerEngine {
                     relative_path: f.relative_path.clone(),
                     revision: f.revision.clone(),
                     language: lang,
-                    size_bytes: f.content.len() as u64,
+                    size_bytes: f.file_bytes,
                     line_count: f.line_count,
                     semantic: SemanticFileSummary {
                         file_id: f.file_id,
@@ -2999,7 +3036,7 @@ impl ExplorerEngine {
             }
         }
 
-        let mut internal_imports_cache: HashMap<FileId, Vec<(FileId, ImportInfo)>> = HashMap::new();
+        let mut internal_imports_cache: HashMap<FileId, Vec<(FileId, ImportInfo)>> = HashMap::with_capacity(n_files);
         for fid in &sorted_file_ids {
             if let Some(src_file) = files.get(fid) {
                 let resolved = Self::resolve_imports_from_file_data(src_file, &path_to_id);
@@ -3009,7 +3046,7 @@ impl ExplorerEngine {
             }
         }
 
-        let mut priority_callables_cache: HashMap<FileId, Vec<SymbolId>> = HashMap::new();
+        let mut priority_callables_cache: HashMap<FileId, Vec<SymbolId>> = HashMap::with_capacity(n_files);
         for fid in &sorted_file_ids {
             if let Some(file_entry) = files.get(fid) {
                 if let Some(ref sem) = file_entry.semantic {
@@ -3046,8 +3083,17 @@ impl ExplorerEngine {
             }
         }
 
-        // Sort files schema collection cleanly? Wait: schemas remain intact per file; keep `files` returned cleanly
-        let _ = &mut files;
+        // Drop ephemeral scope trees and raw reference vectors now that the
+        // call-graph, indexes, and caches are fully built. We retain `symbols` (a small Vec<SymbolSpan>)
+        // so that search indexing, workflow projection, and entrypoint discovery can find file symbols,
+        // while releasing the bulky lexical AST scope trees and thousands of Reference structs.
+        for entry in files.values_mut() {
+            if let Some(ref mut sem) = entry.semantic {
+                sem.references = Vec::new();
+                sem.references.shrink_to_fit();
+                sem.scope_tree = ScopeTree::default();
+            }
+        }
 
         ExplorerStore {
             files,
