@@ -153,7 +153,7 @@ fn run_watcher_loop(
         move |res| {
             let _ = fs_tx.send(res);
         },
-        Config::default().with_poll_interval(Duration::from_millis(200)),
+        Config::default(),
     ) {
         Ok(w) => w,
         Err(e) => {
@@ -178,7 +178,9 @@ fn run_watcher_loop(
                 ) {
                     for p in event.paths {
                         let norm = p.to_string_lossy().replace('\\', "/");
-                        if !crate::engine::is_ignored_path(&norm) {
+                        if !crate::engine::is_ignored_path(&norm)
+                            && crate::engine::is_supported_explorer_file(&p)
+                        {
                             batch.push(p);
                         }
                     }
@@ -188,12 +190,14 @@ fn run_watcher_loop(
 
         if !batch.is_empty() {
             // Short debounce window so editor save/rename bursts settle cleanly
-            thread::sleep(Duration::from_millis(120));
+            thread::sleep(Duration::from_millis(150));
             while let Ok(evt_res) = fs_rx.try_recv() {
                 if let Ok(event) = evt_res {
                     for p in event.paths {
                         let norm = p.to_string_lossy().replace('\\', "/");
-                        if !crate::engine::is_ignored_path(&norm) {
+                        if !crate::engine::is_ignored_path(&norm)
+                            && crate::engine::is_supported_explorer_file(&p)
+                        {
                             batch.push(p);
                         }
                     }
@@ -206,7 +210,7 @@ fn run_watcher_loop(
             }
         }
 
-        thread::sleep(Duration::from_millis(180));
+        thread::sleep(Duration::from_millis(250));
     }
 }
 

@@ -3540,7 +3540,12 @@ pub(crate) fn is_ignored_path(norm: &str) -> bool {
     for exc in tarkik_filesystem::DEFAULT_EXCLUSIONS {
         let pattern_slash = format!("/{exc}/");
         let pattern_start = format!("{exc}/");
-        if lower.contains(&pattern_slash) || lower.starts_with(&pattern_start) || lower == *exc {
+        let pattern_end = format!("/{exc}");
+        if lower.contains(&pattern_slash)
+            || lower.starts_with(&pattern_start)
+            || lower.ends_with(&pattern_end)
+            || lower == *exc
+        {
             return true;
         }
     }
@@ -3559,7 +3564,7 @@ fn is_test_path(norm: &str) -> bool {
         || file_name.starts_with("test_")
 }
 
-fn is_supported_explorer_file(path: &Path) -> bool {
+pub(crate) fn is_supported_explorer_file(path: &Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {
         Some(ext) => {
             let lower = ext.to_ascii_lowercase();
