@@ -523,9 +523,11 @@ fn parse_python_schema_class(
     let mut table_name: Option<String> = None;
     let mut fields = Vec::new();
     let mut validation_rules = Vec::new();
+    let mut dec_rules = Vec::new();
     let mut cursor = body.walk();
 
     for stmt in body.children(&mut cursor) {
+        dec_rules.clear();
         if stmt.kind() == "class_definition" {
             // Check Django `class Meta: db_table = "..."`
             if stmt
@@ -550,7 +552,6 @@ fn parse_python_schema_class(
 
         if stmt.kind() == "decorated_definition" {
             let mut fn_name_opt = None;
-            let mut dec_rules = Vec::new();
             let mut stmt_cursor = stmt.walk();
             for child in stmt.children(&mut stmt_cursor) {
                 if child.kind() == "decorator" {
@@ -564,7 +565,7 @@ fn parse_python_schema_class(
                             {
                                 "@model".to_string()
                             } else {
-                                String::new()
+                                String::default()
                             };
                             dec_rules.push((
                                 target,
@@ -581,7 +582,7 @@ fn parse_python_schema_class(
                 }
             }
             if let Some(fn_name) = fn_name_opt {
-                for (mut target, rule_expr, line) in dec_rules {
+                for (mut target, rule_expr, line) in dec_rules.drain(..) {
                     if target.is_empty() {
                         target = fn_name.clone();
                     }
@@ -1158,7 +1159,7 @@ fn parse_create_table_statements(
             symbol_id,
             line: base_line + line_offset,
             fields,
-            validation_rules: Vec::new(),
+            validation_rules: Default::default(),
         });
 
         search_from = abs_pos + end_idx + 1;

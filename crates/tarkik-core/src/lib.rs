@@ -30,6 +30,8 @@ pub mod relationship;
 pub mod span;
 /// Symbol classifications and visibility modifiers.
 pub mod symbol;
+/// Production observability, structured metrics, and health monitoring.
+pub mod telemetry;
 
 // Re-exports for convenience
 pub use confidence::Confidence;
@@ -40,3 +42,4 @@ pub use interner::{StringId, StringInterner};
 pub use relationship::RelationshipKind;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
+pub use telemetry::{EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot, ObservabilityProfile, SecretRedactor};

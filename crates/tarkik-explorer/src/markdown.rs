@@ -453,6 +453,7 @@ fn write_schemas_section(out: &mut String, schemas_resp: &SchemasResponse) {
             "| Field | Column | Code / SQL Type | Nullable | Default | Constraints |"
         );
         let _ = writeln!(out, "|---|---|---|---|---|---|");
+        let mut constraints: Vec<String> = Vec::with_capacity(4);
         for f in &s.fields {
             let type_str = match (&f.field_type, &f.sql_type) {
                 (Some(ft), Some(st)) => md_code_inline(&format!("{ft} / {st}")),
@@ -460,7 +461,7 @@ fn write_schemas_section(out: &mut String, schemas_resp: &SchemasResponse) {
                 (None, Some(st)) => md_code_inline(st),
                 (None, None) => "—".to_string(),
             };
-            let mut constraints = Vec::new();
+            constraints.clear();
             if f.primary_key {
                 constraints.push("PK".to_string());
             }

@@ -11,6 +11,7 @@ use ignore::WalkBuilder;
 use parking_lot::RwLock;
 use rayon::prelude::*;
 use tarkik_context::{SearchDoc, SearchIndex};
+use tarkik_core::telemetry::{EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot};
 use tarkik_core::{Confidence, FileId, RevisionId, StringInterner, SymbolId, SymbolKind};
 use tarkik_filesystem::{validate_repo_path, DiscoveredFile, RepositoryScanner, ScannerConfig};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
@@ -119,6 +120,8 @@ pub struct ExplorerEngine {
     revision: AtomicU64,
     store: RwLock<ExplorerStore>,
     workflow_cache: RwLock<WorkflowCacheMap>,
+    metrics: Arc<EngineMetrics>,
+    health_monitor: Arc<HealthMonitor>,
 }
 
 /// Internal helper holding the results of dynamic programming workflow analytics.
@@ -445,6 +448,12 @@ impl ExplorerEngine {
         let chosen_root =
             validated_root.or_else(|| store.root_candidates.first().map(|c| c.file_path.clone()));
 
+        let metrics = Arc::new(EngineMetrics::new());
+        metrics.set_files_indexed(store.files.len());
+        metrics.set_symbols_indexed(symbol_table.len());
+        let health_monitor = Arc::new(HealthMonitor::with_metrics(Arc::clone(&metrics)));
+        health_monitor.set_ready(true);
+
         Ok(Arc::new(Self {
             repo_root: canonical_root,
             repo_name,
@@ -457,7 +466,24 @@ impl ExplorerEngine {
             revision: AtomicU64::new(1),
             store: RwLock::new(store),
             workflow_cache: RwLock::new(HashMap::new()),
+            metrics,
+            health_monitor,
         }))
+    }
+
+    /// Returns a reference to the atomic engine metrics collector.
+    pub fn metrics(&self) -> &Arc<EngineMetrics> {
+        &self.metrics
+    }
+
+    /// Captures a point-in-time metrics snapshot.
+    pub fn metrics_snapshot(&self) -> MetricsSnapshot {
+        self.metrics.snapshot()
+    }
+
+    /// Returns the operational health and readiness status for monitoring probes.
+    pub fn health_status(&self) -> HealthStatus {
+        self.health_monitor.status()
     }
 
     /// Returns the canonical repository root path.
@@ -715,6 +741,8 @@ impl ExplorerEngine {
         }
         let _ = self.search_index.commit();
 
+        self.metrics.set_files_indexed(new_store.files.len());
+        self.metrics.set_symbols_indexed(self.symbol_table.len());
         *self.store.write() = new_store;
         self.workflow_cache.write().clear();
         self.revision.fetch_add(1, Ordering::Relaxed);
@@ -723,6 +751,7 @@ impl ExplorerEngine {
 
     /// Builds the `GET /api/overview` summary payload.
     pub fn get_overview(&self) -> OverviewResponse {
+        self.metrics.record_query();
         let store = self.store.read();
         let mut lang_counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
         let mut total_lines = 0usize;
@@ -818,9 +847,12 @@ impl ExplorerEngine {
             normalized_scope.to_string(),
         );
 
+        self.metrics.record_query();
         if let Some(cached) = self.workflow_cache.read().get(&cache_key).cloned() {
+            self.metrics.record_cache_hit();
             return (*cached).clone();
         }
+        self.metrics.record_cache_miss();
 
         let max_nodes = if normalized_scope == "project" {
             DEFAULT_MAX_PROJECT_WORKFLOW_NODES
@@ -1102,9 +1134,14 @@ impl ExplorerEngine {
 
         {
             let mut cache = self.workflow_cache.write();
-            if cache.len() < 1024 {
-                cache.insert(cache_key, Arc::new(resp.clone()));
+            if cache.len() >= 256 {
+                // Bounded memory eviction: prune half of the cache entries when capacity is reached
+                let keys_to_remove: Vec<_> = cache.keys().take(128).cloned().collect();
+                for k in keys_to_remove {
+                    cache.remove(&k);
+                }
             }
+            cache.insert(cache_key, Arc::new(resp.clone()));
         }
 
         resp
@@ -1112,6 +1149,7 @@ impl ExplorerEngine {
 
     /// Builds the full developer inspection payload for a clicked symbol (`GET /api/symbol/:id`).
     pub fn get_symbol_detail(&self, symbol_id: u64) -> ExplorerResult<SymbolDetailResponse> {
+        self.metrics.record_query();
         let sid = SymbolId::new(symbol_id);
         let record = self
             .symbol_table
@@ -1282,6 +1320,7 @@ impl ExplorerEngine {
 
     /// Builds a developer inspection payload for a virtual top-level module entrypoint (`GET /api/entry/:file_id`).
     pub fn get_entry_detail(&self, file_id_raw: u32) -> ExplorerResult<SymbolDetailResponse> {
+        self.metrics.record_query();
         let fid = FileId::new(file_id_raw);
         let store = self.store.read();
         let file_entry = store
@@ -1340,6 +1379,7 @@ impl ExplorerEngine {
 
     /// Returns all repository database tables, ORM models, and Pydantic schemas with readers/writers.
     pub fn get_schemas(&self) -> SchemasResponse {
+        self.metrics.record_query();
         let store = self.store.read();
         let rev = self.current_revision();
 
@@ -1417,6 +1457,7 @@ impl ExplorerEngine {
 
     /// Searches indexed symbols (via Tantivy BM25) and database schemas/tables.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHitDto> {
+        self.metrics.record_query();
         let q = query.trim();
         if q.is_empty() {
             return Vec::new();
@@ -1634,16 +1675,21 @@ impl ExplorerEngine {
 
     /// Extracts strongly connected components (recursive cycle clusters) detected in the call graph.
     pub fn get_scc_analysis(&self) -> SccAnalysisResponse {
+        self.metrics.record_query();
         let store = self.store.read();
         let rev = self.current_revision();
-        let mut clusters = Vec::new();
+        let mut clusters = Vec::with_capacity(store.cycles.len());
         let mut total_cyclic = 0;
+        let mut member_names = Vec::new();
+        let mut member_ids = Vec::new();
 
         for (idx, cycle) in store.cycles.iter().enumerate() {
             if cycle.len() >= 2 {
                 total_cyclic += cycle.len();
-                let mut member_names = Vec::new();
-                let mut member_ids = Vec::new();
+                member_names.clear();
+                member_names.reserve(cycle.len());
+                member_ids.clear();
+                member_ids.reserve(cycle.len());
 
                 for sid in cycle {
                     member_ids.push(sid.as_u64());
@@ -1658,8 +1704,8 @@ impl ExplorerEngine {
                 clusters.push(SccClusterDto {
                     cluster_id: idx,
                     size: cycle.len(),
-                    member_names,
-                    member_symbol_ids: member_ids,
+                    member_names: member_names.clone(),
+                    member_symbol_ids: member_ids.clone(),
                 });
             }
         }
@@ -1854,6 +1900,7 @@ impl ExplorerEngine {
         entries.sort_by(|a, b| a.0.cmp(b.0));
 
         let mut result = Vec::with_capacity(entries.len());
+        let mut fn_ids: Vec<(u32, u64)> = Vec::with_capacity(16);
         for (rel_path, fid) in entries {
             let Some(file_entry) = store.files.get(fid) else {
                 continue;
@@ -1866,7 +1913,7 @@ impl ExplorerEngine {
                     .db_ops_by_module
                     .get(fid)
                     .is_some_and(|v| !v.is_empty());
-            let mut fn_ids: Vec<(u32, u64)> = Vec::new();
+            fn_ids.clear();
             if let Some(ref sem) = file_entry.semantic {
                 for s_span in &sem.symbols {
                     if let Some(rec) = self.symbol_table.get(s_span.id) {
@@ -1877,7 +1924,7 @@ impl ExplorerEngine {
                 }
             }
             fn_ids.sort_unstable();
-            let ordered_ids = fn_ids.into_iter().map(|(_, id)| id).collect();
+            let ordered_ids = fn_ids.iter().map(|(_, id)| *id).collect();
             result.push((
                 rel_path.clone(),
                 has_mod_entry.then_some(fid.as_u32()),
@@ -1956,7 +2003,7 @@ impl ExplorerEngine {
                             param_count: 0,
                             default_param_count: 0,
                             condition_count: 0,
-                            input_validators: Vec::new(),
+                            input_validators: Default::default(),
                             return_type: None,
                             db_read_count: reads,
                             db_write_count: writes,
@@ -2208,6 +2255,7 @@ impl ExplorerEngine {
 
         let mut seen = HashSet::new();
         let mut resolved = Vec::new();
+        let mut stems: Vec<String> = Vec::with_capacity(4);
 
         for imp in &src_file.imports {
             let raw = imp.module_path.trim();
@@ -2215,7 +2263,7 @@ impl ExplorerEngine {
                 continue;
             }
 
-            let mut stems: Vec<String> = Vec::new();
+            stems.clear();
             let dots = raw.chars().take_while(|&c| c == '.').count();
             if dots > 0 {
                 let mut base = src_dir.to_path_buf();
@@ -2266,7 +2314,7 @@ impl ExplorerEngine {
                 }
             }
 
-            for stem in stems {
+            for stem in &stems {
                 let candidates = [
                     format!("{stem}.py"),
                     format!("{stem}/__init__.py"),
@@ -2577,7 +2625,7 @@ impl ExplorerEngine {
                     param_count: field_count,
                     default_param_count: 0,
                     condition_count: 0,
-                    input_validators: Vec::new(),
+                    input_validators: Default::default(),
                     return_type: None,
                     db_read_count: 0,
                     db_write_count: 0,
@@ -2672,7 +2720,7 @@ impl ExplorerEngine {
                         param_count: schema.fields.len(),
                         default_param_count: 0,
                         condition_count: schema.validation_rules.len(),
-                        input_validators: Vec::new(),
+                        input_validators: Default::default(),
                         return_type: None,
                         db_read_count: 0,
                         db_write_count: 0,
@@ -2950,14 +2998,14 @@ impl ExplorerEngine {
                     line_count: f.line_count,
                     semantic: SemanticFileSummary {
                         file_id: f.file_id,
-                        symbols: Vec::new(),
-                        references: Vec::new(),
+                        symbols: Default::default(),
+                        references: Default::default(),
                         scope_tree: ScopeTree::default(),
                         confirmed_references: 0,
                         inferred_references: 0,
                         unresolved_references: 0,
                     },
-                    imports: Vec::new(),
+                    imports: Default::default(),
                     syntax_errors_count: f.syntax_errors_count,
                 });
             }
@@ -3016,8 +3064,9 @@ impl ExplorerEngine {
         let mut symbol_validators: HashMap<SymbolId, Vec<String>> = HashMap::new();
         let schema_name_set: HashSet<&str> = all_schemas.iter().map(|s| s.name.as_str()).collect();
 
+        let mut vals = Vec::with_capacity(4);
         for (&sid, det) in &symbol_details {
-            let mut vals = Vec::new();
+            vals.clear();
             for param in &det.parameters {
                 if let Some(ann) = &param.type_annotation {
                     for token in ann.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -3032,7 +3081,7 @@ impl ExplorerEngine {
                 }
             }
             if !vals.is_empty() {
-                symbol_validators.insert(sid, vals);
+                symbol_validators.insert(sid, vals.clone());
             }
         }
 
@@ -3047,10 +3096,11 @@ impl ExplorerEngine {
         }
 
         let mut priority_callables_cache: HashMap<FileId, Vec<SymbolId>> = HashMap::with_capacity(n_files);
+        let mut ranked: Vec<(u8, u32, SymbolId)> = Vec::with_capacity(16);
         for fid in &sorted_file_ids {
             if let Some(file_entry) = files.get(fid) {
                 if let Some(ref sem) = file_entry.semantic {
-                    let mut ranked: Vec<(u8, u32, SymbolId)> = Vec::new();
+                    ranked.clear();
                     for s_span in &sem.symbols {
                         let Some(rec) = symbol_table.get(s_span.id) else {
                             continue;
@@ -3078,7 +3128,7 @@ impl ExplorerEngine {
                     }
                     ranked.sort_by_key(|(p, l, id)| (*p, *l, id.as_u64()));
                     priority_callables_cache
-                        .insert(*fid, ranked.into_iter().map(|(_, _, id)| id).collect());
+                        .insert(*fid, ranked.iter().map(|(_, _, id)| *id).collect());
                 }
             }
         }
@@ -3089,9 +3139,9 @@ impl ExplorerEngine {
         // while releasing the bulky lexical AST scope trees and thousands of Reference structs.
         for entry in files.values_mut() {
             if let Some(ref mut sem) = entry.semantic {
-                sem.references = Vec::new();
+                sem.references = Default::default();
                 sem.references.shrink_to_fit();
-                sem.scope_tree = ScopeTree::default();
+                sem.scope_tree = Default::default();
             }
         }
 

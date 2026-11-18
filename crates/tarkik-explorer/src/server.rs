@@ -26,7 +26,7 @@ const APP_JS: &str = include_str!("../ui/app.js");
 
 const MAX_HEADER_LINE_BYTES: usize = 8192;
 const MAX_REQUEST_LINES: usize = 64;
-const WORKER_POOL_SIZE: usize = 12;
+const WORKER_POOL_SIZE: usize = 4;
 const REQUEST_QUEUE_CAPACITY: usize = 256;
 const MAX_SSE_CLIENTS: usize = 16;
 
@@ -308,6 +308,19 @@ fn handle_client(
                 APP_JS.as_bytes(),
                 &if_none_match,
             );
+        }
+        ("GET", "/health") | ("GET", "/api/health") => {
+            let status = engine.health_status();
+            let http_code = if status.is_ready {
+                "200 OK"
+            } else {
+                "503 Service Unavailable"
+            };
+            write_json(&mut stream, http_code, &status, accept_gzip);
+        }
+        ("GET", "/metrics") | ("GET", "/api/metrics") => {
+            let snap = engine.metrics_snapshot();
+            write_json(&mut stream, "200 OK", &snap, accept_gzip);
         }
         ("GET", "/api/overview") => {
             let payload = engine.get_overview();
