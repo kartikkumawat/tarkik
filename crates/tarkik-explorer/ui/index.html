@@ -93,7 +93,10 @@
         <div id="graphBanner" class="graph-banner hidden"></div>
         <div id="viewport" class="canvas-viewport" tabindex="0">
           <div id="stage" class="canvas-stage">
-            <svg id="edgeLayer" class="edge-layer"></svg>
+            <svg id="edgeLayer" class="edge-layer">
+              <defs id="edgeDefs"></defs>
+              <g id="edgePathsGroup"></g>
+            </svg>
             <div id="nodeLayer" class="node-layer"></div>
           </div>
 

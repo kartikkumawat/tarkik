@@ -39,15 +39,26 @@
   // VIEWPORT BUFFER: render nodes that are within this many px of the viewport
   const VIRT_BUFFER_PX = 300;
 
+  // Cached viewport dimensions avoiding forced layout reflow during pan/zoom
+  let cachedVpRect = { width: 1200, height: 800 };
+  function updateCachedVpRect() {
+    const vp = $('viewport');
+    if (vp) {
+      const rect = vp.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        cachedVpRect = { width: rect.width, height: rect.height };
+      }
+    }
+  }
+
   // ─── Virtual DOM state ───────────────────────────────────────────────────────
   const vdom = {
-    allNodes: [],       // [{node, x, y, h}] — full layout, never touched during pan
-    allEdges: [],       // all visible edges from computeVisibleGraph
-    renderedIds: new Set(),   // node IDs currently in DOM
-    nodeEls: new Map(),       // nodeId → DOM element
-    recyclePool: [],          // detached elements available for reuse
-    edgeEls: new Map(),       // edgeId → SVGPathElement
-    edgeById: new Map(),      // edgeId → edge object
+    allNodes: [],          // [{node, x, y, h}] — full layout, never touched during pan
+    allEdges: [],          // all visible edges from computeVisibleGraph
+    edgesByNode: new Map(),// nodeId → Array of edge objects for O(1) virtual edge lookups
+    renderedIds: new Set(),// node IDs currently in DOM
+    nodeEls: new Map(),    // nodeId → DOM element
+    recyclePool: [],       // detached elements available for reuse
     rafId: null,
     pendingTransform: false,
   };
@@ -173,6 +184,14 @@
 
   // Initialization
   async function init() {
+    updateCachedVpRect();
+    window.addEventListener('resize', () => {
+      updateCachedVpRect();
+      if (state.activeView === 'workflow') {
+        updateVirtualViewport();
+      }
+    });
+
     bindUiEvents();
 
     if (SNAPSHOT) {
@@ -203,10 +222,8 @@
     }
     populateOverview(overview);
 
-    await Promise.all([
-      loadWorkflow(fitCamera),
-      loadSchemas(),
-    ]);
+    // Eagerly load workflow; schemas and entrypoints are lazily loaded on tab click
+    await loadWorkflow(fitCamera);
   }
 
   function connectSse() {
@@ -304,7 +321,7 @@
     params.set('include_db', state.includeDb ? 'true' : 'false');
     params.set('include_unresolved', state.includeUnresolved ? 'true' : 'false');
 
-    // Load first page
+    // Load first page (chunk 0)
     const page0 = await apiGet(`/api/workflow/page?${params.toString()}&page=0&page_size=60`);
     state.workflow = page0;
     if (page0 && page0.scope) {
@@ -313,18 +330,50 @@
     }
     renderWorkflow(page0, fitCamera);
 
-    // Load remaining pages in background if multi-page
+    // Load remaining pages asynchronously in background chunk batches without freezing UI
     if (page0.total_pages && page0.total_pages > 1) {
-      for (let p = 1; p < page0.total_pages; p++) {
-        const pageN = await apiGet(`/api/workflow/page?${params.toString()}&page=${p}&page_size=60`);
-        mergeWorkflowPage(pageN);
-      }
+      setTimeout(async () => {
+        let hasNew = false;
+        const existingIds = new Set(state.workflow.nodes.map((n) => n.id));
+        const existingEdgeKeys = new Set(state.workflow.edges.map((e) => `${e.source}→${e.target}`));
+
+        for (let p = 1; p < page0.total_pages; p++) {
+          try {
+            const pageN = await apiGet(`/api/workflow/page?${params.toString()}&page=${p}&page_size=60`);
+            if (pageN && pageN.nodes) {
+              for (const n of pageN.nodes) {
+                if (!existingIds.has(n.id)) {
+                  state.workflow.nodes.push(n);
+                  existingIds.add(n.id);
+                  hasNew = true;
+                }
+              }
+            }
+            if (pageN && pageN.edges) {
+              for (const e of pageN.edges) {
+                const key = `${e.source}→${e.target}`;
+                if (!existingEdgeKeys.has(key)) {
+                  state.workflow.edges.push(e);
+                  existingEdgeKeys.add(key);
+                  hasNew = true;
+                }
+              }
+            }
+          } catch (_) {
+            break;
+          }
+        }
+
+        if (hasNew) {
+          // Re-render only once after all background chunks have loaded
+          renderWorkflow(state.workflow, false);
+        }
+      }, 250);
     }
   }
 
   function mergeWorkflowPage(pageN) {
     if (!state.workflow || !pageN) return;
-    // Merge new nodes and edges into existing workflow state
     const existingIds = new Set(state.workflow.nodes.map((n) => n.id));
     for (const n of pageN.nodes) {
       if (!existingIds.has(n.id)) {
@@ -336,6 +385,10 @@
       const key = `${e.source}→${e.target}`;
       if (!existingEdgeKeys.has(key)) {
         state.workflow.edges.push(e);
+      }
+    }
+    renderWorkflow(state.workflow, false);
+  }
       }
     }
     // Re-run layout with merged data, keeping camera position
@@ -516,13 +569,14 @@
     return el;
   }
 
-  // ─── Viewport bounds in world (canvas) coordinates ───────────────────────────
+  // ─── Viewport bounds in world (canvas) coordinates (reflow-free) ─────────────
   function getViewportBoundsInWorld() {
-    const vp = $('viewport').getBoundingClientRect();
+    const w = cachedVpRect.width || 1200;
+    const h = cachedVpRect.height || 800;
     const x0 = (-state.tx - VIRT_BUFFER_PX) / state.scale;
     const y0 = (-state.ty - VIRT_BUFFER_PX) / state.scale;
-    const x1 = (vp.width - state.tx + VIRT_BUFFER_PX) / state.scale;
-    const y1 = (vp.height - state.ty + VIRT_BUFFER_PX) / state.scale;
+    const x1 = (w - state.tx + VIRT_BUFFER_PX) / state.scale;
+    const y1 = (h - state.ty + VIRT_BUFFER_PX) / state.scale;
     return { x0, y0, x1, y1 };
   }
 
@@ -562,7 +616,7 @@
       const frag = document.createDocumentFragment();
       for (const id of shouldShow) {
         if (!vdom.renderedIds.has(id)) {
-          const entry = vdom.allNodes.find((e) => e.node.id === id);
+          const entry = state.layoutNodes.get(id);
           if (entry) {
             const el = createNodeElement(entry.node);
             el.style.position = 'absolute';
@@ -576,21 +630,78 @@
       }
       nodeLayer.appendChild(frag);
 
-      // Update edge visibility: show edges where at least one endpoint is visible
-      updateVirtualEdges(shouldShow);
+      // Render ONLY visible edges (true virtualization)
+      renderVirtualEdges(shouldShow);
 
-      renderMinimap();
+      // Update minimap indicator without re-rendering canvas
+      updateMinimapBox();
     });
   }
 
-  // ─── Show/hide SVG edge paths based on visible node set ─────────────────────
-  function updateVirtualEdges(visibleNodeIds) {
-    for (const [eid, pathEl] of vdom.edgeEls) {
-      const edge = vdom.edgeById.get(eid);
-      if (!edge) continue;
-      const show = visibleNodeIds.has(edge.source) || visibleNodeIds.has(edge.target);
-      pathEl.style.display = show ? '' : 'none';
+  // ─── Ensure SVG marker definitions exist once ──────────────────────────────
+  function ensureSvgDefs() {
+    const defs = $('edgeDefs');
+    if (defs && defs.children.length === 0) {
+      defs.innerHTML = `
+        <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/>
+        </marker>
+        <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#d29922"/>
+        </marker>
+        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#39c5cf"/>
+        </marker>
+        <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149"/>
+        </marker>
+        <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff"/>
+        </marker>
+        <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7681"/>
+        </marker>
+        <marker id="arrow-critical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+        </marker>
+      `;
     }
+  }
+
+  // ─── Render ONLY visible edges into SVG (Zero hidden DOM paths) ─────────────
+  function renderVirtualEdges(visibleNodeIds) {
+    const group = $('edgePathsGroup');
+    if (!group) return;
+
+    if (!visibleNodeIds.size) {
+      group.innerHTML = '';
+      return;
+    }
+
+    const visibleEdges = new Set();
+    for (const id of visibleNodeIds) {
+      const edges = vdom.edgesByNode.get(id);
+      if (edges) {
+        for (const e of edges) {
+          visibleEdges.add(e);
+        }
+      }
+    }
+
+    let markup = '';
+    let i = 0;
+    for (const edge of visibleEdges) {
+      const result = buildEdgePathData(edge);
+      if (!result) continue;
+      const { d, cls, marker, extraTexts } = result;
+      markup += `<path id="e_${i}" class="wf-edge-path ${cls}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${marker})"/>`;
+      for (const txt of extraTexts) {
+        markup += txt;
+      }
+      i++;
+    }
+
+    group.innerHTML = markup;
   }
 
   // ─── Build SVG edge path string for a single edge ───────────────────────────
@@ -663,71 +774,6 @@
     return { d, cls, marker, extraTexts };
   }
 
-  // ─── Render SVG edges into a persistent <g> element ─────────────────────────
-  function renderSvgEdges(edges, maxX, maxY) {
-    const svg = $('edgeLayer');
-    svg.setAttribute('width', String(maxX));
-    svg.setAttribute('height', String(maxY));
-
-    // Build defs once
-    const defs = `
-      <defs>
-        <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/>
-        </marker>
-        <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#d29922"/>
-        </marker>
-        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#39c5cf"/>
-        </marker>
-        <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149"/>
-        </marker>
-        <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff"/>
-        </marker>
-        <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7681"/>
-        </marker>
-        <marker id="arrow-critical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
-        </marker>
-      </defs>
-    `;
-
-    // Clear and rebuild edge elements, storing them in vdom.edgeEls map
-    vdom.edgeEls.clear();
-    vdom.edgeById.clear();
-
-    const svgNS = 'http://www.w3.org/2000/svg';
-    // We'll rebuild the whole SVG content; edge paths are lightweight
-    const pathMarkup = [];
-    for (let i = 0; i < edges.length; i++) {
-      const edge = edges[i];
-      const result = buildEdgePathData(edge);
-      if (!result) continue;
-      const { d, cls, marker, extraTexts } = result;
-      const edgeId = `e_${i}`;
-      vdom.edgeById.set(edgeId, edge);
-      // Prepend path so later edges render on top
-      pathMarkup.unshift(
-        `<path id="${edgeId}" class="wf-edge-path ${cls}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${marker})"/>`
-      );
-      for (const txt of extraTexts) {
-        pathMarkup.push(txt);
-      }
-    }
-
-    svg.innerHTML = defs + pathMarkup.join('');
-
-    // Populate edgeEls map from rendered DOM
-    for (const [eid] of vdom.edgeById) {
-      const el = svg.getElementById(eid);
-      if (el) vdom.edgeEls.set(eid, el);
-    }
-  }
-
   // ─── Compute layout for ALL nodes (no DOM insertion) ────────────────────────
   function computeLayout(nodes) {
     const columns = new Map();
@@ -758,7 +804,7 @@
       let curY = 40;
 
       for (const node of colNodes) {
-        const h = CARD_H; // estimated; we'll measure after first insert
+        const h = CARD_H;
         state.layoutNodes.set(node.id, { node, x, y: curY, h });
         vdom.allNodes.push({ node, x, y: curY, h });
         curY += h + ROW_GAP;
@@ -770,40 +816,6 @@
 
     state.layoutBounds = { width: maxX, height: maxY };
     return { maxX, maxY };
-  }
-
-  // ─── Measure real heights for visible nodes and re-layout affected columns ───
-  function measureAndRelayout() {
-    // Group vdom.allNodes by X (column)
-    const colMap = new Map();
-    for (const entry of vdom.allNodes) {
-      if (!colMap.has(entry.x)) colMap.set(entry.x, []);
-      colMap.get(entry.x).push(entry);
-    }
-
-    let maxY = 500;
-    for (const [, colEntries] of colMap) {
-      let curY = 40;
-      for (const entry of colEntries) {
-        const domEl = vdom.nodeEls.get(entry.node.id);
-        const measuredH = domEl ? Math.max(CARD_H, domEl.offsetHeight || CARD_H) : CARD_H;
-        entry.y = curY;
-        entry.h = measuredH;
-        // Update layoutNodes too (used by minimap + centerOnPoint)
-        const ln = state.layoutNodes.get(entry.node.id);
-        if (ln) { ln.y = curY; ln.h = measuredH; }
-        curY += measuredH + ROW_GAP;
-      }
-      maxY = Math.max(maxY, curY + 80);
-
-      // Update top position on already-rendered elements
-      for (const entry of colEntries) {
-        const domEl = vdom.nodeEls.get(entry.node.id);
-        if (domEl) domEl.style.top = `${entry.y}px`;
-      }
-    }
-
-    state.layoutBounds.height = maxY;
   }
 
   // ─── Main renderWorkflow: layout + initial virtual render ───────────────────
@@ -828,47 +840,43 @@
     }
     vdom.renderedIds.clear();
     vdom.nodeEls.clear();
-    // Return pooled elements
-    // (recyclePool grows; cap it to avoid unbounded memory)
-    if (vdom.recyclePool.length > 200) vdom.recyclePool.length = 100;
+    if (vdom.recyclePool.length > 100) vdom.recyclePool.length = 50;
 
     // Clear node layer
     const nodeLayer = $('nodeLayer');
     nodeLayer.innerHTML = '';
 
+    ensureSvgDefs();
+
+    // Index edges by node for fast O(1) retrieval during virtualization
+    vdom.allEdges = edges;
+    vdom.edgesByNode.clear();
+    for (const edge of edges) {
+      if (!vdom.edgesByNode.has(edge.source)) vdom.edgesByNode.set(edge.source, []);
+      vdom.edgesByNode.get(edge.source).push(edge);
+      if (!vdom.edgesByNode.has(edge.target)) vdom.edgesByNode.set(edge.target, []);
+      vdom.edgesByNode.get(edge.target).push(edge);
+    }
+
     // 1. Compute layout positions (no DOM writes)
     const { maxX, maxY } = computeLayout(nodes);
 
-    // Store edges for virtual culling
-    vdom.allEdges = edges;
+    const svg = $('edgeLayer');
+    if (svg) {
+      svg.setAttribute('width', String(maxX));
+      svg.setAttribute('height', String(maxY));
+    }
 
-    // 2. Render SVG edges (persistent map, show/hide by display)
-    renderSvgEdges(edges, maxX, maxY);
-
-    // 3. Do an initial virtual viewport pass to populate the first visible set
-    updateVirtualViewport();
+    updateCachedVpRect();
+    renderMinimap();
 
     if (fitCamera) {
-      // Wait one frame for DOM to settle, then fit
-      requestAnimationFrame(() => {
-        fitToViewport();
-        // After fit, measure real heights and re-layout
-        requestAnimationFrame(() => {
-          measureAndRelayout();
-          // Re-render edges with updated positions
-          renderSvgEdges(vdom.allEdges, state.layoutBounds.width, state.layoutBounds.height);
-          updateVirtualViewport();
-        });
-      });
+      fitToViewport();
     } else {
       applyTransform();
-      // Measure after one frame
-      requestAnimationFrame(() => {
-        measureAndRelayout();
-        renderSvgEdges(vdom.allEdges, state.layoutBounds.width, state.layoutBounds.height);
-        updateVirtualViewport();
-      });
     }
+
+    updateVirtualViewport();
   }
 
   async function onNodeClicked(node) {
@@ -1425,10 +1433,24 @@
     loadWorkflow(true);
   }
 
-  function switchView(viewName) {
+  async function switchView(viewName) {
     state.activeView = viewName;
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === viewName));
     document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === `view-${viewName}`));
+    if (viewName === 'schemas') {
+      if (!state.schemas) {
+        await loadSchemas();
+      } else {
+        renderSchemas(state.schemas);
+      }
+    } else if (viewName === 'entrypoints') {
+      if (state.overview) {
+        renderEntrypoints(state.overview.entrypoints || []);
+      }
+    } else if (viewName === 'workflow') {
+      updateCachedVpRect();
+      updateVirtualViewport();
+    }
   }
 
   // ─── Camera Pan, Zoom & Minimap ───────────────────────────────────────────────
@@ -1445,9 +1467,10 @@
   }
 
   function zoomAt(factor, clientX, clientY) {
-    const vp = $('viewport').getBoundingClientRect();
-    const cx = clientX !== undefined ? clientX - vp.left : vp.width / 2;
-    const cy = clientY !== undefined ? clientY - vp.top : vp.height / 2;
+    const vpWidth = cachedVpRect.width || 1200;
+    const vpHeight = cachedVpRect.height || 800;
+    const cx = clientX !== undefined ? clientX : vpWidth / 2;
+    const cy = clientY !== undefined ? clientY : vpHeight / 2;
     const prev = state.scale;
     const next = Math.min(2.4, Math.max(0.14, prev * factor));
     const ratio = next / prev;
@@ -1458,11 +1481,13 @@
   }
 
   function fitToViewport() {
-    const vp = $('viewport').getBoundingClientRect();
-    if (vp.width < 10 || vp.height < 10) return;
+    updateCachedVpRect();
+    const vpWidth = cachedVpRect.width || 1200;
+    const vpHeight = cachedVpRect.height || 800;
+    if (vpWidth < 10 || vpHeight < 10) return;
     const bw = Math.max(320, state.layoutBounds.width);
     const bh = Math.max(240, state.layoutBounds.height);
-    const s = Math.min(1.05, Math.max(0.18, Math.min((vp.width - 80) / bw, (vp.height - 90) / bh)));
+    const s = Math.min(1.05, Math.max(0.18, Math.min((vpWidth - 80) / bw, (vpHeight - 90) / bh)));
     state.scale = s;
     state.tx = 40;
     state.ty = 48;
@@ -1470,14 +1495,16 @@
   }
 
   function centerOnPoint(wx, wy) {
-    const vp = $('viewport').getBoundingClientRect();
-    state.tx = vp.width / 2 - wx * state.scale;
-    state.ty = vp.height / 2 - wy * state.scale;
+    const vpWidth = cachedVpRect.width || 1200;
+    const vpHeight = cachedVpRect.height || 800;
+    state.tx = vpWidth / 2 - wx * state.scale;
+    state.ty = vpHeight / 2 - wy * state.scale;
     applyTransform();
   }
 
   function renderMinimap() {
     const canvas = $('minimapCanvas');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
@@ -1492,13 +1519,26 @@
       ctx.fillRect(x * ms, y * ms, Math.max(4, CARD_W * ms), Math.max(3, (nodeH || CARD_H) * ms));
     }
 
-    const vp = $('viewport').getBoundingClientRect();
+    updateMinimapBox();
+  }
+
+  function updateMinimapBox() {
+    const box = $('minimapViewport');
+    const canvas = $('minimapCanvas');
+    if (!box || !canvas) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    const bw = Math.max(1, state.layoutBounds.width);
+    const bh = Math.max(1, state.layoutBounds.height);
+    const ms = Math.min(w / bw, h / bh);
+
+    const vpWidth = cachedVpRect.width || 1200;
+    const vpHeight = cachedVpRect.height || 800;
     const viewX = (-state.tx / state.scale) * ms;
     const viewY = (-state.ty / state.scale) * ms;
-    const viewW = (vp.width / state.scale) * ms;
-    const viewH = (vp.height / state.scale) * ms;
+    const viewW = (vpWidth / state.scale) * ms;
+    const viewH = (vpHeight / state.scale) * ms;
 
-    const box = $('minimapViewport');
     box.style.left = `${Math.max(0, viewX)}px`;
     box.style.top = `${Math.max(0, viewY)}px`;
     box.style.width = `${Math.min(w, Math.max(10, viewW))}px`;

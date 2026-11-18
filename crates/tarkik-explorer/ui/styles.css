@@ -326,10 +326,9 @@ html, body {
   box-shadow: var(--shadow-node);
   cursor: pointer;
   user-select: none;
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   overflow: visible;
-  backdrop-filter: blur(2px);
-  contain: layout style paint;
+  contain: layout style;
 }
 
 .wf-node:hover {
@@ -390,12 +389,7 @@ html, body {
 
 .wf-node.critical-highlight {
   border-color: #f59e0b !important;
-  box-shadow: 0 0 20px rgba(245, 158, 11, 0.5), 0 8px 24px rgba(0, 0, 0, 0.5) !important;
-  animation: criticalPulse 2.4s ease-in-out infinite;
-}
-@keyframes criticalPulse {
-  0%, 100% { box-shadow: 0 0 12px rgba(245, 158, 11, 0.4), 0 8px 24px rgba(0, 0, 0, 0.5); }
-  50% { box-shadow: 0 0 24px rgba(245, 158, 11, 0.7), 0 8px 28px rgba(0, 0, 0, 0.5); }
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.45), 0 8px 24px rgba(0, 0, 0, 0.5) !important;
 }
 
 .wf-node.critical-highlight::after {
@@ -416,13 +410,8 @@ html, body {
 .wf-edge-path.critical-edge,
 .edge-path.critical-edge {
   stroke: #f59e0b !important;
-  stroke-width: 2.5px !important;
+  stroke-width: 2.8px !important;
   stroke-dasharray: 8 4;
-  filter: drop-shadow(0 0 5px rgba(245, 158, 11, 0.6));
-  animation: criticalDash 1.2s linear infinite;
-}
-@keyframes criticalDash {
-  to { stroke-dashoffset: -24; }
 }
 
 .wf-node-head {
@@ -559,7 +548,6 @@ html, body {
   box-shadow: 0 8px 24px rgba(0,0,0,0.5);
   max-width: 280px;
   line-height: 1.4;
-  backdrop-filter: blur(4px);
 }
 
 /* Copy button feedback */
@@ -594,11 +582,10 @@ html, body {
 .wf-edge-path.writes { stroke: #f85149; }
 .wf-edge-path.validates { stroke: #a371f7; stroke-dasharray: 4 2; }
 .wf-edge-path.cycle { stroke: #bc8cff; stroke-dasharray: 4 3; }
-.wf-edge-path.highlighted { stroke-width: 3; filter: drop-shadow(0 0 4px rgba(88, 166, 255, 0.7)); }
+.wf-edge-path.highlighted { stroke-width: 3.2px; stroke: #58a6ff; }
 .wf-edge-path.hover-highlight {
-  stroke-width: 3px !important;
+  stroke-width: 3.5px !important;
   stroke: var(--accent) !important;
-  filter: drop-shadow(0 0 6px rgba(79, 158, 255, 0.8)) !important;
   opacity: 1 !important;
 }
 
