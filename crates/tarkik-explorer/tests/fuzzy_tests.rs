@@ -128,9 +128,10 @@ fn test_fuzzy_randomized_cyclic_graph_dp_stress() {
     // Generate a Python file with 25 functions and randomized cross-calls (dense cycles)
     let num_funcs = 25;
     let mut py_code = String::new();
+    let mut calls = Vec::with_capacity(8);
 
     for i in 0..num_funcs {
-        let mut calls = Vec::new();
+        calls.clear();
         // Each function calls 2-5 other random functions (including possible self-calls and mutual cycles)
         let num_calls = rng.gen_range(2..=5);
         for _ in 0..num_calls {
@@ -141,7 +142,7 @@ fn test_fuzzy_randomized_cyclic_graph_dp_stress() {
         let db_op = if rng.gen_bool(0.3) {
             format!("    db.execute(\"SELECT * FROM table_{i}\")\n")
         } else {
-            String::new()
+            String::default()
         };
 
         py_code.push_str(&format!(

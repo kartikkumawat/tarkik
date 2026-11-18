@@ -507,3 +507,28 @@ fn test_mcp_tool_analyze_change_impact() {
     assert!(data["risk_score"].as_f64().unwrap() > 0.0);
     assert!(data["summary"].as_str().unwrap().contains("compute_total"));
 }
+
+#[test]
+fn test_mcp_malformed_json_rpc_fuzzing() {
+    let (_tmp, server) = setup_test_sandbox();
+
+    let fuzz_cases = [
+        "",
+        "   \t\n  ",
+        "not json at all",
+        "{malformed_json",
+        "{\"jsonrpc\": \"1.0\", \"id\": 1, \"method\": \"tools/list\"}",
+        "{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"nonexistent/method\"}",
+        "{\"jsonrpc\": \"2.0\", \"id\": 3, \"method\": \"tools/call\", \"params\": {\"name\": \"unknown_tool\"}}",
+        "{\"jsonrpc\": \"2.0\", \"id\": 4, \"method\": \"tools/call\", \"params\": null}",
+        "{\"jsonrpc\": \"2.0\", \"id\": 5, \"method\": \"tools/call\", \"params\": {\"name\": \"get_source_code\", \"arguments\": {\"file_path\": \"../../../../etc/passwd\"}}}",
+    ];
+
+    for case in fuzz_cases {
+        let outcome = server.handle_line(case);
+        if let Some(resp_str) = outcome {
+            let parsed: Result<Value, _> = serde_json::from_str(&resp_str);
+            assert!(parsed.is_ok(), "Response must be valid JSON: {resp_str}");
+        }
+    }
+}
