@@ -191,6 +191,8 @@ pub struct HealthStatus {
     pub profile: ObservabilityProfile,
     /// Snapshot of engine performance metrics.
     pub metrics: MetricsSnapshot,
+    /// Host machine resource tier classification ("constrained" | "standard" | "high").
+    pub resource_tier: String,
 }
 
 /// State container tracking process uptime and service health.
@@ -241,6 +243,7 @@ impl HealthMonitor {
             version: env!("CARGO_PKG_VERSION"),
             profile: self.profile,
             metrics: self.metrics.snapshot(),
+            resource_tier: "standard".to_string(),
         }
     }
 

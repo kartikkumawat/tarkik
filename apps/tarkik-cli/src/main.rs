@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use std::env;
 use std::fs;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -18,6 +19,9 @@ use tarkik_storage::{SnapshotMetadata, StorageEngine};
 enum CliAction {
     Help,
     Version,
+    ProfileReport {
+        log_path: Option<PathBuf>,
+    },
     Audit {
         target_dir: Option<PathBuf>,
         json: bool,
@@ -196,6 +200,32 @@ where
         });
     }
 
+    if iter.peek().map(String::as_str) == Some("profile-report") {
+        let _ = iter.next();
+        let mut log_path: Option<PathBuf> = None;
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--log" {
+                log_path = Some(PathBuf::from(
+                    iter.next()
+                        .ok_or_else(|| anyhow::anyhow!("Missing path after --log"))?,
+                ));
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--log=") {
+                log_path = Some(PathBuf::from(val));
+                continue;
+            }
+            bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+        }
+        return Ok(CliAction::ProfileReport { log_path });
+    }
+
     if iter.peek().map(String::as_str) == Some("audit")
         || iter.peek().map(String::as_str) == Some("analyze")
     {
@@ -305,6 +335,7 @@ USAGE:
   tarkik audit [TARGET_DIRECTORY] [--json] [--no-tests] [--min-severity <suggestion|warning|error>]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--project] [--export-html <PATH>] [--export-md <PATH>]
+  tarkik profile-report [--log <PATH>]
   tarkik --help | -h
   tarkik --version | -V
 
@@ -313,8 +344,10 @@ ARGS:
   audit [TARGET_DIRECTORY]  Run 12-rule static memory & performance optimization audit
   impact <SYMBOL_OR_FILE>   Analyze blast radius and affected tests for a symbol or file
   ui                        Launch interactive browser Workflow & Database Explorer
+  profile-report            Generate resource utilization summary from persistent profiler logs
 
 OPTIONS:
+  --log <PATH>              Path to profiler NDJSON log file (default: %LOCALAPPDATA%/tarkik/tarkik-profile.jsonl)
   --json                    Output findings in structured machine-readable JSON format
   --no-tests                Filter out test code findings (alias: --production-only)
   --min-severity <LEVEL>    Filter findings by minimum severity (suggestion, warning, error)
@@ -449,6 +482,206 @@ fn run_audit(
     Ok(())
 }
 
+fn parse_iso8601_epoch(s: &str) -> Option<u64> {
+    let trimmed = s.trim();
+    if trimmed.len() < 19 {
+        return None;
+    }
+    let year: u64 = trimmed.get(0..4)?.parse().ok()?;
+    let month: u64 = trimmed.get(5..7)?.parse().ok()?;
+    let day: u64 = trimmed.get(8..10)?.parse().ok()?;
+    let hour: u64 = trimmed.get(11..13)?.parse().ok()?;
+    let min: u64 = trimmed.get(14..16)?.parse().ok()?;
+    let sec: u64 = trimmed.get(17..19)?.parse().ok()?;
+
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour >= 24
+        || min >= 60
+        || sec >= 60
+    {
+        return None;
+    }
+
+    let y = if month <= 2 { year.checked_sub(1)? } else { year };
+    let m = if month <= 2 { month + 9 } else { month - 3 };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = (era as i64) * 146_097 + (doe as i64) - 719_468;
+    if days < 0 {
+        return None;
+    }
+    let total_secs = (days as u64) * 86_400 + hour * 3_600 + min * 60 + sec;
+    Some(total_secs)
+}
+
+fn compute_percentile(sorted: &[f64], pct: usize) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = (sorted.len() * pct / 100).min(sorted.len().saturating_sub(1));
+    sorted[idx]
+}
+
+fn run_profile_report(log_path: Option<PathBuf>) -> Result<()> {
+    let resolved_path = log_path.unwrap_or_else(|| {
+        let base = env::var("LOCALAPPDATA")
+            .ok()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("tarkik").join("tarkik-profile.jsonl")
+    });
+
+    if !resolved_path.exists() {
+        println!("============================================================");
+        println!(" Tarkik Profile Report");
+        println!(" Log file: {}", resolved_path.display());
+        println!("============================================================");
+        println!("No profile log file found at this location.");
+        println!("Telemetry is automatically written when running 'tarkik ui' or sessions with profiling active.");
+        println!("============================================================");
+        return Ok(());
+    }
+
+    let file = fs::File::open(&resolved_path).with_context(|| {
+        format!(
+            "Failed to open profile log file: {}",
+            resolved_path.display()
+        )
+    })?;
+
+    let reader = std::io::BufReader::new(file);
+
+    let mut sessions_found: usize = 0;
+    let mut total_samples: usize = 0;
+    let mut rss_values: Vec<f64> = Vec::new();
+    let mut cpu_values: Vec<f64> = Vec::new();
+    let mut last_ts_epoch: Option<u64> = None;
+    let mut detected_tier: Option<String> = None;
+    let mut detected_cores: Option<usize> = None;
+    let mut detected_ram: Option<u64> = None;
+
+    for line_res in reader.lines() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let val: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        let event = val.get("event").and_then(|e| e.as_str());
+        let ts_epoch = val
+            .get("ts")
+            .and_then(|t| t.as_str())
+            .and_then(parse_iso8601_epoch);
+
+        if let Some(tier) = val.get("tier").and_then(|t| t.as_str()) {
+            detected_tier = Some(tier.to_string());
+        }
+        if let Some(cores) = val.get("cpu_cores").and_then(|c| c.as_u64()) {
+            detected_cores = Some(cores as usize);
+        }
+        if let Some(ram) = val.get("total_ram_mb").and_then(|r| r.as_u64()) {
+            detected_ram = Some(ram);
+        }
+
+        if event == Some("start") {
+            sessions_found += 1;
+        } else if let Some(curr) = ts_epoch {
+            match last_ts_epoch {
+                Some(prev) => {
+                    if curr.saturating_sub(prev) > 60 {
+                        sessions_found += 1;
+                    }
+                }
+                None => {
+                    if sessions_found == 0 {
+                        sessions_found = 1;
+                    }
+                }
+            }
+        }
+
+        if let Some(curr) = ts_epoch {
+            last_ts_epoch = Some(curr);
+        }
+
+        if let (Some(rss), Some(cpu)) = (
+            val.get("rss_mb").and_then(|v| v.as_f64()),
+            val.get("cpu_pct").and_then(|v| v.as_f64()),
+        ) {
+            rss_values.push(rss);
+            cpu_values.push(cpu);
+            total_samples += 1;
+        }
+    }
+
+    if sessions_found == 0 && total_samples > 0 {
+        sessions_found = 1;
+    }
+
+    rss_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cpu_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let rss_p50 = compute_percentile(&rss_values, 50);
+    let rss_p95 = compute_percentile(&rss_values, 95);
+    let rss_p99 = compute_percentile(&rss_values, 99);
+    let rss_peak = rss_values.last().copied().unwrap_or(0.0);
+
+    let cpu_p50 = compute_percentile(&cpu_values, 50);
+    let cpu_p95 = compute_percentile(&cpu_values, 95);
+    let cpu_p99 = compute_percentile(&cpu_values, 99);
+    let cpu_peak = cpu_values.last().copied().unwrap_or(0.0);
+
+    let (resource_tier, cpu_cores, total_ram_mb) =
+        match (detected_tier, detected_cores, detected_ram) {
+            (Some(t), Some(c), Some(r)) => (t, c, r),
+            (t_opt, c_opt, r_opt) => {
+                let hw = tarkik_core::HardwareProfile::detect();
+                let t = t_opt.unwrap_or_else(|| hw.resource_tier.as_str().to_string());
+                let c = c_opt.unwrap_or(hw.cpu_cores);
+                let r = r_opt.unwrap_or(hw.total_ram_mb);
+                (t, c, r)
+            }
+        };
+
+    let rss_regression = if rss_peak > 200.0 { "YES" } else { "NO" };
+    let cpu_regression = if cpu_p95 > 50.0 { "YES" } else { "NO" };
+
+    println!("============================================================");
+    println!(" Tarkik Profile Report");
+    println!(" Log file: {}", resolved_path.display());
+    println!("============================================================");
+    println!(" Sessions found: {}", sessions_found);
+    println!(" Total samples:  {}", total_samples);
+    println!("------------------------------------------------------------");
+    println!(
+        " RSS (MB):  p50={:.1}  p95={:.1}  p99={:.1}  peak={:.1}",
+        rss_p50, rss_p95, rss_p99, rss_peak
+    );
+    println!(
+        " CPU (%):   p50={:.1}  p95={:.1}  p99={:.1}  peak={:.1}",
+        cpu_p50, cpu_p95, cpu_p99, cpu_peak
+    );
+    println!("------------------------------------------------------------");
+    println!(" Resource Tier: {}", resource_tier);
+    println!(" CPU Cores:     {}", cpu_cores);
+    println!(" Total RAM:     {} MB", total_ram_mb);
+    println!("------------------------------------------------------------");
+    println!(" Regressions vs baseline:");
+    println!("   - Peak RSS exceeds 200 MB threshold: {}", rss_regression);
+    println!("   - CPU p95 exceeds 50%: {}", cpu_regression);
+    println!("============================================================");
+
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let action = parse_args(env::args())?;
 
@@ -461,6 +694,7 @@ fn main() -> Result<()> {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        CliAction::ProfileReport { log_path } => run_profile_report(log_path),
         CliAction::Audit {
             target_dir,
             json,
@@ -1173,5 +1407,85 @@ mod tests {
         assert!(validate_loopback_url("http://127.0.0.1:7432/").is_ok());
         assert!(validate_loopback_url("https://evil.example/").is_err());
         assert!(validate_loopback_url("http://127.0.0.1:7432/ & calc.exe").is_err());
+    }
+
+    #[test]
+    fn test_cli_profile_report_args() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "profile-report"])).unwrap(),
+            CliAction::ProfileReport { log_path: None }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "profile-report",
+                "--log",
+                "custom-profile.jsonl"
+            ]))
+            .unwrap(),
+            CliAction::ProfileReport {
+                log_path: Some(PathBuf::from("custom-profile.jsonl")),
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "profile-report",
+                "--log=custom-profile.jsonl"
+            ]))
+            .unwrap(),
+            CliAction::ProfileReport {
+                log_path: Some(PathBuf::from("custom-profile.jsonl")),
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "profile-report", "--help"])).unwrap(),
+            CliAction::Help
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "profile-report", "-V"])).unwrap(),
+            CliAction::Version
+        );
+        assert!(parse_args(to_args(&["tarkik", "profile-report", "--log"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "profile-report", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn test_parse_iso8601_epoch() {
+        let t1 = parse_iso8601_epoch("2026-11-18T22:00:00Z").expect("valid timestamp");
+        let t2 = parse_iso8601_epoch("2026-11-18T22:01:05Z").expect("valid timestamp");
+        assert_eq!(t2 - t1, 65);
+        assert!(parse_iso8601_epoch("invalid").is_none());
+    }
+
+    #[test]
+    fn test_compute_percentile() {
+        let vals: Vec<f64> = (0..100).map(|x| x as f64).collect();
+        assert_eq!(compute_percentile(&vals, 50), 50.0);
+        assert_eq!(compute_percentile(&vals, 95), 95.0);
+        assert_eq!(compute_percentile(&vals, 99), 99.0);
+        assert_eq!(compute_percentile(&[], 50), 0.0);
+    }
+
+    #[test]
+    fn test_run_profile_report_synthetic() {
+        let temp_dir = std::env::temp_dir();
+        let test_log = temp_dir.join("test-tarkik-profile.jsonl");
+
+        let lines = [
+            r#"{"event":"start","ts":"2026-11-18T22:00:00Z","tier":"standard","cpu_cores":4,"total_ram_mb":7876}"#,
+            r#"{"ts":"2026-11-18T22:00:05Z","cpu_pct":3.1,"rss_mb":56.4,"total_ram_mb":7876,"cpu_cores":4,"gpu":"integrated","tier":"standard","pid":1234}"#,
+            r#"{"ts":"2026-11-18T22:00:10Z","cpu_pct":18.4,"rss_mb":98.2,"total_ram_mb":7876,"cpu_cores":4,"gpu":"integrated","tier":"standard","pid":1234}"#,
+            r#"{"event":"stop","ts":"2026-11-18T22:00:15Z"}"#,
+            r#"{"event":"start","ts":"2026-11-18T23:00:00Z","tier":"standard","cpu_cores":4,"total_ram_mb":7876}"#,
+            r#"{"ts":"2026-11-18T23:00:05Z","cpu_pct":35.2,"rss_mb":120.1,"total_ram_mb":7876,"cpu_cores":4,"gpu":"integrated","tier":"standard","pid":1234}"#,
+        ];
+
+        std::fs::write(&test_log, lines.join("\n")).expect("failed to write test log");
+
+        let result = run_profile_report(Some(test_log.clone()));
+        assert!(result.is_ok());
+
+        let _ = std::fs::remove_file(test_log);
     }
 }

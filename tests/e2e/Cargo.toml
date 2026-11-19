@@ -1,0 +1,14 @@
+[package]
+name = "tarkik-e2e"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tarkik-core = { path = "../../crates/tarkik-core" }
+tarkik-explorer = { path = "../../crates/tarkik-explorer" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+reqwest = { version = "0.12", features = ["blocking", "json", "gzip"] }
+flate2 = "1.0"

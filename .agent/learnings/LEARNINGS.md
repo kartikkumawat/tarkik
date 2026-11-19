@@ -136,6 +136,23 @@ This document serves as the persistent memory and institutional knowledge base f
   4. Pre-Allocated Maps: Pre-size all store HashMaps using `HashMap::with_capacity(n_files)` and estimated symbol counts.
 - **Inferred Rule:** Never hold raw source strings or AST scope trees in permanent resident memory. Once graph nodes and edges are ingested, prune all ephemeral AST allocations. Keep resident state lean and fetch source text lazily from disk on demand.
 
+---
+
+### [2026-11-18] [EXPLORER] Browser UI Freezes on Integrated Intel HD 4600 Graphics
+- **Problem:** Opening the interactive workflow explorer on an Intel Core i7-4600U laptop with Intel HD Graphics 4600 caused progressive system-wide freezing, eventually requiring a hard power-off.
+- **Root Cause:** 
+  1. CSS `backdrop-filter: blur(2px)` on all workflow cards forced software compositing in Chrome/Edge, overwhelming the shared CPU-GPU memory bus.
+  2. SVG `filter: drop-shadow()` combined with continuous `@keyframes criticalDash` stroke animation caused continuous 60fps repaints across the entire SVG canvas.
+  3. Panning handlers repeatedly queried `getBoundingClientRect()`, forcing synchronous layout reflows on every frame.
+  4. Node virtualization existed, but edges were rendered in full without culling.
+- **Solution & Idiom:** 
+  1. Stripped blur filters and drop-shadows; switched to static CSS borders and subtle box-shadows.
+  2. Replaced continuous SVG animations with static distinct stroke styles (e.g. dashed gold).
+  3. Cached viewport bounds on resize instead of querying in RAF/pan handlers.
+  4. Implemented edge virtualization by indexing edges by node ID and only rendering edges connected to visible nodes.
+- **Inferred Rule:** Always test interactive visualizations without GPU filters and profile DOM reflow counts.
+
+
 
 
 

@@ -12,7 +12,10 @@ use parking_lot::RwLock;
 use rayon::prelude::*;
 use tarkik_context::{SearchDoc, SearchIndex};
 use tarkik_core::telemetry::{EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot};
-use tarkik_core::{Confidence, FileId, RevisionId, StringInterner, SymbolId, SymbolKind};
+use tarkik_core::{
+    AdaptiveConfig, Confidence, FileId, HardwareProfile, RevisionId, StringInterner, SymbolId,
+    SymbolKind,
+};
 use tarkik_filesystem::{validate_repo_path, DiscoveredFile, RepositoryScanner, ScannerConfig};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::ImpactAnalyzer;
@@ -122,6 +125,7 @@ pub struct ExplorerEngine {
     workflow_cache: RwLock<WorkflowCacheMap>,
     metrics: Arc<EngineMetrics>,
     health_monitor: Arc<HealthMonitor>,
+    adaptive_cfg: AdaptiveConfig,
 }
 
 /// Internal helper holding the results of dynamic programming workflow analytics.
@@ -301,6 +305,9 @@ impl ExplorerEngine {
         let search_index =
             SearchIndex::create_in_ram().map_err(|e| ExplorerError::Analysis(e.to_string()))?;
 
+        let hw = HardwareProfile::detect();
+        let adaptive_cfg = AdaptiveConfig::from_tier(hw.resource_tier);
+
         let scanner = RepositoryScanner::with_config(ScannerConfig::default());
         let discovered_sources = scanner
             .scan_repository(&canonical_root)
@@ -309,11 +316,9 @@ impl ExplorerEngine {
         let sql_files = discover_sql_files(&canonical_root);
         let file_id_counter = AtomicU32::new(1);
 
-        // Concurrent parse & extract — bounded thread pool to cap peak memory from simultaneous
-        // in-flight file buffers. 4 threads each holding one file at a time keeps peak concurrency
-        // well below the full core count while still being much faster than sequential parsing.
+        // Concurrent parse & extract — bounded thread pool tuned adaptively to host hardware tier.
         let parse_pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+            .num_threads(adaptive_cfg.rayon_threads)
             .thread_name(|i| format!("tarkik-parse-{i}"))
             .build()
             .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().unwrap());
@@ -468,6 +473,7 @@ impl ExplorerEngine {
             workflow_cache: RwLock::new(HashMap::new()),
             metrics,
             health_monitor,
+            adaptive_cfg,
         }))
     }
 
@@ -483,7 +489,24 @@ impl ExplorerEngine {
 
     /// Returns the operational health and readiness status for monitoring probes.
     pub fn health_status(&self) -> HealthStatus {
-        self.health_monitor.status()
+        let mut status = self.health_monitor.status();
+        status.resource_tier = self.adaptive_cfg.tier.as_str().to_string();
+        status
+    }
+
+    /// Returns the default page size derived from adaptive hardware tier configuration.
+    pub fn default_page_size(&self) -> usize {
+        self.adaptive_cfg.page_size
+    }
+
+    /// Returns the adaptive configuration tuned for current hardware.
+    pub fn adaptive_config(&self) -> &AdaptiveConfig {
+        &self.adaptive_cfg
+    }
+
+    /// Returns whether background file watcher is enabled for the detected resource tier.
+    pub fn enable_watcher(&self) -> bool {
+        self.adaptive_cfg.enable_watcher
     }
 
     /// Returns the canonical repository root path.
@@ -1134,9 +1157,10 @@ impl ExplorerEngine {
 
         {
             let mut cache = self.workflow_cache.write();
-            if cache.len() >= 256 {
+            if cache.len() >= self.adaptive_cfg.cache_cap {
                 // Bounded memory eviction: prune half of the cache entries when capacity is reached
-                let keys_to_remove: Vec<_> = cache.keys().take(128).cloned().collect();
+                let prune_count = (self.adaptive_cfg.cache_cap / 2).max(1);
+                let keys_to_remove: Vec<_> = cache.keys().take(prune_count).cloned().collect();
                 for k in keys_to_remove {
                     cache.remove(&k);
                 }
