@@ -26,7 +26,6 @@ const APP_JS: &str = include_str!("../ui/app.js");
 
 const MAX_HEADER_LINE_BYTES: usize = 8192;
 const MAX_REQUEST_LINES: usize = 64;
-const WORKER_POOL_SIZE: usize = 4;
 const REQUEST_QUEUE_CAPACITY: usize = 256;
 const MAX_SSE_CLIENTS: usize = 16;
 
@@ -51,10 +50,11 @@ impl ExplorerServer {
         let sse_clients: Arc<RwLock<Vec<Sender<u64>>>> = Arc::new(RwLock::new(Vec::new()));
         let (req_tx, req_rx) = bounded::<TcpStream>(REQUEST_QUEUE_CAPACITY);
 
-        let mut threads = Vec::with_capacity(WORKER_POOL_SIZE + 2);
+        let worker_count = engine.adaptive_config().tokio_workers.max(1);
+        let mut threads = Vec::with_capacity(worker_count + 2);
 
-        // 1. Bounded worker pool for HTTP API & asset requests
-        for worker_idx in 0..WORKER_POOL_SIZE {
+        // 1. Bounded worker pool for HTTP API & asset requests (tuned adaptively)
+        for worker_idx in 0..worker_count {
             let rx = req_rx.clone();
             let eng = Arc::clone(&engine);
             let sse = Arc::clone(&sse_clients);
@@ -103,7 +103,7 @@ impl ExplorerServer {
         }
 
         // 3. Real-time repository file watcher thread (pushes SSE revision updates)
-        {
+        if engine.enable_watcher() {
             let eng = Arc::clone(&engine);
             let sse = Arc::clone(&sse_clients);
             let sd = Arc::clone(&shutdown);
@@ -380,7 +380,7 @@ fn handle_client(
             let page_size = query
                 .get("page_size")
                 .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(60)
+                .unwrap_or_else(|| engine.default_page_size())
                 .max(1);
 
             let wf = engine.build_workflow_with_scope(
@@ -807,6 +807,16 @@ mod tests {
         let engine = ExplorerEngine::open(tmp.path(), Some("app.py")).expect("engine");
         let server = ExplorerServer::start(engine, 0).expect("server start");
         let addr = server.local_addr();
+
+        // Request /health and verify adaptive resource_tier is exposed
+        let mut health_conn = TcpStream::connect(addr).expect("connect health");
+        health_conn
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write health");
+        let mut health_resp = String::new();
+        health_conn.read_to_string(&mut health_resp).expect("read health");
+        assert!(health_resp.contains("200 OK"));
+        assert!(health_resp.contains("\"resource_tier\""));
 
         // Request /api/overview over real loopback TCP socket
         let mut conn = TcpStream::connect(addr).expect("connect");

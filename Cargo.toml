@@ -16,6 +16,7 @@ members = [
     "crates/tarkik-python",
     "apps/tarkik-cli",
     "apps/tarkik-mcp",
+    "tests/e2e",
 ]
 
 [workspace.package]

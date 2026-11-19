@@ -32,6 +32,8 @@ pub mod span;
 pub mod symbol;
 /// Production observability, structured metrics, and health monitoring.
 pub mod telemetry;
+/// Persistent system profiler and hardware resource detection.
+pub mod profiler;
 
 // Re-exports for convenience
 pub use confidence::Confidence;
@@ -39,6 +41,7 @@ pub use context::ContextLevel;
 pub use error::CoreError;
 pub use id::{FileId, RevisionId, SymbolId};
 pub use interner::{StringId, StringInterner};
+pub use profiler::{AdaptiveConfig, GpuKind, HardwareProfile, ResourceTier, SystemProfiler};
 pub use relationship::RelationshipKind;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
