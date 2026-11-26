@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 //! # Tarkik Core
@@ -24,6 +24,8 @@ pub mod error;
 pub mod id;
 /// Concurrent, zero-allocation string interner for identifiers.
 pub mod interner;
+/// Persistent system profiler and hardware resource detection.
+pub mod profiler;
 /// Directed graph relationship kinds.
 pub mod relationship;
 /// Source code position and span representations.
@@ -32,17 +34,21 @@ pub mod span;
 pub mod symbol;
 /// Production observability, structured metrics, and health monitoring.
 pub mod telemetry;
-/// Persistent system profiler and hardware resource detection.
-pub mod profiler;
 
 // Re-exports for convenience
 pub use confidence::Confidence;
 pub use context::ContextLevel;
 pub use error::CoreError;
 pub use id::{FileId, RevisionId, SymbolId};
-pub use interner::{StringId, StringInterner};
+pub use interner::{ColdStringTable, InternedStr, StringId, StringInterner};
 pub use profiler::{AdaptiveConfig, GpuKind, HardwareProfile, ResourceTier, SystemProfiler};
 pub use relationship::RelationshipKind;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
-pub use telemetry::{EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot, ObservabilityProfile, SecretRedactor};
+pub use telemetry::{
+    read_telemetry_frames, read_telemetry_header, write_telemetry_header, ArrayQueue,
+    BoundedRingQueue, EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot,
+    ObservabilityProfile, SecretRedactor, TelemetryCounters, TelemetryFrame, TelemetryRecorder,
+    TELEMETRY_ENDIAN_LE, TELEMETRY_MAGIC, TELEMETRY_PHASE_COLD_INDEX, TELEMETRY_PHASE_HTTP_SERVE,
+    TELEMETRY_PHASE_WATCH_REFRESH, TELEMETRY_VERSION,
+};

@@ -24,8 +24,11 @@ pub mod schema;
 pub mod snapshot;
 
 pub use cas::ContentAddressedStore;
-pub use db::StorageEngine;
+pub use db::{nocase_upper_bound, FtsSymbolHit, StorageEngine};
 pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
-pub use snapshot::{SnapshotEngine, SnapshotMetadata};
+pub use snapshot::{
+    DerivedSnapshotCache, DerivedSnapshotHeader, SnapshotEngine, SnapshotMetadata,
+    DERIVED_SCHEMA_HASH,
+};

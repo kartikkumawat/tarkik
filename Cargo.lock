@@ -423,6 +423,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
+
+[[package]]
 name = "dashmap"
 version = "6.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -869,6 +875,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "humansize"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -891,6 +903,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -1257,6 +1270,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+ "cty",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1356,6 +1379,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
 ]
 
 [[package]]
@@ -2341,6 +2373,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "symlink"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2588,6 +2626,9 @@ name = "tarkik-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libmimalloc-sys",
+ "mimalloc",
+ "rayon",
  "serde_json",
  "tarkik-analyzer",
  "tarkik-core",
@@ -2601,6 +2642,7 @@ dependencies = [
  "tarkik-storage",
  "tracing",
  "tracing-subscriber",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -2629,10 +2671,15 @@ name = "tarkik-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "crossbeam-utils",
+ "foldhash",
+ "libmimalloc-sys",
+ "memmap2",
  "parking_lot",
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -2655,8 +2702,13 @@ name = "tarkik-explorer"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "bytes",
  "crossbeam-channel",
  "flate2",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ignore",
  "notify",
  "parking_lot",
@@ -2672,8 +2724,10 @@ dependencies = [
  "tarkik-language",
  "tarkik-parser",
  "tarkik-semantic",
+ "tarkik-storage",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tree-sitter",
 ]
@@ -2689,6 +2743,7 @@ dependencies = [
  "parking_lot",
  "rayon",
  "serde",
+ "simdutf8",
  "tarkik-core",
  "tempfile",
  "thiserror 2.0.21",
@@ -2742,6 +2797,8 @@ dependencies = [
  "anyhow",
  "blake3",
  "crossbeam-channel",
+ "foldhash",
+ "memchr",
  "notify",
  "parking_lot",
  "serde",
@@ -2781,7 +2838,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "libmimalloc-sys",
+ "mimalloc",
  "parking_lot",
+ "rayon",
  "regex",
  "serde",
  "serde_json",
@@ -2796,7 +2856,9 @@ dependencies = [
  "tarkik-storage",
  "tempfile",
  "tracing",
+ "tracing-appender",
  "tracing-subscriber",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -2846,6 +2908,7 @@ name = "tarkik-semantic"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "foldhash",
  "parking_lot",
  "rayon",
  "serde",
@@ -2866,6 +2929,8 @@ name = "tarkik-storage"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "foldhash",
+ "memmap2",
  "parking_lot",
  "rusqlite",
  "serde",
@@ -3189,6 +3254,19 @@ dependencies = [
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-appender"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "050686193eb999b4bb3bc2acfa891a13da00f79734704c4b8b4ef1a10b368a3c"
+dependencies = [
+ "crossbeam-channel",
+ "symlink",
+ "thiserror 2.0.21",
+ "time",
+ "tracing-subscriber",
 ]
 
 [[package]]

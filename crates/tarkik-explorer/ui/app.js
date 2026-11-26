@@ -40,15 +40,426 @@
   const VIRT_BUFFER_PX = 300;
 
   // Cached viewport dimensions avoiding forced layout reflow during pan/zoom
-  let cachedVpRect = { width: 1200, height: 800 };
+  let cachedVpRect = { width: 1200, height: 800, left: 0, top: 0 };
   function updateCachedVpRect() {
     const vp = $('viewport');
     if (vp) {
       const rect = vp.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        cachedVpRect = { width: rect.width, height: rect.height };
+        cachedVpRect = { width: rect.width, height: rect.height, left: rect.left, top: rect.top };
       }
     }
+  }
+
+  // ─── Canvas2D + Worker CSR Spatial Grid Engine ──────────────────────────────
+  const IS_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+  const TEXT_DECODER = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+  const MAX_LABEL_CACHE = 2000;
+  const KIND_NAMES = ['function', 'method', 'entrypoint', 'module_entry', 'database', 'validator', 'external'];
+  const CONF_NAMES = ['Confirmed', 'Inferred', 'Unresolved'];
+
+  const canvasGraph = {
+    active: false,
+    rev: 0,
+    flags: 0,
+    nodeCount: 0,
+    edgeCount: 0,
+    buf: null,
+    symbolId: null,
+    x: null,
+    y: null,
+    layer: null,
+    labelOff: null,
+    labelLen: null,
+    edgeSrc: null,
+    edgeDst: null,
+    kind: null,
+    confidence: null,
+    edgeMeta: null,
+    stringPool: null,
+    // Worker-built 2-array CSR spatial hash grid
+    minX: 0,
+    minY: 0,
+    cellSize: 256,
+    gridCols: 1,
+    gridRows: 1,
+    cellOffsets: null,
+    cellNodes: null,
+    seenStamp: new Uint32Array(0),
+    stampGen: 1,
+    labelCache: new Map(),
+    selectedIndex: -1,
+    hoveredIndex: -1,
+    rafId: null,
+  };
+
+  let workflowAbortController = null;
+  let workerRequestSeq = 0;
+  let pendingFitCamera = false;
+  let graphWorker = null;
+
+  if (!SNAPSHOT && typeof Worker !== 'undefined') {
+    try {
+      graphWorker = new Worker('/worker.js');
+      graphWorker.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'decoded') {
+          if (msg.requestId !== workerRequestSeq) return;
+          applyDecodedBinaryGraph(msg);
+        } else if (msg.type === 'error') {
+          console.warn('Worker decode error:', msg.error);
+        }
+      };
+    } catch (e) {
+      console.warn('Could not start graph worker, falling back to DOM renderer:', e);
+      graphWorker = null;
+    }
+  }
+
+  function getLazyLabel(idx) {
+    const cached = canvasGraph.labelCache.get(idx);
+    if (cached !== undefined) return cached;
+    if (!canvasGraph.stringPool || !TEXT_DECODER) return '';
+    const off = canvasGraph.labelOff[idx];
+    const len = canvasGraph.labelLen[idx];
+    const label = len > 0
+      ? TEXT_DECODER.decode(canvasGraph.stringPool.subarray(off, off + len))
+      : '';
+    if (canvasGraph.labelCache.size >= MAX_LABEL_CACHE) {
+      const oldestKey = canvasGraph.labelCache.keys().next().value;
+      if (oldestKey !== undefined) canvasGraph.labelCache.delete(oldestKey);
+    }
+    canvasGraph.labelCache.set(idx, label);
+    return label;
+  }
+
+  function applyDecodedBinaryGraph(msg) {
+    const { buf, nodeCount, edgeCount, stringPoolLen } = msg;
+    let off = 32;
+    const symbolId = new BigUint64Array(buf, off, nodeCount); off += nodeCount * 8;
+    const x = new Float32Array(buf, off, nodeCount); off += nodeCount * 4;
+    const y = new Float32Array(buf, off, nodeCount); off += nodeCount * 4;
+    const layer = new Uint32Array(buf, off, nodeCount); off += nodeCount * 4;
+    const labelOff = new Uint32Array(buf, off, nodeCount); off += nodeCount * 4;
+    const labelLen = new Uint32Array(buf, off, nodeCount); off += nodeCount * 4;
+    const edgeSrc = new Uint32Array(buf, off, edgeCount); off += edgeCount * 4;
+    const edgeDst = new Uint32Array(buf, off, edgeCount); off += edgeCount * 4;
+    const kind = new Uint8Array(buf, off, nodeCount); off += nodeCount;
+    const confidence = new Uint8Array(buf, off, nodeCount); off += nodeCount;
+    const edgeMeta = new Uint8Array(buf, off, edgeCount); off += edgeCount;
+    const stringPool = new Uint8Array(buf, off, stringPoolLen);
+
+    canvasGraph.active = true;
+    canvasGraph.rev = msg.rev;
+    canvasGraph.flags = msg.flags;
+    canvasGraph.nodeCount = nodeCount;
+    canvasGraph.edgeCount = edgeCount;
+    canvasGraph.buf = buf;
+    canvasGraph.symbolId = symbolId;
+    canvasGraph.x = x;
+    canvasGraph.y = y;
+    canvasGraph.layer = layer;
+    canvasGraph.labelOff = labelOff;
+    canvasGraph.labelLen = labelLen;
+    canvasGraph.edgeSrc = edgeSrc;
+    canvasGraph.edgeDst = edgeDst;
+    canvasGraph.kind = kind;
+    canvasGraph.confidence = confidence;
+    canvasGraph.edgeMeta = edgeMeta;
+    canvasGraph.stringPool = stringPool;
+    canvasGraph.minX = msg.minX;
+    canvasGraph.minY = msg.minY;
+    canvasGraph.cellSize = msg.cellSize;
+    canvasGraph.gridCols = msg.gridCols;
+    canvasGraph.gridRows = msg.gridRows;
+    canvasGraph.cellOffsets = msg.cellOffsets;
+    canvasGraph.cellNodes = msg.cellNodes;
+    if (canvasGraph.seenStamp.length < nodeCount) {
+      canvasGraph.seenStamp = new Uint32Array(nodeCount);
+      canvasGraph.stampGen = 1;
+    }
+    canvasGraph.labelCache.clear();
+    canvasGraph.hoveredIndex = -1;
+
+    // Switch viewport to Canvas2D mode
+    const stage = $('stage');
+    const canvas = $('graphCanvas');
+    if (stage) stage.style.display = 'none';
+    if (canvas) canvas.style.display = 'block';
+    const banner = $('graphBanner');
+    if (banner) banner.classList.add('hidden');
+
+    state.layoutBounds = msg.bounds || { width: 1200, height: 800 };
+    updateCachedVpRect();
+    renderMinimap();
+
+    if (pendingFitCamera) {
+      pendingFitCamera = false;
+      fitToViewport();
+    } else {
+      scheduleCanvasRender();
+    }
+  }
+
+  function hitTestCanvas(clientX, clientY) {
+    if (!canvasGraph.active || !canvasGraph.cellOffsets || canvasGraph.nodeCount === 0) return -1;
+    const wx = (clientX - cachedVpRect.left - state.tx) / state.scale;
+    const wy = (clientY - cachedVpRect.top - state.ty) / state.scale;
+    const cx = Math.floor((wx - canvasGraph.minX) / canvasGraph.cellSize);
+    const cy = Math.floor((wy - canvasGraph.minY) / canvasGraph.cellSize);
+    if (cx < 0 || cx >= canvasGraph.gridCols || cy < 0 || cy >= canvasGraph.gridRows) return -1;
+
+    const cellIdx = cy * canvasGraph.gridCols + cx;
+    const start = canvasGraph.cellOffsets[cellIdx];
+    const end = canvasGraph.cellOffsets[cellIdx + 1];
+    const xArr = canvasGraph.x;
+    const yArr = canvasGraph.y;
+    const cellNodes = canvasGraph.cellNodes;
+
+    for (let k = end - 1; k >= start; k--) {
+      const idx = cellNodes[k];
+      const nx = xArr[idx];
+      const ny = yArr[idx];
+      if (wx >= nx && wx <= nx + CARD_W && wy >= ny && wy <= ny + CARD_H) {
+        return idx;
+      }
+    }
+    return -1;
+  }
+
+  function scheduleCanvasRender() {
+    if (!canvasGraph.active || canvasGraph.rafId) return;
+    canvasGraph.rafId = requestAnimationFrame(() => {
+      canvasGraph.rafId = null;
+      renderCanvasFrame();
+    });
+  }
+
+  function renderCanvasFrame() {
+    const canvas = $('graphCanvas');
+    if (!canvas || !canvasGraph.active) return;
+    const vpW = cachedVpRect.width || 1200;
+    const vpH = cachedVpRect.height || 800;
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.max(1, Math.round(vpW * dpr));
+    const targetH = Math.max(1, Math.round(vpH * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, vpW, vpH);
+
+    ctx.save();
+    ctx.translate(state.tx, state.ty);
+    ctx.scale(state.scale, state.scale);
+
+    const pad = 64;
+    const wx0 = (-state.tx - pad) / state.scale;
+    const wy0 = (-state.ty - pad) / state.scale;
+    const wx1 = (vpW - state.tx + pad) / state.scale;
+    const wy1 = (vpH - state.ty + pad) / state.scale;
+
+    const xArr = canvasGraph.x;
+    const yArr = canvasGraph.y;
+    const kindArr = canvasGraph.kind;
+    const edgeSrc = canvasGraph.edgeSrc;
+    const edgeDst = canvasGraph.edgeDst;
+    const edgeMeta = canvasGraph.edgeMeta;
+
+    // 1. Edges: 1 Path2D per visual style with viewport AABB culling
+    const confirmedEdgePath = new Path2D();
+    const inferredEdgePath = new Path2D();
+    const dbEdgePath = new Path2D();
+    const highlightEdgePath = new Path2D();
+    let hasConfirmedE = false;
+    let hasInferredE = false;
+    let hasDbE = false;
+    let hasHighlightE = false;
+
+    const selIdx = canvasGraph.selectedIndex;
+    for (let e = 0; e < canvasGraph.edgeCount; e++) {
+      const s = edgeSrc[e];
+      const d = edgeDst[e];
+      const sx = xArr[s];
+      const sy = yArr[s];
+      const tx = xArr[d];
+      const ty = yArr[d];
+
+      const minEx = sx < tx ? sx : tx;
+      const maxEx = (sx > tx ? sx : tx) + CARD_W;
+      const minEy = (sy < ty ? sy : ty) - 48;
+      const maxEy = (sy > ty ? sy : ty) + CARD_H;
+      if (maxEx < wx0 || minEx > wx1 || maxEy < wy0 || minEy > wy1) continue;
+
+      const meta = edgeMeta[e];
+      const eKind = meta & 0x0f;
+      const eConf = (meta >> 4) & 0x03;
+      const isCycle = (meta & 0x40) !== 0;
+      const isCritical = (meta & 0x80) !== 0;
+
+      let bucket;
+      if ((selIdx >= 0 && (s === selIdx || d === selIdx)) || (state.highlightCritical && isCritical) || isCycle) {
+        bucket = highlightEdgePath;
+        hasHighlightE = true;
+      } else if (eKind >= 1 && eKind <= 4) {
+        bucket = dbEdgePath;
+        hasDbE = true;
+      } else if (eConf !== 0 || eKind === 5) {
+        bucket = inferredEdgePath;
+        hasInferredE = true;
+      } else {
+        bucket = confirmedEdgePath;
+        hasConfirmedE = true;
+      }
+
+      const x1 = sx + CARD_W;
+      const y1 = sy + CARD_H * 0.45;
+      const x2 = tx;
+      const y2 = ty + CARD_H * 0.45;
+      if (isCycle || x2 <= x1) {
+        const arcY = (sy < ty ? sy : ty) - 48;
+        bucket.moveTo(sx + CARD_W * 0.5, sy);
+        bucket.bezierCurveTo(sx + CARD_W * 0.5, arcY, tx + CARD_W * 0.5, arcY, tx + CARD_W * 0.5, ty);
+      } else {
+        const dx = Math.max(48, (x2 - x1) * 0.5);
+        bucket.moveTo(x1, y1);
+        bucket.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2);
+      }
+    }
+
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.6;
+    if (hasConfirmedE) { ctx.strokeStyle = 'rgba(63, 185, 80, 0.7)'; ctx.stroke(confirmedEdgePath); }
+    if (hasInferredE) { ctx.strokeStyle = 'rgba(210, 153, 34, 0.65)'; ctx.stroke(inferredEdgePath); }
+    if (hasDbE) { ctx.strokeStyle = 'rgba(57, 197, 207, 0.72)'; ctx.stroke(dbEdgePath); }
+    if (hasHighlightE) { ctx.lineWidth = 2.4; ctx.strokeStyle = '#f59e0b'; ctx.stroke(highlightEdgePath); }
+
+    // 2. Nodes: query worker-built CSR spatial grid & batch into 1 Path2D per visual style
+    const defaultNodePath = new Path2D();
+    const entryNodePath = new Path2D();
+    const dbNodePath = new Path2D();
+    const highlightNodePath = new Path2D();
+    let hasDefaultN = false;
+    let hasEntryN = false;
+    let hasDbN = false;
+    let hasHighlightN = false;
+
+    const visibleIndices = [];
+    if (canvasGraph.cellOffsets && canvasGraph.nodeCount > 0) {
+      let gen = ++canvasGraph.stampGen;
+      if (gen === 0xffffffff) {
+        canvasGraph.seenStamp.fill(0);
+        gen = canvasGraph.stampGen = 1;
+      }
+      const cx0 = Math.max(0, Math.min(canvasGraph.gridCols - 1, Math.floor((wx0 - canvasGraph.minX) / canvasGraph.cellSize)));
+      const cy0 = Math.max(0, Math.min(canvasGraph.gridRows - 1, Math.floor((wy0 - canvasGraph.minY) / canvasGraph.cellSize)));
+      const cx1 = Math.max(0, Math.min(canvasGraph.gridCols - 1, Math.floor((wx1 - canvasGraph.minX) / canvasGraph.cellSize)));
+      const cy1 = Math.max(0, Math.min(canvasGraph.gridRows - 1, Math.floor((wy1 - canvasGraph.minY) / canvasGraph.cellSize)));
+
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const rowBase = cy * canvasGraph.gridCols;
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const cellIdx = rowBase + cx;
+          const start = canvasGraph.cellOffsets[cellIdx];
+          const end = canvasGraph.cellOffsets[cellIdx + 1];
+          for (let k = start; k < end; k++) {
+            const idx = canvasGraph.cellNodes[k];
+            if (canvasGraph.seenStamp[idx] === gen) continue;
+            canvasGraph.seenStamp[idx] = gen;
+            const nx = xArr[idx];
+            const ny = yArr[idx];
+            if (nx + CARD_W < wx0 || nx > wx1 || ny + CARD_H < wy0 || ny > wy1) continue;
+            visibleIndices.push(idx);
+
+            const kv = kindArr[idx];
+            const baseKind = kv & 0x0f;
+            const isCrit = (kv & 0x10) !== 0;
+            const isEntry = (kv & 0x20) !== 0 || baseKind === 2 || baseKind === 3;
+
+            let p;
+            if (idx === selIdx || idx === canvasGraph.hoveredIndex || (state.highlightCritical && isCrit)) {
+              p = highlightNodePath;
+              hasHighlightN = true;
+            } else if (baseKind === 4 || baseKind === 5) {
+              p = dbNodePath;
+              hasDbN = true;
+            } else if (isEntry) {
+              p = entryNodePath;
+              hasEntryN = true;
+            } else {
+              p = defaultNodePath;
+              hasDefaultN = true;
+            }
+            p.rect(nx, ny, CARD_W, CARD_H);
+          }
+        }
+      }
+    }
+
+    ctx.lineWidth = 1.5;
+    if (hasDefaultN) {
+      ctx.fillStyle = '#161b22';
+      ctx.fill(defaultNodePath);
+      ctx.strokeStyle = '#30363d';
+      ctx.stroke(defaultNodePath);
+    }
+    if (hasEntryN) {
+      ctx.fillStyle = '#13231a';
+      ctx.fill(entryNodePath);
+      ctx.strokeStyle = '#3fb950';
+      ctx.stroke(entryNodePath);
+    }
+    if (hasDbN) {
+      ctx.fillStyle = '#11222a';
+      ctx.fill(dbNodePath);
+      ctx.strokeStyle = '#39c5cf';
+      ctx.stroke(dbNodePath);
+    }
+    if (hasHighlightN) {
+      ctx.fillStyle = '#241e12';
+      ctx.fill(highlightNodePath);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2.2;
+      ctx.stroke(highlightNodePath);
+    }
+
+    // 3. Zoom-level LOD: hide fillText below scale threshold
+    if (state.scale >= 0.35 && visibleIndices.length > 0) {
+      ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillStyle = '#e6edf3';
+      ctx.textBaseline = 'top';
+      const showSub = state.scale >= 0.55;
+      for (let i = 0; i < visibleIndices.length; i++) {
+        const idx = visibleIndices[i];
+        const nx = xArr[idx];
+        const ny = yArr[idx];
+        const label = getLazyLabel(idx);
+        ctx.fillText(label || '(unnamed)', nx + 14, ny + 16, CARD_W - 28);
+      }
+      if (showSub) {
+        ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#8b949e';
+        const layerArr = canvasGraph.layer;
+        const confArr = canvasGraph.confidence;
+        for (let i = 0; i < visibleIndices.length; i++) {
+          const idx = visibleIndices[i];
+          const nx = xArr[idx];
+          const ny = yArr[idx];
+          const baseKind = kindArr[idx] & 0x0f;
+          const kName = KIND_NAMES[baseKind] || 'symbol';
+          const cName = CONF_NAMES[confArr[idx]] || '';
+          ctx.fillText(`L${layerArr[idx]} · ${kName} · ${cName}`, nx + 14, ny + 40, CARD_W - 28);
+        }
+      }
+    }
+
+    ctx.restore();
+    updateMinimapBox();
   }
 
   // ─── Virtual DOM state ───────────────────────────────────────────────────────
@@ -188,7 +599,11 @@
     window.addEventListener('resize', () => {
       updateCachedVpRect();
       if (state.activeView === 'workflow') {
-        updateVirtualViewport();
+        if (canvasGraph.active) {
+          scheduleCanvasRender();
+        } else {
+          updateVirtualViewport();
+        }
       }
     });
 
@@ -287,9 +702,26 @@
 
   async function loadWorkflow(fitCamera = false) {
     if (SNAPSHOT) {
+      canvasGraph.active = false;
+      if ($('graphCanvas')) $('graphCanvas').style.display = 'none';
+      if ($('stage')) $('stage').style.display = 'block';
       renderWorkflow(SNAPSHOT.workflow, fitCamera);
       return;
     }
+
+    if (graphWorker) {
+      try {
+        await loadWorkflowBinary(fitCamera);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        console.warn('Binary workflow fetch failed, falling back to paged JSON:', err);
+      }
+    }
+
+    canvasGraph.active = false;
+    if ($('graphCanvas')) $('graphCanvas').style.display = 'none';
+    if ($('stage')) $('stage').style.display = 'block';
 
     // Try paginated endpoint first; fall back to classic /api/workflow
     try {
@@ -310,6 +742,37 @@
       }
       renderWorkflow(wf, fitCamera);
     }
+  }
+
+  async function loadWorkflowBinary(fitCamera = false) {
+    if (workflowAbortController) {
+      workflowAbortController.abort();
+    }
+    workflowAbortController = new AbortController();
+    const signal = workflowAbortController.signal;
+
+    const params = new URLSearchParams();
+    params.set('scope', state.scope || 'file');
+    if (state.rootFile) params.set('root_file', state.rootFile);
+    if (state.rootSymbolId) params.set('root_symbol', String(state.rootSymbolId));
+    params.set('depth', String(state.depth));
+    params.set('include_db', state.includeDb ? 'true' : 'false');
+    params.set('include_unresolved', state.includeUnresolved ? 'true' : 'false');
+
+    const queryStr = params.toString();
+    const res = await fetch(`/api/workflow/bin?${queryStr}`, { signal });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const buf = await res.arrayBuffer();
+    if (signal.aborted) return;
+
+    const reqId = ++workerRequestSeq;
+    pendingFitCamera = Boolean(fitCamera);
+    graphWorker.postMessage(
+      { type: 'decode', buf, requestId: reqId, cacheKey: queryStr },
+      [buf]
+    );
   }
 
   async function loadWorkflowPaged(fitCamera = false) {
@@ -387,11 +850,6 @@
         state.workflow.edges.push(e);
       }
     }
-    renderWorkflow(state.workflow, false);
-  }
-      }
-    }
-    // Re-run layout with merged data, keeping camera position
     renderWorkflow(state.workflow, false);
   }
 
@@ -1179,7 +1637,59 @@
     });
   }
 
+  async function onCanvasNodeClicked(idx) {
+    if (idx < 0 || idx >= canvasGraph.nodeCount) return;
+    canvasGraph.selectedIndex = idx;
+    scheduleCanvasRender();
+
+    const symId = Number(canvasGraph.symbolId[idx]);
+    const baseKind = canvasGraph.kind[idx] & 0x0f;
+    const label = getLazyLabel(idx);
+    const kindName = KIND_NAMES[baseKind] || 'function';
+
+    if (baseKind === 4 || baseKind === 5) {
+      if (!state.schemas && !SNAPSHOT) {
+        try { state.schemas = await apiGet('/api/schemas'); } catch (_) {}
+      }
+      const schema = (state.schemas?.schemas || []).find((s) => s.name === label || s.table_name === label);
+      openDatabaseNodeDrawer({
+        label,
+        node_kind: kindName,
+        schema_id: schema ? schema.id : null,
+      });
+      return;
+    }
+
+    if (symId > 0) {
+      await openSymbolOrEntryDrawer({
+        id: `sym:${symId}`,
+        symbol_id: symId,
+        label,
+        node_kind: kindName,
+      });
+    } else {
+      openExternalNodeDrawer({
+        id: `bin:${idx}`,
+        label,
+        node_kind: kindName,
+        qualified_name: label,
+        file_path: 'external / module',
+        line: 1,
+      });
+    }
+  }
+
   async function jumpToSymbol(symbolId) {
+    if (canvasGraph.active && canvasGraph.symbolId) {
+      const target = BigInt(symbolId);
+      for (let i = 0; i < canvasGraph.nodeCount; i++) {
+        if (canvasGraph.symbolId[i] === target) {
+          centerOnPoint(canvasGraph.x[i] + CARD_W / 2, canvasGraph.y[i] + CARD_H / 2);
+          await onCanvasNodeClicked(i);
+          return;
+        }
+      }
+    }
     const key = `sym:${symbolId}`;
     if (state.layoutNodes.has(key)) {
       const entry = state.layoutNodes.get(key);
@@ -1449,7 +1959,11 @@
       }
     } else if (viewName === 'workflow') {
       updateCachedVpRect();
-      updateVirtualViewport();
+      if (canvasGraph.active) {
+        scheduleCanvasRender();
+      } else {
+        updateVirtualViewport();
+      }
     }
   }
 
@@ -1459,9 +1973,13 @@
       vdom.pendingTransform = true;
       requestAnimationFrame(() => {
         vdom.pendingTransform = false;
-        $('stage').style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
         $('zoomReadout').textContent = `${Math.round(state.scale * 100)}%`;
-        updateVirtualViewport();
+        if (canvasGraph.active) {
+          renderCanvasFrame();
+        } else {
+          $('stage').style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
+          updateVirtualViewport();
+        }
       });
     }
   }
@@ -1514,9 +2032,21 @@
     const bh = Math.max(1, state.layoutBounds.height);
     const ms = Math.min(w / bw, h / bh);
 
-    for (const { node, x, y, h: nodeH } of state.layoutNodes.values()) {
-      ctx.fillStyle = node.node_kind === 'database' ? '#39c5cf' : node.is_entrypoint ? '#3fb950' : '#58a6ff';
-      ctx.fillRect(x * ms, y * ms, Math.max(4, CARD_W * ms), Math.max(3, (nodeH || CARD_H) * ms));
+    if (canvasGraph.active) {
+      const nw = Math.max(4, CARD_W * ms);
+      const nh = Math.max(3, CARD_H * ms);
+      for (let i = 0; i < canvasGraph.nodeCount; i++) {
+        const kv = canvasGraph.kind[i];
+        const baseKind = kv & 0x0f;
+        const isEntry = (kv & 0x20) !== 0 || baseKind === 2 || baseKind === 3;
+        ctx.fillStyle = (baseKind === 4 || baseKind === 5) ? '#39c5cf' : isEntry ? '#3fb950' : '#58a6ff';
+        ctx.fillRect(canvasGraph.x[i] * ms, canvasGraph.y[i] * ms, nw, nh);
+      }
+    } else {
+      for (const { node, x, y, h: nodeH } of state.layoutNodes.values()) {
+        ctx.fillStyle = node.node_kind === 'database' ? '#39c5cf' : node.is_entrypoint ? '#3fb950' : '#58a6ff';
+        ctx.fillRect(x * ms, y * ms, Math.max(4, CARD_W * ms), Math.max(3, (nodeH || CARD_H) * ms));
+      }
     }
 
     updateMinimapBox();
@@ -1597,7 +2127,9 @@
     if ($('toggleCritical')) {
       $('toggleCritical').addEventListener('change', (e) => {
         state.highlightCritical = e.target.checked;
-        if (state.workflow) {
+        if (canvasGraph.active) {
+          scheduleCanvasRender();
+        } else if (state.workflow) {
           renderWorkflow(state.workflow, false);
         }
       });
@@ -1660,19 +2192,62 @@
       state.isPanning = true;
       state.panStartX = e.clientX - state.tx;
       state.panStartY = e.clientY - state.ty;
+      state.panMoved = false;
+      state.panDownX = e.clientX;
+      state.panDownY = e.clientY;
       vp.classList.add('panning');
     });
 
     window.addEventListener('mousemove', (e) => {
-      if (!state.isPanning) return;
-      state.tx = e.clientX - state.panStartX;
-      state.ty = e.clientY - state.panStartY;
-      applyTransform();
+      if (state.isPanning) {
+        if (Math.abs(e.clientX - state.panDownX) > 3 || Math.abs(e.clientY - state.panDownY) > 3) {
+          state.panMoved = true;
+        }
+        state.tx = e.clientX - state.panStartX;
+        state.ty = e.clientY - state.panStartY;
+        applyTransform();
+        return;
+      }
+      if (canvasGraph.active && e.target === $('graphCanvas')) {
+        const hit = hitTestCanvas(e.clientX, e.clientY);
+        if (hit !== canvasGraph.hoveredIndex) {
+          canvasGraph.hoveredIndex = hit;
+          scheduleCanvasRender();
+        }
+        if (hit >= 0) {
+          $('graphCanvas').style.cursor = 'pointer';
+          const label = getLazyLabel(hit);
+          const baseKind = canvasGraph.kind[hit] & 0x0f;
+          showNodeTooltip(e, {
+            label,
+            node_kind: KIND_NAMES[baseKind] || 'symbol',
+            file_path: '',
+            line: 1,
+            qualified_name: '',
+            param_count: 0,
+            default_param_count: 0,
+            db_read_count: 0,
+            db_write_count: 0,
+            condition_count: 0,
+          });
+        } else {
+          $('graphCanvas').style.cursor = 'grab';
+          hideNodeTooltip();
+        }
+      }
     });
 
-    window.addEventListener('mouseup', () => {
+    window.addEventListener('mouseup', (e) => {
+      const wasPanning = state.isPanning;
+      const moved = state.panMoved;
       state.isPanning = false;
       $('viewport').classList.remove('panning');
+      if (wasPanning && !moved && canvasGraph.active && e.target === $('graphCanvas')) {
+        const hit = hitTestCanvas(e.clientX, e.clientY);
+        if (hit >= 0) {
+          onCanvasNodeClicked(hit);
+        }
+      }
     });
 
     // Copy Qualified Name to Clipboard

@@ -157,6 +157,19 @@ impl ContextBundleBuilder {
         interner: &StringInterner,
         source_files: &HashMap<String, String>,
     ) -> ContextBundle {
+        let hits = search_index.search(&self.query, 25).unwrap_or_default();
+        self.build_from_hits(hits, graph, symbol_table, interner, source_files)
+    }
+
+    /// Assembles a `ContextBundle` from pre-computed search hits (e.g. SQLite FTS5).
+    pub fn build_from_hits(
+        &self,
+        mut hits: Vec<SearchResult>,
+        graph: &TarkikGraph,
+        symbol_table: &SymbolTable,
+        interner: &StringInterner,
+        source_files: &HashMap<String, String>,
+    ) -> ContextBundle {
         let mut budget = TokenBudget::new(self.max_tokens);
         let mut expansion_suggestions = Vec::new();
 
@@ -179,8 +192,7 @@ impl ContextBundleBuilder {
             None
         };
 
-        // 2. Search Tantivy BM25 Index
-        let mut hits = search_index.search(&self.query, 25).unwrap_or_default();
+        // 2. Fallback to symbol table scan if no search hits were supplied
         if hits.is_empty() {
             let query_lower = self.query.to_lowercase();
             symbol_table.for_each_record(|rec| {

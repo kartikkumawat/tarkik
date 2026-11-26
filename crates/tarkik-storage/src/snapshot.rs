@@ -1,10 +1,170 @@
-//! Durable graph checkpoint snapshots compressed with dense Zstandard encoding.
+//! Durable graph checkpoint snapshots (Zstandard) and 64-byte aligned derived read-cache (`snap_<rev>.rkyv`).
 
 use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use tarkik_graph::TarkikGraph;
 
 use crate::compression::{compress, decompress, CHECKPOINT_COMPRESSION_LEVEL};
 use crate::error::StorageResult;
+
+/// Magic bytes for the 64-byte aligned derived snapshot cache (`"TKS1"`).
+pub const DERIVED_SNAPSHOT_MAGIC: [u8; 4] = *b"TKS1";
+/// Current derived snapshot binary format version.
+pub const DERIVED_SNAPSHOT_VERSION: u16 = 1;
+/// Compile-time schema hash for Phase 2 derived snapshot layout.
+pub const DERIVED_SCHEMA_HASH: u64 = 0x544B_5331_5048_3032;
+
+/// 64-byte aligned derived snapshot cache header.
+///
+/// Layout:
+/// `[Magic("TKS1", 4B) | Version(u16) | Flags(u16) | SchemaHash(u64) | RevisionId(u64) | Blake3Checksum(32B) | Reserved(u64)]`
+#[repr(C, align(64))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DerivedSnapshotHeader {
+    /// Magic signature `"TKS1"`.
+    pub magic: [u8; 4],
+    /// Format version (`DERIVED_SNAPSHOT_VERSION`).
+    pub version: u16,
+    /// Optional feature/compression flags.
+    pub flags: u16,
+    /// Schema hash for automatic invalidation on layout changes.
+    pub schema_hash: u64,
+    /// Monotonic or content-derived revision ID.
+    pub revision_id: u64,
+    /// BLAKE3 checksum of the payload bytes following this 64-byte header.
+    pub blake3_checksum: [u8; 32],
+    /// Reserved for future use (must be 0).
+    pub reserved: u64,
+}
+
+const _: () = assert!(std::mem::size_of::<DerivedSnapshotHeader>() == 64);
+
+impl DerivedSnapshotHeader {
+    /// Creates a new validated header for the given revision, schema hash, and payload.
+    pub fn new(revision_id: u64, schema_hash: u64, payload: &[u8]) -> Self {
+        let checksum = *blake3::hash(payload).as_bytes();
+        Self {
+            magic: DERIVED_SNAPSHOT_MAGIC,
+            version: DERIVED_SNAPSHOT_VERSION,
+            flags: 0,
+            schema_hash,
+            revision_id,
+            blake3_checksum: checksum,
+            reserved: 0,
+        }
+    }
+
+    /// Serializes the 64-byte header in explicit little-endian byte order.
+    pub fn to_le_bytes(&self) -> [u8; 64] {
+        let mut out = [0u8; 64];
+        out[0..4].copy_from_slice(&self.magic);
+        out[4..6].copy_from_slice(&self.version.to_le_bytes());
+        out[6..8].copy_from_slice(&self.flags.to_le_bytes());
+        out[8..16].copy_from_slice(&self.schema_hash.to_le_bytes());
+        out[16..24].copy_from_slice(&self.revision_id.to_le_bytes());
+        out[24..56].copy_from_slice(&self.blake3_checksum);
+        out[56..64].copy_from_slice(&self.reserved.to_le_bytes());
+        out
+    }
+
+    /// Parses a 64-byte header from a slice.
+    pub fn from_le_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 64 {
+            return None;
+        }
+        let mut magic = [0u8; 4];
+        magic.copy_from_slice(&bytes[0..4]);
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let schema_hash = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+        let revision_id = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+        let mut blake3_checksum = [0u8; 32];
+        blake3_checksum.copy_from_slice(&bytes[24..56]);
+        let reserved = u64::from_le_bytes(bytes[56..64].try_into().ok()?);
+        Some(Self {
+            magic,
+            version,
+            flags,
+            schema_hash,
+            revision_id,
+            blake3_checksum,
+            reserved,
+        })
+    }
+}
+
+/// Manages disposable derived `snap_<rev>.rkyv` read-cache files with atomic writes
+/// and cryptographic integrity validation.
+pub struct DerivedSnapshotCache;
+
+impl DerivedSnapshotCache {
+    /// Returns the canonical filename `snap_<rev>.rkyv` inside `cache_dir`.
+    pub fn snapshot_path(cache_dir: &Path, revision_id: u64) -> PathBuf {
+        cache_dir.join(format!("snap_{revision_id}.rkyv"))
+    }
+
+    /// Atomically writes `snap_<rev>.rkyv` using temp-file + `sync_all` + `rename`.
+    pub fn write_atomic(
+        cache_dir: &Path,
+        revision_id: u64,
+        schema_hash: u64,
+        payload: &[u8],
+    ) -> StorageResult<PathBuf> {
+        std::fs::create_dir_all(cache_dir)?;
+        let target = Self::snapshot_path(cache_dir, revision_id);
+        let tmp = cache_dir.join(format!(
+            "snap_{revision_id}.rkyv.tmp.{}",
+            std::process::id()
+        ));
+
+        let header = DerivedSnapshotHeader::new(revision_id, schema_hash, payload);
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&header.to_le_bytes())?;
+            file.write_all(payload)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp, &target)?;
+        Ok(target)
+    }
+
+    /// Loads and validates `snap_<rev>.rkyv`.
+    ///
+    /// Returns `Ok(None)` if the file is missing, has a mismatched `schema_hash` or
+    /// `revision_id`, or fails BLAKE3 checksum verification—signaling the caller to fall back
+    /// to rebuilding from canonical SQLite.
+    pub fn load_validated(
+        cache_dir: &Path,
+        expected_revision_id: u64,
+        expected_schema_hash: u64,
+    ) -> StorageResult<Option<Vec<u8>>> {
+        let path = Self::snapshot_path(cache_dir, expected_revision_id);
+        if !path.exists() {
+            return Ok(None);
+        }
+
+        let bytes = std::fs::read(&path)?;
+        let Some(header) = DerivedSnapshotHeader::from_le_bytes(&bytes) else {
+            return Ok(None);
+        };
+        if header.magic != DERIVED_SNAPSHOT_MAGIC
+            || header.version != DERIVED_SNAPSHOT_VERSION
+            || header.schema_hash != expected_schema_hash
+            || header.revision_id != expected_revision_id
+        {
+            return Ok(None);
+        }
+
+        let payload = &bytes[64..];
+        let actual_checksum = *blake3::hash(payload).as_bytes();
+        if actual_checksum != header.blake3_checksum {
+            return Ok(None);
+        }
+
+        Ok(Some(payload.to_vec()))
+    }
+}
 
 /// Metadata describing a persisted graph checkpoint snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,5 +230,48 @@ impl SnapshotEngine {
         let decompressed = decompress(compressed)?;
         let graph: TarkikGraph = serde_json::from_slice(&decompressed)?;
         Ok(graph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_derived_snapshot_64b_header_and_fallback() {
+        assert_eq!(std::mem::size_of::<DerivedSnapshotHeader>(), 64);
+
+        let dir = tempfile::tempdir().unwrap();
+        let payload = b"derived_cold_cache_payload_v1";
+        let path = DerivedSnapshotCache::write_atomic(dir.path(), 42, DERIVED_SCHEMA_HASH, payload)
+            .unwrap();
+        assert!(path.exists());
+
+        // Valid load succeeds
+        let loaded =
+            DerivedSnapshotCache::load_validated(dir.path(), 42, DERIVED_SCHEMA_HASH).unwrap();
+        assert_eq!(loaded.as_deref(), Some(payload.as_slice()));
+
+        // Schema hash mismatch triggers clean None fallback
+        assert_eq!(
+            DerivedSnapshotCache::load_validated(dir.path(), 42, 0xDEAD_BEEF).unwrap(),
+            None
+        );
+
+        // Revision mismatch triggers clean None fallback
+        assert_eq!(
+            DerivedSnapshotCache::load_validated(dir.path(), 43, DERIVED_SCHEMA_HASH).unwrap(),
+            None
+        );
+
+        // Bit-flip corruption triggers BLAKE3 mismatch -> clean None fallback
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xFF;
+        std::fs::write(&path, &raw).unwrap();
+        assert_eq!(
+            DerivedSnapshotCache::load_validated(dir.path(), 42, DERIVED_SCHEMA_HASH).unwrap(),
+            None
+        );
     }
 }

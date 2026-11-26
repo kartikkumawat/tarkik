@@ -72,8 +72,6 @@ impl McpServer {
         method: &str,
         params: Option<&Value>,
     ) -> Result<Option<Value>, JsonRpcError> {
-        debug!("Dispatching MCP method: {}", method);
-
         match method {
             "initialize" => {
                 let init_result = InitializeResult {

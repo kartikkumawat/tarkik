@@ -19,6 +19,8 @@ tarkik-storage = { workspace = true }
 
 tree-sitter = { workspace = true }
 parking_lot = { workspace = true }
+foldhash = { workspace = true }
+memchr = { workspace = true }
 blake3 = { workspace = true }
 smallvec = { workspace = true }
 tracing = { workspace = true }

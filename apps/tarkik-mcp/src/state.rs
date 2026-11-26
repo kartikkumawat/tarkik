@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tarkik_context::{SearchDoc, SearchIndex};
 use tarkik_core::SymbolId;
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_language::LanguageRegistry;
@@ -29,8 +28,6 @@ pub struct McpState {
     pub storage: StorageEngine,
     /// Checkpoint snapshot metadata.
     pub snapshot_meta: SnapshotMetadata,
-    /// Tantivy BM25 Full-text and lexical search index.
-    pub search_index: Arc<SearchIndex>,
 }
 
 impl McpState {
@@ -81,47 +78,6 @@ impl McpState {
             .save_snapshot("HEAD", &graph)
             .context("Failed to save Zstandard checkpoint snapshot")?;
 
-        // Phase 8: Tantivy BM25 Search Indexing
-        let search_index = Arc::new(
-            SearchIndex::create_in_ram().context("Failed to initialize Tantivy search index")?,
-        );
-        let mut docs = Vec::new();
-        for f in &summary.files {
-            for sym_span in &f.semantic.symbols {
-                if let Some(record) = pipeline.symbol_table().get(sym_span.id) {
-                    let name = pipeline.interner().resolve(record.name).unwrap_or_default();
-                    let qname = pipeline
-                        .interner()
-                        .resolve(record.qualified_name)
-                        .unwrap_or_default();
-                    let code_tokens = format!(
-                        "{} {} {}",
-                        name,
-                        qname,
-                        record.signature.as_deref().unwrap_or("")
-                    );
-                    docs.push(SearchDoc {
-                        symbol_id: record.id,
-                        file_id: record.file_id,
-                        name: name.to_string(),
-                        qualified_name: qname.to_string(),
-                        kind: record.kind.as_str().to_string(),
-                        file_path: f.relative_path.clone(),
-                        docstring: record.docstring.clone(),
-                        signature: record.signature.clone(),
-                        code_tokens: Some(code_tokens),
-                        revision: f.revision.as_str().to_string(),
-                    });
-                }
-            }
-        }
-        search_index
-            .index_symbols_batch(&docs)
-            .context("Failed to batch index symbols into Tantivy")?;
-        search_index
-            .commit()
-            .context("Failed to commit Tantivy index")?;
-
         Ok(Self {
             root_path: root,
             registry,
@@ -131,7 +87,6 @@ impl McpState {
             cycles,
             storage,
             snapshot_meta,
-            search_index,
         })
     }
 }

@@ -17,6 +17,7 @@ tarkik-semantic.workspace = true
 tarkik-graph.workspace = true
 tarkik-context.workspace = true
 tarkik-impact.workspace = true
+tarkik-storage.workspace = true
 
 tree-sitter.workspace = true
 rayon.workspace = true
@@ -30,6 +31,12 @@ blake3.workspace = true
 notify.workspace = true
 ignore.workspace = true
 flate2.workspace = true
+tokio.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+http.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

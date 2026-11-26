@@ -22,6 +22,11 @@ enum CliAction {
     ProfileReport {
         log_path: Option<PathBuf>,
     },
+    TelemetryDump {
+        file_path: Option<PathBuf>,
+        top_slow: bool,
+        top_mem: bool,
+    },
     Audit {
         target_dir: Option<PathBuf>,
         json: bool,
@@ -211,10 +216,10 @@ where
                 return Ok(CliAction::Version);
             }
             if arg == "--log" {
-                log_path = Some(PathBuf::from(
-                    iter.next()
-                        .ok_or_else(|| anyhow::anyhow!("Missing path after --log"))?,
-                ));
+                log_path =
+                    Some(PathBuf::from(iter.next().ok_or_else(|| {
+                        anyhow::anyhow!("Missing path after --log")
+                    })?));
                 continue;
             }
             if let Some(val) = arg.strip_prefix("--log=") {
@@ -224,6 +229,58 @@ where
             bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
         }
         return Ok(CliAction::ProfileReport { log_path });
+    }
+
+    if iter.peek().map(String::as_str) == Some("telemetry") {
+        let _ = iter.next();
+        match iter.next().as_deref() {
+            Some("dump") => {
+                let mut file_path: Option<PathBuf> = None;
+                let mut top_slow = false;
+                let mut top_mem = false;
+                while let Some(arg) = iter.next() {
+                    if matches!(arg.as_str(), "-h" | "--help") {
+                        return Ok(CliAction::Help);
+                    }
+                    if matches!(arg.as_str(), "-V" | "--version") {
+                        return Ok(CliAction::Version);
+                    }
+                    if arg == "--top-slow" {
+                        top_slow = true;
+                        continue;
+                    }
+                    if arg == "--top-mem" {
+                        top_mem = true;
+                        continue;
+                    }
+                    if arg == "--file" {
+                        file_path = Some(PathBuf::from(take_flag_value("--file", None, &mut iter)?));
+                        continue;
+                    }
+                    if let Some(val) = arg.strip_prefix("--file=") {
+                        file_path = Some(PathBuf::from(take_flag_value("--file", Some(val), &mut iter)?));
+                        continue;
+                    }
+                    if arg.starts_with('-') {
+                        bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                    }
+                    if file_path.is_none() {
+                        file_path = Some(PathBuf::from(arg));
+                    } else {
+                        bail!("Unexpected positional argument '{arg}'. Run 'tarkik --help' for usage.");
+                    }
+                }
+                return Ok(CliAction::TelemetryDump {
+                    file_path,
+                    top_slow,
+                    top_mem,
+                });
+            }
+            Some("-h") | Some("--help") => return Ok(CliAction::Help),
+            Some("-V") | Some("--version") => return Ok(CliAction::Version),
+            Some(other) => bail!("Unknown telemetry subcommand '{other}'. Expected 'dump'."),
+            None => bail!("Missing telemetry subcommand. Usage: tarkik telemetry dump [--top-slow] [--top-mem]"),
+        }
     }
 
     if iter.peek().map(String::as_str) == Some("audit")
@@ -336,6 +393,7 @@ USAGE:
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--project] [--export-html <PATH>] [--export-md <PATH>]
   tarkik profile-report [--log <PATH>]
+  tarkik telemetry dump [--top-slow] [--top-mem] [--file <PATH>]
   tarkik --help | -h
   tarkik --version | -V
 
@@ -503,7 +561,11 @@ fn parse_iso8601_epoch(s: &str) -> Option<u64> {
         return None;
     }
 
-    let y = if month <= 2 { year.checked_sub(1)? } else { year };
+    let y = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
     let m = if month <= 2 { month + 9 } else { month - 3 };
     let era = y / 400;
     let yoe = y - era * 400;
@@ -682,7 +744,55 @@ fn run_profile_report(log_path: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+unsafe extern "C" fn ts_malloc(size: usize) -> *mut std::ffi::c_void {
+    // SAFETY: Forward Tree-sitter C allocation to mimalloc.
+    unsafe { libmimalloc_sys::mi_malloc(size) }
+}
+
+unsafe extern "C" fn ts_calloc(count: usize, size: usize) -> *mut std::ffi::c_void {
+    // SAFETY: Forward Tree-sitter C zero-initialized allocation to mimalloc.
+    unsafe { libmimalloc_sys::mi_calloc(count, size) }
+}
+
+unsafe extern "C" fn ts_realloc(ptr: *mut std::ffi::c_void, size: usize) -> *mut std::ffi::c_void {
+    // SAFETY: Forward Tree-sitter C reallocation to mimalloc.
+    unsafe { libmimalloc_sys::mi_realloc(ptr, size) }
+}
+
+unsafe extern "C" fn ts_free(ptr: *mut std::ffi::c_void) {
+    // SAFETY: Forward Tree-sitter C deallocation to mimalloc.
+    unsafe { libmimalloc_sys::mi_free(ptr) }
+}
+
+fn init_allocator() {
+    // SAFETY: Called on the first line of main() before any Tree-sitter Parser or Tree exists.
+    unsafe {
+        tree_sitter::set_allocator(
+            Some(ts_malloc),
+            Some(ts_calloc),
+            Some(ts_realloc),
+            Some(ts_free),
+        );
+        // `mi_option_purge_delay` = 15 in mimalloc's `mi_option_e` enum (between `eager_commit_delay` = 14 and `use_numa_nodes` = 16).
+        const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+        libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 100);
+    }
+}
+
+fn reclaim_mimalloc_pages() {
+    rayon::broadcast(|_| {
+        // SAFETY: Force-reclaim thread-local mimalloc segments across all Rayon workers.
+        unsafe { libmimalloc_sys::mi_collect(true) };
+    });
+    // SAFETY: Force-reclaim main-thread mimalloc segments.
+    unsafe { libmimalloc_sys::mi_collect(true) };
+}
+
 fn main() -> Result<()> {
+    init_allocator();
     let action = parse_args(env::args())?;
 
     match action {
@@ -695,6 +805,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         CliAction::ProfileReport { log_path } => run_profile_report(log_path),
+        CliAction::TelemetryDump {
+            file_path,
+            top_slow,
+            top_mem,
+        } => run_telemetry_dump(file_path, top_slow, top_mem),
         CliAction::Audit {
             target_dir,
             json,
@@ -765,6 +880,7 @@ fn run_pipeline(
     let summary = pipeline
         .ingest_repository(&target_dir)
         .context("failed to ingest repository")?;
+    reclaim_mimalloc_pages();
 
     // Phase 4: Graph Models & Call Graph Construction
     let graph_start = Instant::now();
@@ -1129,12 +1245,16 @@ fn run_ui(
 
     let target_dir = resolve_target_dir(target_dir_opt)?;
     let started = Instant::now();
-    let engine = ExplorerEngine::open(&target_dir, root_file.as_deref()).with_context(|| {
-        format!(
-            "failed to initialize Tarkik Explorer for {}",
-            target_dir.display()
-        )
-    })?;
+    let telemetry = tarkik_core::TelemetryRecorder::new(target_dir.join(".tarkik/telemetry.bin"), 256)
+        .ok()
+        .map(Arc::new);
+    let engine = ExplorerEngine::open_with_telemetry(&target_dir, root_file.as_deref(), telemetry)
+        .with_context(|| {
+            format!(
+                "failed to initialize Tarkik Explorer for {}",
+                target_dir.display()
+            )
+        })?;
     let overview = engine.get_overview();
     let active_root = overview.active_root_file.as_deref().unwrap_or("(auto)");
 
@@ -1234,6 +1354,55 @@ fn run_ui(
     loop {
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+fn format_telemetry_dump(
+    frames: &[tarkik_core::TelemetryFrame],
+    top_slow: bool,
+    top_mem: bool,
+    limit: usize,
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "Telemetry frames: {}", frames.len());
+    if frames.is_empty() {
+        return out;
+    }
+
+    let mut sorted = frames.to_vec();
+    if top_slow {
+        sorted.sort_by_key(|f| std::cmp::Reverse(f.duration_ns));
+        let _ = writeln!(out, "Mode: --top-slow (sorted by duration_ns desc)");
+    } else if top_mem {
+        sorted.sort_by_key(|f| std::cmp::Reverse((f.rss_bytes, f.commit_bytes)));
+        let _ = writeln!(out, "Mode: --top-mem (sorted by rss_bytes desc)");
+    } else {
+        let _ = writeln!(out, "Mode: chronological");
+    }
+
+    for (idx, f) in sorted.iter().take(limit).enumerate() {
+        let _ = writeln!(
+            out,
+            "[{idx:>2}] entity={} phase={} dur_ns={} rss_bytes={} commit_bytes={} faults={} cpu_ms={} flags={:#x}",
+            f.entity_id,
+            f.phase_id,
+            f.duration_ns,
+            f.rss_bytes,
+            f.commit_bytes,
+            f.page_faults,
+            f.cpu_ms,
+            f.flags
+        );
+    }
+    out
+}
+
+fn run_telemetry_dump(file_path: Option<PathBuf>, top_slow: bool, top_mem: bool) -> Result<()> {
+    let path = file_path.unwrap_or_else(|| PathBuf::from(".tarkik/telemetry.bin"));
+    let frames = tarkik_core::read_telemetry_frames(&path)
+        .with_context(|| format!("Failed to read telemetry file '{}'", path.display()))?;
+    print!("{}", format_telemetry_dump(&frames, top_slow, top_mem, 20));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1487,5 +1656,128 @@ mod tests {
         assert!(result.is_ok());
 
         let _ = std::fs::remove_file(test_log);
+    }
+
+    #[test]
+    fn test_reclaim_mimalloc_pages_across_rayon() {
+        use rayon::prelude::*;
+
+        // Allocate and drop transient buffers across Rayon worker threads
+        (0..64).into_par_iter().for_each(|_| {
+            let v: Vec<u8> = vec![42; 64 * 1024];
+            std::hint::black_box(&v);
+        });
+
+        // Reclaim dirty pages across all Rayon threads and main thread
+        reclaim_mimalloc_pages();
+
+        let metrics = tarkik_core::profiler::sample_process_metrics();
+        assert!(metrics.rss_bytes > 0);
+    }
+
+    #[test]
+    fn test_cli_telemetry_dump_args_and_formatting() {
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "telemetry", "dump"])).unwrap(),
+            CliAction::TelemetryDump {
+                file_path: None,
+                top_slow: false,
+                top_mem: false,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "telemetry",
+                "dump",
+                "--top-slow",
+                "--file",
+                "out.bin"
+            ]))
+            .unwrap(),
+            CliAction::TelemetryDump {
+                file_path: Some(PathBuf::from("out.bin")),
+                top_slow: true,
+                top_mem: false,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "telemetry",
+                "dump",
+                "--top-mem",
+                "--file=mem.bin"
+            ]))
+            .unwrap(),
+            CliAction::TelemetryDump {
+                file_path: Some(PathBuf::from("mem.bin")),
+                top_slow: false,
+                top_mem: true,
+            }
+        );
+        assert!(parse_args(to_args(&["tarkik", "telemetry"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "telemetry", "bogus"])).is_err());
+
+        // Write synthetic binary telemetry file and test --top-slow / --top-mem dump
+        let temp_dir = std::env::temp_dir();
+        let bin_path = temp_dir.join("test-tarkik-telemetry-dump.bin");
+        {
+            let rec = tarkik_core::TelemetryRecorder::new(&bin_path, 16).unwrap();
+            rec.record(tarkik_core::TelemetryFrame {
+                timestamp_ns: 1,
+                duration_ns: 100,
+                entity_id: 11,
+                rss_bytes: 5_000_000,
+                commit_bytes: 6_000_000,
+                page_faults: 1,
+                cpu_ms: 1,
+                phase_id: 1,
+                flags: 0,
+                _pad: 0,
+            });
+            rec.record(tarkik_core::TelemetryFrame {
+                timestamp_ns: 2,
+                duration_ns: 9_000,
+                entity_id: 22,
+                rss_bytes: 1_000_000,
+                commit_bytes: 2_000_000,
+                page_faults: 2,
+                cpu_ms: 2,
+                phase_id: 2,
+                flags: 0,
+                _pad: 0,
+            });
+            rec.record(tarkik_core::TelemetryFrame {
+                timestamp_ns: 3,
+                duration_ns: 500,
+                entity_id: 33,
+                rss_bytes: 9_000_000,
+                commit_bytes: 10_000_000,
+                page_faults: 3,
+                cpu_ms: 3,
+                phase_id: 3,
+                flags: 0,
+                _pad: 0,
+            });
+        }
+
+        let frames = tarkik_core::read_telemetry_frames(&bin_path).unwrap();
+        assert_eq!(frames.len(), 3);
+
+        let slow_out = format_telemetry_dump(&frames, true, false, 10);
+        assert!(slow_out.contains("Mode: --top-slow"));
+        let first_slow_line = slow_out.lines().nth(2).unwrap();
+        assert!(first_slow_line.contains("entity=22") && first_slow_line.contains("dur_ns=9000"));
+
+        let mem_out = format_telemetry_dump(&frames, false, true, 10);
+        assert!(mem_out.contains("Mode: --top-mem"));
+        let first_mem_line = mem_out.lines().nth(2).unwrap();
+        assert!(
+            first_mem_line.contains("entity=33") && first_mem_line.contains("rss_bytes=9000000")
+        );
+
+        assert!(run_telemetry_dump(Some(bin_path.clone()), true, false).is_ok());
+        let _ = std::fs::remove_file(bin_path);
     }
 }

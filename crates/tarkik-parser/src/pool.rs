@@ -1,70 +1,111 @@
-//! Thread-safe pool of reusable Tree-sitter parsers.
+//! Thread-local reusable Tree-sitter parser pool.
 //!
-//! Avoids per-file parser allocation overhead in multi-core Rayon workloads
-//! and ensures thread-safety under Python 3.13+ Free-Threaded (PEP 703) environments.
+//! Maintains at most **1 `tree_sitter::Parser` per worker thread** (`set_language` + `reset()`),
+//! eliminating mutex contention and per-language parser allocation overhead in Rayon workloads
+//! and Python 3.13+ Free-Threaded (PEP 703) environments.
 
-use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::cell::RefCell;
 use std::sync::Arc;
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
+use tree_sitter::Parser;
 
 use crate::error::{ParserError, ParserResult};
 use crate::parser::{ParsedFile, TarkikParser};
 
-/// Thread-safe pool of reusable `TarkikParser` instances indexed by language.
+struct ThreadLocalParserState {
+    parser: Option<Parser>,
+    current_lang: Option<SupportedLanguage>,
+}
+
+thread_local! {
+    static THREAD_PARSER: RefCell<ThreadLocalParserState> = const {
+        RefCell::new(ThreadLocalParserState {
+            parser: None,
+            current_lang: None,
+        })
+    };
+}
+
+/// Thread-safe registry-backed parser pool using 1 `thread_local!` `Parser` per worker thread.
 pub struct ParserPool {
     registry: Arc<LanguageRegistry>,
-    pools: HashMap<SupportedLanguage, Mutex<Vec<TarkikParser>>>,
 }
 
 impl ParserPool {
-    /// Initializes a new parser pool with support for all languages in the registry.
+    /// Initializes a new parser pool backed by the given language registry.
     pub fn new(registry: Arc<LanguageRegistry>) -> Self {
-        let pools = registry
-            .supported_languages()
-            .into_iter()
-            .map(|lang| (lang, Mutex::new(Vec::new())))
-            .collect();
-
-        Self { registry, pools }
+        Self { registry }
     }
 
-    /// Acquires a parser for the requested language from the pool or allocates a new one,
-    /// invokes the closure `f`, and automatically returns the parser to the pool when done.
+    /// Acquires the current thread's `tree_sitter::Parser`, switches language if needed,
+    /// resets parser state, invokes `f`, and restores the parser to thread-local storage.
     pub fn with_parser<R>(
         &self,
         lang: SupportedLanguage,
         f: impl FnOnce(&mut TarkikParser) -> R,
     ) -> ParserResult<R> {
-        let pool = self
-            .pools
-            .get(&lang)
+        let adapter = self
+            .registry
+            .get(lang)
             .ok_or_else(|| ParserError::UnsupportedLanguage(lang.to_string()))?;
 
-        let mut parser = {
-            let mut guard = pool.lock();
-            guard.pop()
-        }
-        .map(Ok)
-        .unwrap_or_else(|| {
-            let adapter = self
-                .registry
-                .get(lang)
-                .ok_or_else(|| ParserError::UnsupportedLanguage(lang.to_string()))?;
-            TarkikParser::new(adapter)
-        })?;
+        let (ts_parser, prev_lang) = THREAD_PARSER
+            .try_with(|cell| {
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    (state.parser.take(), state.current_lang.take())
+                } else {
+                    (None, None)
+                }
+            })
+            .unwrap_or((None, None));
 
-        let result = f(&mut parser);
+        let has_existing_parser = ts_parser.is_some();
+        let mut parser = ts_parser.unwrap_or_else(Parser::new);
+        parser.reset();
 
-        {
-            let mut guard = pool.lock();
-            guard.push(parser);
+        if !has_existing_parser || prev_lang != Some(lang) {
+            let ts_lang = adapter.tree_sitter_language();
+            parser
+                .set_language(&ts_lang)
+                .map_err(|e| ParserError::GrammarInitError(e.to_string()))?;
         }
+
+        let tarkik_parser = TarkikParser::from_parser(adapter, parser);
+
+        struct RestoreGuard {
+            tarkik_parser: Option<TarkikParser>,
+            lang: SupportedLanguage,
+        }
+
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                if let Some(tp) = self.tarkik_parser.take() {
+                    let mut parser = tp.into_parser();
+                    parser.reset();
+                    let lang = self.lang;
+                    let _ = THREAD_PARSER.try_with(|cell| {
+                        if let Ok(mut state) = cell.try_borrow_mut() {
+                            state.parser = Some(parser);
+                            state.current_lang = Some(lang);
+                        }
+                    });
+                }
+            }
+        }
+
+        let mut guard = RestoreGuard {
+            tarkik_parser: Some(tarkik_parser),
+            lang,
+        };
+        let result = f(guard
+            .tarkik_parser
+            .as_mut()
+            .expect("tarkik_parser present in RestoreGuard"));
 
         Ok(result)
     }
 
-    /// Helper that parses a source code string using a pooled parser.
+    /// Helper that parses a source code string using the thread-local parser.
     pub fn parse_source(&self, lang: SupportedLanguage, source: &str) -> ParserResult<ParsedFile> {
         self.with_parser(lang, |parser| parser.parse(source))?
     }
@@ -88,5 +129,61 @@ mod tests {
         let parsed2 = pool.parse_source(SupportedLanguage::Python, code2).unwrap();
         assert_eq!(parsed2.declarations.len(), 1);
         assert_eq!(parsed2.declarations[0].name, "second");
+    }
+
+    #[test]
+    fn test_parser_pool_switches_languages_on_same_thread() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+
+        let py = pool
+            .parse_source(SupportedLanguage::Python, "def py_fn(): pass")
+            .unwrap();
+        assert_eq!(py.declarations.len(), 1);
+        assert_eq!(py.declarations[0].name, "py_fn");
+
+        let rs = pool
+            .parse_source(SupportedLanguage::Rust, "fn rs_fn() {}")
+            .unwrap();
+        assert_eq!(rs.declarations.len(), 1);
+        assert_eq!(rs.declarations[0].name, "rs_fn");
+
+        let py2 = pool
+            .parse_source(SupportedLanguage::Python, "def py_fn2(): pass")
+            .unwrap();
+        assert_eq!(py2.declarations.len(), 1);
+        assert_eq!(py2.declarations[0].name, "py_fn2");
+    }
+
+    #[test]
+    fn test_parser_pool_stale_lang_and_reentrant_safety() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+
+        // Simulate stale `current_lang` with missing `parser`
+        THREAD_PARSER.with(|cell| {
+            let mut state = cell.borrow_mut();
+            state.parser = None;
+            state.current_lang = Some(SupportedLanguage::Rust);
+        });
+
+        let rs = pool
+            .parse_source(SupportedLanguage::Rust, "fn recovered() {}")
+            .unwrap();
+        assert_eq!(rs.declarations.len(), 1);
+        assert_eq!(rs.declarations[0].name, "recovered");
+
+        // Re-entrant `with_parser` call on the same thread
+        let nested = pool
+            .with_parser(SupportedLanguage::Rust, |outer| {
+                let inner = pool
+                    .parse_source(SupportedLanguage::Python, "def inner_py(): pass")
+                    .unwrap();
+                let outer_res = outer.parse("fn outer_rs() {}").unwrap();
+                (inner, outer_res)
+            })
+            .unwrap();
+        assert_eq!(nested.0.declarations[0].name, "inner_py");
+        assert_eq!(nested.1.declarations[0].name, "outer_rs");
     }
 }
