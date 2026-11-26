@@ -1,10 +1,10 @@
 //! Production Observability, Structured Logging, Secret Redaction, and Runtime Metrics.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use serde::{Deserialize, Serialize};
 
 /// Configurable operating profiles for logging and observability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -37,8 +37,15 @@ impl SecretRedactor {
         let mut output = input.to_string();
 
         let sensitive_keywords = [
-            "password", "secret", "token", "api_key", "apikey",
-            "private_key", "bearer", "authorization", "credential",
+            "password",
+            "secret",
+            "token",
+            "api_key",
+            "apikey",
+            "private_key",
+            "bearer",
+            "authorization",
+            "credential",
         ];
 
         let lower = output.to_ascii_lowercase();
@@ -253,6 +260,440 @@ impl HealthMonitor {
     }
 }
 
+// ── Phase 3: Attributed 64B Diagnostic Telemetry ─────────────────────────────
+
+use crossbeam_utils::CachePadded;
+use std::cell::UnsafeCell;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::mem::MaybeUninit;
+use std::path::Path;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// Magic bytes for binary telemetry files (`"TKTF"`).
+pub const TELEMETRY_MAGIC: [u8; 4] = *b"TKTF";
+/// Binary telemetry format version.
+pub const TELEMETRY_VERSION: u16 = 1;
+/// Little-endian marker in the binary telemetry header.
+pub const TELEMETRY_ENDIAN_LE: u16 = 1;
+
+/// Telemetry phase ID: cold repository indexing.
+pub const TELEMETRY_PHASE_COLD_INDEX: u32 = 1;
+/// Telemetry phase ID: incremental filesystem watch refresh.
+pub const TELEMETRY_PHASE_WATCH_REFRESH: u32 = 2;
+/// Telemetry phase ID: HTTP/SSE request handling.
+pub const TELEMETRY_PHASE_HTTP_SERVE: u32 = 3;
+
+/// 64-byte cache-line-aligned diagnostic telemetry frame with zero implicit padding.
+#[repr(C, align(64))]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TelemetryFrame {
+    /// Monotonic timestamp in nanoseconds.
+    pub timestamp_ns: u64,
+    /// Measured operation duration in nanoseconds.
+    pub duration_ns: u64,
+    /// Attributed entity identifier (e.g. `SymbolId`, `FileId`, or span ID).
+    pub entity_id: u64,
+    /// Resident Set Size in bytes at sample/record time.
+    pub rss_bytes: u64,
+    /// Committed virtual memory in bytes.
+    pub commit_bytes: u64,
+    /// Cumulative page faults.
+    pub page_faults: u64,
+    /// Cumulative process CPU time in milliseconds.
+    pub cpu_ms: u64,
+    /// Pipeline phase identifier.
+    pub phase_id: u32,
+    /// Bitflags for frame attributes.
+    pub flags: u16,
+    /// Explicit padding to 64 bytes (zero implicit padding).
+    pub _pad: u16,
+}
+
+const _: () = assert!(std::mem::size_of::<TelemetryFrame>() == 64);
+const _: () = assert!(std::mem::align_of::<TelemetryFrame>() == 64);
+
+impl TelemetryFrame {
+    /// Encodes the 64-byte frame in explicit little-endian byte order.
+    #[inline]
+    pub fn to_le_bytes(&self) -> [u8; 64] {
+        let mut buf = [0u8; 64];
+        buf[0..8].copy_from_slice(&self.timestamp_ns.to_le_bytes());
+        buf[8..16].copy_from_slice(&self.duration_ns.to_le_bytes());
+        buf[16..24].copy_from_slice(&self.entity_id.to_le_bytes());
+        buf[24..32].copy_from_slice(&self.rss_bytes.to_le_bytes());
+        buf[32..40].copy_from_slice(&self.commit_bytes.to_le_bytes());
+        buf[40..48].copy_from_slice(&self.page_faults.to_le_bytes());
+        buf[48..56].copy_from_slice(&self.cpu_ms.to_le_bytes());
+        buf[56..60].copy_from_slice(&self.phase_id.to_le_bytes());
+        buf[60..62].copy_from_slice(&self.flags.to_le_bytes());
+        buf[62..64].copy_from_slice(&0u16.to_le_bytes());
+        buf
+    }
+
+    /// Decodes a 64-byte little-endian frame.
+    #[inline]
+    pub fn from_le_bytes(buf: &[u8; 64]) -> Self {
+        Self {
+            timestamp_ns: u64::from_le_bytes(buf[0..8].try_into().unwrap()),
+            duration_ns: u64::from_le_bytes(buf[8..16].try_into().unwrap()),
+            entity_id: u64::from_le_bytes(buf[16..24].try_into().unwrap()),
+            rss_bytes: u64::from_le_bytes(buf[24..32].try_into().unwrap()),
+            commit_bytes: u64::from_le_bytes(buf[32..40].try_into().unwrap()),
+            page_faults: u64::from_le_bytes(buf[40..48].try_into().unwrap()),
+            cpu_ms: u64::from_le_bytes(buf[48..56].try_into().unwrap()),
+            phase_id: u32::from_le_bytes(buf[56..60].try_into().unwrap()),
+            flags: u16::from_le_bytes(buf[60..62].try_into().unwrap()),
+            _pad: u16::from_le_bytes(buf[62..64].try_into().unwrap()),
+        }
+    }
+}
+
+struct RingSlot<T> {
+    sequence: AtomicUsize,
+    value: UnsafeCell<MaybeUninit<T>>,
+}
+
+/// Bounded lock-free MPMC ring queue (Vyukov algorithm).
+pub struct BoundedRingQueue<T> {
+    head: CachePadded<AtomicUsize>,
+    tail: CachePadded<AtomicUsize>,
+    capacity: usize,
+    slots: Box<[RingSlot<T>]>,
+}
+
+// SAFETY: `BoundedRingQueue` synchronizes slot ownership atomically via `sequence`
+// and transfers `T: Send` values between producer and consumer threads.
+#[allow(unsafe_code)]
+unsafe impl<T: Send> Send for BoundedRingQueue<T> {}
+// SAFETY: Same as `Send`; all concurrent mutations are synchronized via atomic CAS on head/tail/sequence.
+#[allow(unsafe_code)]
+unsafe impl<T: Send> Sync for BoundedRingQueue<T> {}
+
+/// Alias matching the `ArrayQueue` name from the architecture specification.
+pub type ArrayQueue<T> = BoundedRingQueue<T>;
+
+impl<T> BoundedRingQueue<T> {
+    /// Creates a new bounded lock-free MPMC queue with `capacity` (minimum 2).
+    ///
+    /// Vyukov's sequence protocol requires `capacity >= 2` so that `pos + 1`
+    /// (written by `push`) is distinct from `pos + capacity` (written by `pop`).
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(2);
+        let mut slots = Vec::with_capacity(cap);
+        for i in 0..cap {
+            slots.push(RingSlot {
+                sequence: AtomicUsize::new(i),
+                value: UnsafeCell::new(MaybeUninit::uninit()),
+            });
+        }
+        Self {
+            head: CachePadded::new(AtomicUsize::new(0)),
+            tail: CachePadded::new(AtomicUsize::new(0)),
+            capacity: cap,
+            slots: slots.into_boxed_slice(),
+        }
+    }
+
+    /// Returns the fixed capacity of the queue.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns the approximate number of elements currently queued.
+    #[inline]
+    pub fn len(&self) -> usize {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Relaxed);
+        tail.saturating_sub(head).min(self.capacity)
+    }
+
+    /// Returns `true` if the queue appears empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Attempts to push `value` without blocking. Returns `Err(value)` if full.
+    #[allow(unsafe_code)]
+    pub fn push(&self, value: T) -> Result<(), T> {
+        let mut pos = self.tail.load(Ordering::Relaxed);
+        loop {
+            let slot = &self.slots[pos % self.capacity];
+            let seq = slot.sequence.load(Ordering::Acquire);
+            let diff = seq as isize - pos as isize;
+            if diff == 0 {
+                match self.tail.compare_exchange_weak(
+                    pos,
+                    pos.wrapping_add(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        // SAFETY: `seq == pos` and we won the `tail` CAS, so we have exclusive write access to this slot.
+                        unsafe {
+                            (*slot.value.get()).write(value);
+                        }
+                        slot.sequence.store(pos.wrapping_add(1), Ordering::Release);
+                        return Ok(());
+                    }
+                    Err(next) => pos = next,
+                }
+            } else if diff < 0 {
+                return Err(value);
+            } else {
+                pos = self.tail.load(Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Attempts to pop an element without blocking. Returns `None` if empty.
+    #[allow(unsafe_code)]
+    pub fn pop(&self) -> Option<T> {
+        let mut pos = self.head.load(Ordering::Relaxed);
+        loop {
+            let slot = &self.slots[pos % self.capacity];
+            let seq = slot.sequence.load(Ordering::Acquire);
+            let diff = seq as isize - pos.wrapping_add(1) as isize;
+            if diff == 0 {
+                match self.head.compare_exchange_weak(
+                    pos,
+                    pos.wrapping_add(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        // SAFETY: `seq == pos + 1` and we won the `head` CAS, so we have exclusive read ownership.
+                        let val = unsafe { (*slot.value.get()).assume_init_read() };
+                        slot.sequence
+                            .store(pos.wrapping_add(self.capacity), Ordering::Release);
+                        return Some(val);
+                    }
+                    Err(next) => pos = next,
+                }
+            } else if diff < 0 {
+                return None;
+            } else {
+                pos = self.head.load(Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl<T> Drop for BoundedRingQueue<T> {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        while self.pop().is_some() {}
+    }
+}
+
+/// Cache-line-padded atomic counters updated by the 100 ms background sampler and producers.
+#[derive(Debug, Default)]
+pub struct TelemetryCounters {
+    /// Total frames dropped due to bounded queue saturation.
+    pub dropped_frames: CachePadded<AtomicU64>,
+    /// Most recently sampled RSS in bytes (`/proc/self/statm` + `mi_process_info`).
+    pub sampled_rss_bytes: CachePadded<AtomicU64>,
+    /// Most recently sampled commit in bytes (`mi_process_info`).
+    pub sampled_commit_bytes: CachePadded<AtomicU64>,
+    /// Most recently sampled cumulative CPU time in milliseconds.
+    pub sampled_cpu_ms: CachePadded<AtomicU64>,
+    /// Most recently sampled cumulative page faults.
+    pub sampled_page_faults: CachePadded<AtomicU64>,
+}
+
+impl TelemetryCounters {
+    /// Samples process metrics in O(1) and updates the cache-padded atomic counters.
+    pub fn update_from_process_metrics(&self) {
+        let m = crate::profiler::sample_process_metrics();
+        self.sampled_rss_bytes.store(m.rss_bytes, Ordering::Relaxed);
+        self.sampled_commit_bytes
+            .store(m.commit_bytes, Ordering::Relaxed);
+        self.sampled_cpu_ms.store(
+            m.user_msecs.saturating_add(m.system_msecs),
+            Ordering::Relaxed,
+        );
+        self.sampled_page_faults
+            .store(m.page_faults, Ordering::Relaxed);
+    }
+}
+
+/// Writes the 8-byte binary telemetry header `(magic, version, endianness)`.
+pub fn write_telemetry_header<W: Write>(writer: &mut W) -> io::Result<()> {
+    writer.write_all(&TELEMETRY_MAGIC)?;
+    writer.write_all(&TELEMETRY_VERSION.to_le_bytes())?;
+    writer.write_all(&TELEMETRY_ENDIAN_LE.to_le_bytes())?;
+    Ok(())
+}
+
+/// Reads and validates the 8-byte binary telemetry header `(magic, version, endianness)`.
+pub fn read_telemetry_header<R: Read>(reader: &mut R) -> io::Result<(u16, u16)> {
+    let mut hdr = [0u8; 8];
+    reader.read_exact(&mut hdr)?;
+    if hdr[0..4] != TELEMETRY_MAGIC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid telemetry magic header",
+        ));
+    }
+    let version = u16::from_le_bytes([hdr[4], hdr[5]]);
+    let endianness = u16::from_le_bytes([hdr[6], hdr[7]]);
+    if version != TELEMETRY_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Unsupported telemetry version: {version}"),
+        ));
+    }
+    if endianness != TELEMETRY_ENDIAN_LE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Unsupported telemetry endianness: {endianness}"),
+        ));
+    }
+    Ok((version, endianness))
+}
+
+/// Reads all 64-byte `TelemetryFrame` records from a binary telemetry file.
+pub fn read_telemetry_frames(path: &Path) -> io::Result<Vec<TelemetryFrame>> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let _ = read_telemetry_header(&mut reader)?;
+    let mut frames = Vec::new();
+    let mut buf = [0u8; 64];
+    loop {
+        match reader.read_exact(&mut buf) {
+            Ok(()) => frames.push(TelemetryFrame::from_le_bytes(&buf)),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(frames)
+}
+
+/// Non-blocking telemetry recorder with a parked background flusher thread and 100 ms sampler.
+pub struct TelemetryRecorder {
+    queue: Arc<ArrayQueue<TelemetryFrame>>,
+    counters: Arc<TelemetryCounters>,
+    wake_flag: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    flusher: Option<JoinHandle<()>>,
+}
+
+impl TelemetryRecorder {
+    /// Starts a new `TelemetryRecorder` writing binary frames to `path`.
+    pub fn new(path: impl AsRef<Path>, queue_capacity: usize) -> io::Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let file = File::create(path)?;
+        let mut writer = BufWriter::new(file);
+        write_telemetry_header(&mut writer)?;
+        writer.flush()?;
+
+        let queue: Arc<ArrayQueue<TelemetryFrame>> = Arc::new(ArrayQueue::new(queue_capacity));
+        let counters = Arc::new(TelemetryCounters::default());
+        counters.update_from_process_metrics();
+        let wake_flag = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        let q = Arc::clone(&queue);
+        let c = Arc::clone(&counters);
+        let wf = Arc::clone(&wake_flag);
+        let sd = Arc::clone(&shutdown);
+
+        let flusher = thread::Builder::new()
+            .name("tarkik-telemetry-flusher".to_string())
+            .spawn(move || {
+                let mut last_sample = Instant::now();
+                loop {
+                    thread::park_timeout(Duration::from_millis(50));
+                    wf.store(false, Ordering::Release);
+
+                    if last_sample.elapsed() >= Duration::from_millis(100) {
+                        c.update_from_process_metrics();
+                        last_sample = Instant::now();
+                    }
+
+                    let mut wrote = false;
+                    while let Some(frame) = q.pop() {
+                        let _ = writer.write_all(&frame.to_le_bytes());
+                        wrote = true;
+                    }
+                    if wrote {
+                        let _ = writer.flush();
+                    }
+
+                    if sd.load(Ordering::Acquire) {
+                        while let Some(frame) = q.pop() {
+                            let _ = writer.write_all(&frame.to_le_bytes());
+                        }
+                        let _ = writer.flush();
+                        break;
+                    }
+                }
+            })?;
+
+        Ok(Self {
+            queue,
+            counters,
+            wake_flag,
+            shutdown,
+            flusher: Some(flusher),
+        })
+    }
+
+    /// Enqueues a telemetry frame without blocking. Increments `dropped_frames` if full.
+    pub fn record(&self, mut frame: TelemetryFrame) {
+        if frame.rss_bytes == 0 {
+            frame.rss_bytes = self.counters.sampled_rss_bytes.load(Ordering::Relaxed);
+        }
+        if frame.commit_bytes == 0 {
+            frame.commit_bytes = self.counters.sampled_commit_bytes.load(Ordering::Relaxed);
+        }
+        if frame.page_faults == 0 {
+            frame.page_faults = self.counters.sampled_page_faults.load(Ordering::Relaxed);
+        }
+        if frame.cpu_ms == 0 {
+            frame.cpu_ms = self.counters.sampled_cpu_ms.load(Ordering::Relaxed);
+        }
+
+        if self.queue.push(frame).is_err() {
+            self.counters.dropped_frames.fetch_add(1, Ordering::Relaxed);
+        } else if self.queue.len() * 2 >= self.queue.capacity()
+            && !self.wake_flag.swap(true, Ordering::AcqRel)
+        {
+            if let Some(ref handle) = self.flusher {
+                handle.thread().unpark();
+            }
+        }
+    }
+
+    /// Returns the total number of frames dropped due to queue saturation.
+    pub fn dropped_frames(&self) -> u64 {
+        self.counters.dropped_frames.load(Ordering::Relaxed)
+    }
+
+    /// Returns a reference to the cache-padded atomic counters.
+    pub fn counters(&self) -> &TelemetryCounters {
+        &self.counters
+    }
+}
+
+impl Drop for TelemetryRecorder {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = self.flusher.take() {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,16 +739,40 @@ mod tests {
     fn test_secret_redactor_fuzzy_matrix() {
         let cases = [
             ("", ""),
-            ("No secrets here, just regular logs", "No secrets here, just regular logs"),
+            (
+                "No secrets here, just regular logs",
+                "No secrets here, just regular logs",
+            ),
             ("api_key=12345", "api_key=[REDACTED]"),
             ("api_key: 12345", "api_key: [REDACTED]"),
-            ("apikey=sk_live_abc123; next_param=42", "apikey=[REDACTED]; next_param=42"),
-            ("password: secret_pass, other: safe", "password: [REDACTED], other: safe"),
-            ("bearer: eyJhbGciOiJIUzI1NiJ9\nline2", "bearer: [REDACTED]\nline2"),
-            ("credential=super_secret&user=alice", "credential=[REDACTED]&user=alice"),
-            ("private_key: -----BEGIN_KEY----- end", "private_key: [REDACTED] end"),
-            ("Multiple: token=tok1; password: pw2; apikey=k3", "Multiple: token=[REDACTED]; password: [REDACTED]; apikey=[REDACTED]"),
-            ("Special unicode 🚀 token=emoji_secret_123 🌟", "Special unicode 🚀 token=[REDACTED] 🌟"),
+            (
+                "apikey=sk_live_abc123; next_param=42",
+                "apikey=[REDACTED]; next_param=42",
+            ),
+            (
+                "password: secret_pass, other: safe",
+                "password: [REDACTED], other: safe",
+            ),
+            (
+                "bearer: eyJhbGciOiJIUzI1NiJ9\nline2",
+                "bearer: [REDACTED]\nline2",
+            ),
+            (
+                "credential=super_secret&user=alice",
+                "credential=[REDACTED]&user=alice",
+            ),
+            (
+                "private_key: -----BEGIN_KEY----- end",
+                "private_key: [REDACTED] end",
+            ),
+            (
+                "Multiple: token=tok1; password: pw2; apikey=k3",
+                "Multiple: token=[REDACTED]; password: [REDACTED]; apikey=[REDACTED]",
+            ),
+            (
+                "Special unicode 🚀 token=emoji_secret_123 🌟",
+                "Special unicode 🚀 token=[REDACTED] 🌟",
+            ),
         ];
 
         for (input, _expected) in cases {
@@ -356,5 +821,162 @@ mod tests {
         assert_eq!(snap.total_errors, 20_000);
         assert_eq!(snap.active_tasks, 0);
         assert_eq!(snap.cache_hit_ratio, 0.5);
+    }
+
+    #[test]
+    fn test_telemetry_frame_size_align_and_roundtrip() {
+        assert_eq!(std::mem::size_of::<TelemetryFrame>(), 64);
+        assert_eq!(std::mem::align_of::<TelemetryFrame>(), 64);
+
+        let frame = TelemetryFrame {
+            timestamp_ns: 123_456_789,
+            duration_ns: 42_000,
+            entity_id: 9876543210,
+            rss_bytes: 32 * 1024 * 1024,
+            commit_bytes: 40 * 1024 * 1024,
+            page_faults: 17,
+            cpu_ms: 55,
+            phase_id: 3,
+            flags: 0x0A0B,
+            _pad: 0,
+        };
+        let bytes = frame.to_le_bytes();
+        let decoded = TelemetryFrame::from_le_bytes(&bytes);
+        assert_eq!(frame, decoded);
+    }
+
+    #[test]
+    fn test_telemetry_clean_drop_flush_and_idle_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.bin");
+
+        let start_metrics = crate::profiler::sample_process_metrics();
+        let start_cpu = start_metrics.user_msecs + start_metrics.system_msecs;
+
+        {
+            let rec = TelemetryRecorder::new(&path, 64).unwrap();
+            // Sleep 220ms idle to verify 100ms sampler updates and idle CPU stays ~0%
+            std::thread::sleep(Duration::from_millis(220));
+            assert!(rec.counters().sampled_rss_bytes.load(Ordering::Relaxed) > 0);
+
+            for i in 0..25u64 {
+                rec.record(TelemetryFrame {
+                    timestamp_ns: 1000 + i,
+                    duration_ns: (i + 1) * 100,
+                    entity_id: 500 + i,
+                    phase_id: 1,
+                    flags: 0,
+                    ..Default::default()
+                });
+            }
+            // Drop triggers shutdown + unpark + full drain/flush
+        }
+
+        let end_metrics = crate::profiler::sample_process_metrics();
+        let end_cpu = end_metrics.user_msecs + end_metrics.system_msecs;
+        // Idle parked thread should consume negligible CPU over 220ms
+        assert!(
+            end_cpu.saturating_sub(start_cpu) < 100,
+            "Idle telemetry flusher consumed too much CPU: {}ms",
+            end_cpu.saturating_sub(start_cpu)
+        );
+
+        let frames = read_telemetry_frames(&path).unwrap();
+        assert_eq!(frames.len(), 25);
+        for (i, f) in frames.iter().enumerate() {
+            assert_eq!(f.entity_id, 500 + i as u64);
+            assert_eq!(f.duration_ns, (i as u64 + 1) * 100);
+        }
+    }
+
+    #[test]
+    fn test_telemetry_dropped_frames_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overflow.bin");
+
+        // Tiny queue capacity of 2; burst 500 frames rapidly so queue saturates
+        let rec = TelemetryRecorder::new(&path, 2).unwrap();
+        for i in 0..500u64 {
+            rec.record(TelemetryFrame {
+                timestamp_ns: i,
+                duration_ns: i,
+                entity_id: i,
+                rss_bytes: 1024,
+                commit_bytes: 2048,
+                page_faults: 1,
+                cpu_ms: 1,
+                phase_id: 2,
+                flags: 0,
+                _pad: 0,
+            });
+        }
+        assert!(
+            rec.dropped_frames() > 0,
+            "Expected dropped_frames > 0 on tiny queue burst"
+        );
+    }
+
+    #[test]
+    fn test_bounded_ring_queue_mpmc_wraparound_stress() {
+        for &requested_cap in &[1usize, 3, 16] {
+            let queue = Arc::new(BoundedRingQueue::<u64>::new(requested_cap));
+            assert!(queue.capacity() >= 2);
+
+            const PRODUCERS: usize = 4;
+            const ITEMS_PER_PRODUCER: usize = 2_000;
+            const TOTAL: usize = PRODUCERS * ITEMS_PER_PRODUCER;
+
+            let produced_done = Arc::new(AtomicUsize::new(0));
+            let consumed_count = Arc::new(AtomicUsize::new(0));
+            let consumed_sum = Arc::new(AtomicU64::new(0));
+
+            let mut handles = Vec::new();
+            for p in 0..PRODUCERS {
+                let q = Arc::clone(&queue);
+                let done = Arc::clone(&produced_done);
+                handles.push(std::thread::spawn(move || {
+                    for i in 0..ITEMS_PER_PRODUCER {
+                        let val = (p * ITEMS_PER_PRODUCER + i + 1) as u64;
+                        let mut v = val;
+                        while let Err(returned) = q.push(v) {
+                            v = returned;
+                            std::thread::yield_now();
+                        }
+                    }
+                    done.fetch_add(1, Ordering::Release);
+                }));
+            }
+
+            for _ in 0..2 {
+                let q = Arc::clone(&queue);
+                let done = Arc::clone(&produced_done);
+                let cnt = Arc::clone(&consumed_count);
+                let sum = Arc::clone(&consumed_sum);
+                handles.push(std::thread::spawn(move || loop {
+                    if let Some(v) = q.pop() {
+                        cnt.fetch_add(1, Ordering::Relaxed);
+                        sum.fetch_add(v, Ordering::Relaxed);
+                    } else if done.load(Ordering::Acquire) == PRODUCERS && q.is_empty() {
+                        break;
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }));
+            }
+
+            for h in handles {
+                h.join().unwrap();
+            }
+
+            // Drain any remaining items if a consumer exited on an approximate `is_empty()` race
+            while let Some(v) = queue.pop() {
+                consumed_count.fetch_add(1, Ordering::Relaxed);
+                consumed_sum.fetch_add(v, Ordering::Relaxed);
+            }
+
+            let expected_sum = (TOTAL as u64) * ((TOTAL as u64) + 1) / 2;
+            assert_eq!(consumed_count.load(Ordering::Relaxed), TOTAL);
+            assert_eq!(consumed_sum.load(Ordering::Relaxed), expected_sum);
+        }
     }
 }

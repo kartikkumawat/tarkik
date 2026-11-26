@@ -776,10 +776,34 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         .clamp(1, 4) as usize;
 
     let mut needed_paths = std::collections::HashSet::new();
-    if let Ok(docs) = state.search_index.search(query_str, 20) {
-        for d in docs {
-            needed_paths.insert(d.file_path);
+    let fts_hits = state
+        .storage
+        .search_symbols(query_str, 25)
+        .unwrap_or_default();
+    let mut search_results = Vec::with_capacity(fts_hits.len());
+    for h in fts_hits {
+        let (file_path, revision) = state
+            .summary
+            .files
+            .iter()
+            .find(|f| f.semantic.file_id == h.file_id)
+            .map(|f| (f.relative_path.clone(), f.revision.as_str().to_string()))
+            .unwrap_or_default();
+        if !file_path.is_empty() {
+            needed_paths.insert(file_path.clone());
         }
+        search_results.push(tarkik_context::SearchResult {
+            symbol_id: h.symbol_id,
+            file_id: h.file_id,
+            name: h.name,
+            qualified_name: h.qualified_name,
+            kind: h.kind,
+            file_path,
+            docstring: None,
+            signature: None,
+            revision,
+            score: 1.0,
+        });
     }
     // Fallback: if search index found nothing, include top files from summary
     if needed_paths.is_empty() {
@@ -796,8 +820,8 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
     }
 
     let builder = ContextBundleBuilder::new(query_str, max_tokens).with_max_depth(max_depth);
-    let bundle = builder.build(
-        &state.search_index,
+    let bundle = builder.build_from_hits(
+        search_results,
         &state.graph,
         state.pipeline.symbol_table(),
         state.pipeline.interner(),

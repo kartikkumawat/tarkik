@@ -250,15 +250,6 @@ mod tests {
         let root = tree.root_node();
         let fn_node = root.child(0).unwrap();
 
-        let mut child_kinds = Vec::new();
-        let mut cursor = fn_node.walk();
-        for child in fn_node.children(&mut cursor) {
-            child_kinds.push((
-                child.kind().to_string(),
-                child.utf8_text(code.as_bytes()).unwrap_or("").to_string(),
-            ));
-        }
-        println!("Child kinds: {:?}", child_kinds);
         assert!(adapter.is_async(&fn_node, code.as_bytes()));
     }
 

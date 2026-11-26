@@ -1,11 +1,13 @@
 //! Incremental computation query engine, file cache, and reactive graph updater.
 
 use anyhow::{anyhow, Result};
+use foldhash::fast::RandomState;
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 use tree_sitter::Tree;
 
 use tarkik_core::{FileId, RevisionId, StringInterner, SymbolId};
@@ -19,6 +21,77 @@ use tarkik_semantic::{
 use crate::delta::{diff_symbols_with_ranges, FileDelta, SymbolChangeKind};
 use crate::edit::DocumentEdit;
 use crate::status::AnalysisFreshness;
+
+/// Maximum number of `CachedFile` entries retained in memory simultaneously.
+pub const MAX_CACHED_FILES: usize = 64;
+
+/// Lightweight disk metadata retained for evicted files to validate cold disk reads.
+#[derive(Debug, Clone)]
+pub struct FileDiskMeta {
+    /// Relative path from the repository root.
+    pub path: String,
+    /// Last observed modification timestamp in nanoseconds since UNIX epoch (if on disk).
+    pub mtime_nanos: Option<u128>,
+    /// Byte length of the indexed content.
+    pub byte_len: u64,
+    /// BLAKE3 cryptographic content hash.
+    pub hash: [u8; 32],
+}
+
+struct FileLruCache {
+    entries: HashMap<FileId, CachedFile, RandomState>,
+    order: VecDeque<FileId>,
+    capacity: usize,
+}
+
+impl FileLruCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::with_capacity_and_hasher(capacity, RandomState::default()),
+            order: VecDeque::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    fn touch(&mut self, file_id: FileId) {
+        if let Some(pos) = self.order.iter().position(|&id| id == file_id) {
+            self.order.remove(pos);
+            self.order.push_back(file_id);
+        }
+    }
+
+    fn insert(&mut self, file_id: FileId, cached: CachedFile) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.entries.entry(file_id) {
+            e.insert(cached);
+            self.touch(file_id);
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+        self.entries.insert(file_id, cached);
+        self.order.push_back(file_id);
+    }
+
+    fn remove(&mut self, file_id: FileId) -> Option<CachedFile> {
+        if let Some(pos) = self.order.iter().position(|&id| id == file_id) {
+            self.order.remove(pos);
+        }
+        self.entries.remove(&file_id)
+    }
+
+    fn get(&self, file_id: FileId) -> Option<&CachedFile> {
+        self.entries.get(&file_id)
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 /// Cached in-memory state for an indexed file, enabling fast incremental re-parsing.
 pub struct CachedFile {
@@ -38,6 +111,114 @@ pub struct CachedFile {
     pub revision: u64,
 }
 
+/// Reads a UTF-8 byte slice safely from disk, verifying `(mtime, len)` matches the indexed
+/// revision and clamping offsets to valid UTF-8 character boundaries.
+pub fn read_cold_source_slice(
+    disk_path: &Path,
+    expected_mtime_nanos: Option<u128>,
+    expected_len: u64,
+    start_byte: usize,
+    end_byte: usize,
+) -> Result<String> {
+    let meta = std::fs::metadata(disk_path)?;
+    let actual_len = meta.len();
+    if actual_len != expected_len {
+        return Err(anyhow!(
+            "Cold disk read mismatch for '{}': expected len {}, got {}",
+            disk_path.display(),
+            expected_len,
+            actual_len
+        ));
+    }
+    if let Some(expected_mtime) = expected_mtime_nanos {
+        let actual_mtime = meta
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        if actual_mtime != expected_mtime {
+            return Err(anyhow!(
+                "Cold disk read stale for '{}': mtime changed ({} != {})",
+                disk_path.display(),
+                actual_mtime,
+                expected_mtime
+            ));
+        }
+    }
+
+    let bytes = std::fs::read(disk_path)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| anyhow!("Invalid UTF-8 in '{}': {}", disk_path.display(), e))?;
+    Ok(safe_utf8_slice(text, start_byte, end_byte).to_owned())
+}
+
+/// Extracts `context_lines` around `byte_offset` using `memchr` newline scanning and
+/// `str::is_char_boundary` guards.
+pub fn extract_line_window_memchr(text: &str, byte_offset: usize, context_lines: usize) -> &str {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if len == 0 {
+        return "";
+    }
+    let clamped = byte_offset.min(len);
+
+    // Walk backward `context_lines + 1` newlines using `memrchr`
+    let mut start = clamped;
+    let mut remaining_before = context_lines + 1;
+    while remaining_before > 0 && start > 0 {
+        match memchr::memrchr(b'\n', &bytes[..start]) {
+            Some(pos) => {
+                remaining_before -= 1;
+                if remaining_before == 0 {
+                    start = pos + 1;
+                    break;
+                }
+                start = pos;
+            }
+            None => {
+                start = 0;
+                break;
+            }
+        }
+    }
+
+    // Walk forward `context_lines + 1` newlines using `memchr`
+    let mut end = clamped;
+    let mut remaining_after = context_lines + 1;
+    while remaining_after > 0 && end < len {
+        match memchr::memchr(b'\n', &bytes[end..]) {
+            Some(rel) => {
+                end += rel + 1;
+                remaining_after -= 1;
+            }
+            None => {
+                end = len;
+                break;
+            }
+        }
+    }
+
+    safe_utf8_slice(text, start, end)
+}
+
+/// Safely slices `text` between `start` and `end`, adjusting to valid UTF-8 char boundaries.
+#[inline]
+pub fn safe_utf8_slice(text: &str, start: usize, end: usize) -> &str {
+    let len = text.len();
+    let mut s = start.min(len);
+    let mut e = end.min(len);
+    if s > e {
+        std::mem::swap(&mut s, &mut e);
+    }
+    while s > 0 && !text.is_char_boundary(s) {
+        s -= 1;
+    }
+    while e < len && !text.is_char_boundary(e) {
+        e += 1;
+    }
+    text.get(s..e).unwrap_or("")
+}
+
 /// The core incremental query database coordinating fast re-parsing,
 /// Salsa early-cutoff invalidation, and in-place graph synchronization.
 pub struct IncrementalRuntime {
@@ -50,9 +231,10 @@ pub struct IncrementalRuntime {
     freshness: Arc<RwLock<AnalysisFreshness>>,
     global_revision: AtomicU64,
     file_id_counter: AtomicU32,
-    files: Arc<RwLock<HashMap<FileId, CachedFile>>>,
-    path_to_id: Arc<RwLock<HashMap<String, FileId>>>,
-    id_to_path: Arc<RwLock<HashMap<FileId, String>>>,
+    files: Arc<RwLock<FileLruCache>>,
+    file_meta: Arc<RwLock<HashMap<FileId, FileDiskMeta, RandomState>>>,
+    path_to_id: Arc<RwLock<HashMap<String, FileId, RandomState>>>,
+    id_to_path: Arc<RwLock<HashMap<FileId, String, RandomState>>>,
 }
 
 impl IncrementalRuntime {
@@ -74,9 +256,10 @@ impl IncrementalRuntime {
             freshness: Arc::new(RwLock::new(AnalysisFreshness::Complete)),
             global_revision: AtomicU64::new(1),
             file_id_counter: AtomicU32::new(1),
-            files: Arc::new(RwLock::new(HashMap::new())),
-            path_to_id: Arc::new(RwLock::new(HashMap::new())),
-            id_to_path: Arc::new(RwLock::new(HashMap::new())),
+            files: Arc::new(RwLock::new(FileLruCache::new(MAX_CACHED_FILES))),
+            file_meta: Arc::new(RwLock::new(HashMap::with_hasher(RandomState::default()))),
+            path_to_id: Arc::new(RwLock::new(HashMap::with_hasher(RandomState::default()))),
+            id_to_path: Arc::new(RwLock::new(HashMap::with_hasher(RandomState::default()))),
         }
     }
 
@@ -128,14 +311,47 @@ impl IncrementalRuntime {
         self.path_to_id.read().get(&normalized).copied()
     }
 
-    /// Retrieves cached file content by file ID.
+    /// Returns the number of `CachedFile` entries currently resident in the 64-file LRU.
+    pub fn cached_file_count(&self) -> usize {
+        self.files.read().len()
+    }
+
+    /// Retrieves cached file content by file ID, falling back to a `(mtime, len)`-verified
+    /// cold disk read if evicted from the 64-file LRU.
     pub fn get_file_content(&self, file_id: FileId) -> Option<Arc<str>> {
-        self.files.read().get(&file_id).map(|f| f.content.clone())
+        let cached = self.files.read().get(file_id).map(|f| f.content.clone());
+        if let Some(content) = cached {
+            self.files.write().touch(file_id);
+            return Some(content);
+        }
+        let meta = self.file_meta.read().get(&file_id)?.clone();
+        let disk_path = self.root_path.join(&meta.path);
+        let text = read_cold_source_slice(
+            &disk_path,
+            meta.mtime_nanos,
+            meta.byte_len,
+            0,
+            meta.byte_len as usize,
+        )
+        .ok()?;
+        Some(Arc::from(text))
     }
 
     /// Retrieves cached symbols for a specific file.
     pub fn get_file_symbols(&self, file_id: FileId) -> Option<Vec<SymbolRecord>> {
-        self.files.read().get(&file_id).map(|f| f.symbols.clone())
+        if let Some(syms) = self.files.read().get(file_id).map(|f| f.symbols.clone()) {
+            return Some(syms);
+        }
+        let ids = self.symbol_table.find_in_file(file_id);
+        if ids.is_empty() {
+            None
+        } else {
+            Some(
+                ids.into_iter()
+                    .filter_map(|id| self.symbol_table.get(id))
+                    .collect(),
+            )
+        }
     }
 
     /// Indexes a source file from scratch.
@@ -189,6 +405,23 @@ impl IncrementalRuntime {
 
         drop(graph);
 
+        let disk_path = self.root_path.join(&normalized);
+        let mtime_nanos = std::fs::metadata(&disk_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+
+        self.file_meta.write().insert(
+            file_id,
+            FileDiskMeta {
+                path: normalized.clone(),
+                mtime_nanos,
+                byte_len: content.len() as u64,
+                hash,
+            },
+        );
+
         let cached = CachedFile {
             path: normalized.clone(),
             content: Arc::from(content),
@@ -213,20 +446,48 @@ impl IncrementalRuntime {
     pub fn apply_edit(&self, file_id: FileId, edit: DocumentEdit) -> Result<FileDelta> {
         *self.freshness.write() = AnalysisFreshness::Pending;
 
-        let (path, old_content, mut old_tree, old_symbols) = {
+        let cached_entry = {
             let files = self.files.read();
-            let entry = files.get(&file_id).ok_or_else(|| {
-                anyhow!(
-                    "File ID {} not found in incremental runtime",
-                    file_id.as_u32()
+            files.get(file_id).map(|entry| {
+                (
+                    entry.path.clone(),
+                    entry.content.clone(),
+                    entry.tree.clone(),
+                    entry.symbols.clone(),
                 )
-            })?;
-            (
-                entry.path.clone(),
-                entry.content.clone(),
-                entry.tree.clone(),
-                entry.symbols.clone(),
-            )
+            })
+        };
+
+        let (path, old_content, mut old_tree, old_symbols) = match cached_entry {
+            Some(tuple) => tuple,
+            None => {
+                let path = self
+                    .id_to_path
+                    .read()
+                    .get(&file_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "File ID {} not found in incremental runtime",
+                            file_id.as_u32()
+                        )
+                    })?;
+                let old_content = self.get_file_content(file_id).ok_or_else(|| {
+                    anyhow!(
+                        "Failed to re-hydrate evicted file '{}' (ID {}) from disk",
+                        path,
+                        file_id.as_u32()
+                    )
+                })?;
+                let adapter = self
+                    .registry
+                    .get_for_path(Path::new(&path))
+                    .ok_or_else(|| anyhow!("Unsupported file type for '{}'", path))?;
+                let mut parser = TarkikParser::new(adapter)?;
+                let parsed = parser.parse(&old_content)?;
+                let old_symbols = self.get_file_symbols(file_id).unwrap_or_default();
+                (path, old_content, parsed.tree, old_symbols)
+            }
         };
 
         // 1. Compute new source string
@@ -323,7 +584,24 @@ impl IncrementalRuntime {
             }
         }
 
-        // 7. Update file cache
+        // 7. Update file cache and disk metadata
+        let new_len = new_content.len() as u64;
+        let disk_path = self.root_path.join(&path);
+        let mtime_nanos = std::fs::metadata(&disk_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        self.file_meta.write().insert(
+            file_id,
+            FileDiskMeta {
+                path: path.clone(),
+                mtime_nanos,
+                byte_len: new_len,
+                hash: new_hash,
+            },
+        );
+
         let new_cached = CachedFile {
             path,
             content: Arc::from(new_content),
@@ -348,10 +626,7 @@ impl IncrementalRuntime {
         match maybe_file_id {
             Some(file_id) => {
                 let old_content = self
-                    .files
-                    .read()
-                    .get(&file_id)
-                    .map(|f| f.content.clone())
+                    .get_file_content(file_id)
                     .unwrap_or_else(|| Arc::from(""));
 
                 // Synthesize a full document replacement edit
@@ -378,7 +653,8 @@ impl IncrementalRuntime {
     pub fn remove_file(&self, file_id: FileId) -> Result<Vec<SymbolId>> {
         *self.freshness.write() = AnalysisFreshness::Pending;
 
-        self.files.write().remove(&file_id);
+        self.files.write().remove(file_id);
+        self.file_meta.write().remove(&file_id);
         if let Some(path) = self.id_to_path.write().remove(&file_id) {
             self.path_to_id.write().remove(&path);
         }
@@ -405,5 +681,79 @@ impl IncrementalRuntime {
             .write()
             .insert(id, normalized_path.to_string());
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cached_file_lru_cap_64_and_cold_disk_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = IncrementalRuntime::new(dir.path());
+
+        // Index 70 files on disk; LRU must cap resident CachedFile count at 64.
+        for i in 0..70 {
+            let rel = format!("src/f{i}.py");
+            let full = dir.path().join(&rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            let content = format!("def fn_{i}():\n    return {i} # café ¿\n");
+            std::fs::write(&full, &content).unwrap();
+            rt.index_file(&rel, &content).unwrap();
+        }
+
+        assert_eq!(rt.cached_file_count(), MAX_CACHED_FILES);
+
+        // File 0 was evicted from the 64-file LRU, but cold disk read with (mtime, len) succeeds
+        let f0 = rt.get_file_id("src/f0.py").unwrap();
+        let c0 = rt
+            .get_file_content(f0)
+            .expect("cold disk read should succeed");
+        assert!(c0.contains("fn_0"));
+
+        // If the file on disk is modified, (mtime, len) check rejects stale cold read
+        let full0 = dir.path().join("src/f0.py");
+        std::fs::write(&full0, "def fn_0():\n    return 999999\n").unwrap();
+        assert!(read_cold_source_slice(&full0, None, c0.len() as u64, 0, 10).is_err());
+    }
+
+    #[test]
+    fn test_apply_edit_on_evicted_file_rehydrates_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = IncrementalRuntime::new(dir.path());
+
+        for i in 0..70 {
+            let rel = format!("src/f{i}.py");
+            let full = dir.path().join(&rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            let content = format!("def fn_{i}():\n    return {i}\n");
+            std::fs::write(&full, &content).unwrap();
+            rt.index_file(&rel, &content).unwrap();
+        }
+
+        // File 0 was evicted from the 64-file LRU; editing it must re-hydrate from disk.
+        let delta = rt
+            .apply_file_content("src/f0.py", "def fn_0_renamed():\n    return 42\n")
+            .expect("apply_file_content on evicted file should succeed");
+        assert_eq!(rt.cached_file_count(), MAX_CACHED_FILES);
+        let f0 = rt.get_file_id("src/f0.py").unwrap();
+        assert_eq!(delta.file_id, f0);
+        let syms = rt.get_file_symbols(f0).unwrap();
+        assert!(syms
+            .iter()
+            .any(|s| { rt.interner().resolve_cow(s.name).as_deref() == Some("fn_0_renamed") }));
+    }
+
+    #[test]
+    fn test_memchr_and_utf8_char_boundary_guards() {
+        let text = "line0\n¿hola?\ncafé_fn()\nline3";
+        // Slice landing inside multi-byte '¿' (bytes 6..8) and 'é' must not panic
+        let sliced = safe_utf8_slice(text, 7, 17);
+        assert!(std::str::from_utf8(sliced.as_bytes()).is_ok());
+        assert!(sliced.starts_with('¿'));
+
+        let window = extract_line_window_memchr(text, 14, 0);
+        assert!(window.contains("café_fn"));
     }
 }

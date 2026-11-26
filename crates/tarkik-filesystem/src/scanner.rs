@@ -3,7 +3,7 @@ use crate::error::FilesystemError;
 use crate::filter::{
     BinaryDetector, LanguageDetector, SecretDetector, SourceFileType, SourceLanguage,
 };
-use crate::hasher::ContentHasher;
+use crate::hasher::{ContentHasher, SMALL_FILE_THRESHOLD_BYTES};
 use crate::path::normalize_relative_path;
 use ignore::WalkBuilder;
 use parking_lot::Mutex;
@@ -167,6 +167,67 @@ struct ParallelCollector<'a> {
     shared_results: Arc<Mutex<Vec<DiscoveredFile>>>,
 }
 
+fn inspect_and_hash_file(
+    repo_root: &Path,
+    path: &Path,
+    size: u64,
+    config: &ScannerConfig,
+) -> Option<DiscoveredFile> {
+    if size < SMALL_FILE_THRESHOLD_BYTES {
+        return ContentHasher::with_small_file_bytes(path, size, |bytes, _is_utf8| {
+            let preview_slice = &bytes[..bytes.len().min(512)];
+            if config.exclude_binaries && BinaryDetector::is_binary(preview_slice) {
+                return None;
+            }
+            if config.exclude_secrets && SecretDetector::contains_secret_patterns(preview_slice) {
+                return None;
+            }
+
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(bytes);
+            let hash = hasher.finalize();
+            let revision = RevisionId::from_blake3(&hash);
+            let relative_path = normalize_relative_path(repo_root, path);
+            Some(DiscoveredFile::new(
+                path.to_path_buf(),
+                relative_path,
+                size,
+                revision,
+                Some(preview_slice),
+            ))
+        })
+        .ok()
+        .flatten();
+    }
+
+    let mut preview_buf = [0u8; 512];
+    let preview_len = if let Ok(mut f) = std::fs::File::open(path) {
+        use std::io::Read;
+        f.read(&mut preview_buf).unwrap_or(0)
+    } else {
+        0
+    };
+    let preview_slice = &preview_buf[..preview_len];
+
+    if config.exclude_binaries && BinaryDetector::is_binary(preview_slice) {
+        return None;
+    }
+
+    if config.exclude_secrets && SecretDetector::contains_secret_patterns(preview_slice) {
+        return None;
+    }
+
+    let (_, revision) = ContentHasher::hash_file(path).ok()?;
+    let relative_path = normalize_relative_path(repo_root, path);
+    Some(DiscoveredFile::new(
+        path.to_path_buf(),
+        relative_path,
+        size,
+        revision,
+        Some(preview_slice),
+    ))
+}
+
 impl<'a> Drop for ParallelCollector<'a> {
     fn drop(&mut self) {
         if !self.local_batch.is_empty() {
@@ -280,38 +341,13 @@ impl RepositoryScanner {
                         if let Ok(metadata) = entry.metadata() {
                             let size = metadata.len();
                             if size <= collector.config.max_file_size_bytes {
-                                // Read preview header for binary & secret inspection
-                                let mut preview_buf = [0u8; 512];
-                                let preview_len = if let Ok(mut f) = std::fs::File::open(path) {
-                                    use std::io::Read;
-                                    f.read(&mut preview_buf).unwrap_or(0)
-                                } else {
-                                    0
-                                };
-                                let preview_slice = &preview_buf[..preview_len];
-
-                                if collector.config.exclude_binaries
-                                    && BinaryDetector::is_binary(preview_slice)
-                                {
-                                    return ignore::WalkState::Continue;
-                                }
-
-                                if collector.config.exclude_secrets
-                                    && SecretDetector::contains_secret_patterns(preview_slice)
-                                {
-                                    return ignore::WalkState::Continue;
-                                }
-
-                                if let Ok((_, revision)) = ContentHasher::hash_file(path) {
-                                    let relative_path =
-                                        normalize_relative_path(collector.repo_root, path);
-                                    collector.local_batch.push(DiscoveredFile::new(
-                                        path.to_path_buf(),
-                                        relative_path,
-                                        size,
-                                        revision,
-                                        Some(preview_slice),
-                                    ));
+                                if let Some(discovered) = inspect_and_hash_file(
+                                    collector.repo_root,
+                                    path,
+                                    size,
+                                    &collector.config,
+                                ) {
+                                    collector.local_batch.push(discovered);
                                 }
                             }
                         }
@@ -410,35 +446,9 @@ impl RepositoryScanner {
                         if let Ok(metadata) = entry.metadata() {
                             let size = metadata.len();
                             if size <= cfg.max_file_size_bytes {
-                                let mut preview_buf = [0u8; 512];
-                                let preview_len = if let Ok(mut f) = std::fs::File::open(path) {
-                                    use std::io::Read;
-                                    f.read(&mut preview_buf).unwrap_or(0)
-                                } else {
-                                    0
-                                };
-                                let preview_slice = &preview_buf[..preview_len];
-
-                                if cfg.exclude_binaries && BinaryDetector::is_binary(preview_slice)
+                                if let Some(file) =
+                                    inspect_and_hash_file(repo_root, path, size, &cfg)
                                 {
-                                    return ignore::WalkState::Continue;
-                                }
-
-                                if cfg.exclude_secrets
-                                    && SecretDetector::contains_secret_patterns(preview_slice)
-                                {
-                                    return ignore::WalkState::Continue;
-                                }
-
-                                if let Ok((_, revision)) = ContentHasher::hash_file(path) {
-                                    let relative_path = normalize_relative_path(repo_root, path);
-                                    let file = DiscoveredFile::new(
-                                        path.to_path_buf(),
-                                        relative_path,
-                                        size,
-                                        revision,
-                                        Some(preview_slice),
-                                    );
                                     if tx.send(file).is_ok() {
                                         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     }

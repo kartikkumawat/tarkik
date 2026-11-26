@@ -1,31 +1,50 @@
-//! Concurrent, zero-allocation string interner for high-throughput identifier storage.
+//! Two-tier, zero-allocation string interner for high-throughput identifier storage.
 //!
-//! Stores repeated identifiers (symbol names, types, package paths) exactly once in memory,
-//! returning compact 32-bit `StringId` integers that fit in a register and enable O(1) equality checks.
+//! - **Tier 0 (Cold / Immutable, bit 31 = 0):** Lexicographically sorted strings backed by an
+//!   `mmap`'d (POSIX) or byte-slice cold table, searched via O(log N) binary search with 0 B
+//!   dirty RAM and deterministic IDs independent of Rayon scheduling.
+//! - **Tier 1 (Hot / Watch Delta, bit 31 = 1):** Contiguous UTF-8 arena indexed with `foldhash`
+//!   under a `parking_lot::RwLock`, populated only on cold binary-search misses so watch-mode
+//!   edits preserve strict `InternedStr` ID equality with cold symbols.
+//!
+//! **Rule:** Never intern `docstring` or `signature` strings.
 
+use foldhash::fast::RandomState;
+use memmap2::Mmap;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::File;
+use std::hash::BuildHasher;
+use std::path::Path;
 use std::sync::Arc;
 
-const NUM_SHARDS: usize = 64;
-const SHARD_MASK: usize = NUM_SHARDS - 1;
-const LOCAL_INDEX_BITS: u32 = 26;
-const LOCAL_INDEX_MASK: u32 = (1 << LOCAL_INDEX_BITS) - 1;
+/// Bit 31 marks hot/watch-delta interned strings.
+const HOT_BIT: u32 = 0x8000_0000;
+const INDEX_MASK: u32 = !HOT_BIT;
+
+/// Magic header for serialized cold string tables (`"TKST"`).
+const COLD_MAGIC: [u8; 4] = *b"TKST";
+const COLD_HEADER_SIZE: usize = 8; // 4B magic + 4B count
 
 /// Compact 32-bit unique identifier representing an interned string.
 ///
-/// Encodes the shard index in the upper 6 bits and the local slot index in the lower 26 bits,
-/// supporting up to 67 million unique strings per shard (4.2 billion total).
+/// - Bit 31 = `0`: Cold immutable tier (index into lexicographically sorted cold table).
+/// - Bit 31 = `1`: Hot watch-delta tier (index into contiguous hot arena).
 #[repr(transparent)]
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
-pub struct StringId(pub u32);
+pub struct InternedStr(pub u32);
 
-impl StringId {
-    /// Creates a new `StringId` from a raw 32-bit integer.
+/// Backwards-compatible alias for [`InternedStr`].
+pub type StringId = InternedStr;
+
+impl InternedStr {
+    /// Creates a new `InternedStr` from a raw 32-bit integer.
     #[inline]
     pub const fn new(id: u32) -> Self {
         Self(id)
@@ -37,147 +56,413 @@ impl StringId {
         self.0
     }
 
+    /// Returns `true` if this ID points into the cold immutable tier (bit 31 = 0).
     #[inline]
-    const fn from_parts(shard: usize, local_index: u32) -> Self {
-        Self(((shard as u32) << LOCAL_INDEX_BITS) | (local_index & LOCAL_INDEX_MASK))
+    pub const fn is_cold(self) -> bool {
+        (self.0 & HOT_BIT) == 0
+    }
+
+    /// Returns `true` if this ID points into the hot watch-delta tier (bit 31 = 1).
+    #[inline]
+    pub const fn is_hot(self) -> bool {
+        (self.0 & HOT_BIT) != 0
     }
 
     #[inline]
-    const fn shard(self) -> usize {
-        (self.0 >> LOCAL_INDEX_BITS) as usize
+    const fn from_cold(idx: u32) -> Self {
+        Self(idx & INDEX_MASK)
     }
 
     #[inline]
-    const fn local_index(self) -> usize {
-        (self.0 & LOCAL_INDEX_MASK) as usize
+    const fn from_hot(idx: u32) -> Self {
+        Self(idx | HOT_BIT)
+    }
+
+    #[inline]
+    const fn tier_index(self) -> usize {
+        (self.0 & INDEX_MASK) as usize
     }
 }
 
-impl fmt::Display for StringId {
+impl fmt::Display for InternedStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "str#{}", self.0)
     }
 }
 
-impl From<u32> for StringId {
+impl From<u32> for InternedStr {
     #[inline]
     fn from(val: u32) -> Self {
         Self(val)
     }
 }
 
-struct Shard {
-    map: HashMap<Arc<str>, u32>,
-    entries: Vec<Arc<str>>,
+enum ColdBacking {
+    Owned(Arc<[u8]>),
+    Mmap(Arc<Mmap>),
 }
 
-impl Shard {
-    fn new() -> Self {
-        Self {
-            map: HashMap::with_capacity(128),
-            entries: Vec::with_capacity(128),
+impl ColdBacking {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(b) => b,
+            Self::Mmap(m) => m,
         }
     }
 }
 
-/// Sharded, concurrent string interner for scalable multi-threaded AST extraction.
+/// Lexicographically sorted, zero-dirty-RAM cold string table.
 ///
-/// Distributes strings across 64 independent read-write lock shards to minimize lock contention
-/// across multi-core parallel ingestion pipelines and Python Free-Threaded (PEP 703) runtimes.
-pub struct StringInterner {
-    shards: Box<[RwLock<Shard>]>,
+/// Binary layout (little-endian):
+/// `[magic: 4B "TKST" | count: u32 | offsets: [u32; count + 1] | utf8_blob: [u8]]`
+pub struct ColdStringTable {
+    backing: ColdBacking,
+    count: usize,
+    offsets_end: usize,
 }
 
-impl StringInterner {
-    /// Creates a new `StringInterner` initialized with 64 shards.
-    pub fn new() -> Self {
-        let mut shards = Vec::with_capacity(NUM_SHARDS);
-        for _ in 0..NUM_SHARDS {
-            shards.push(RwLock::new(Shard::new()));
+impl ColdStringTable {
+    /// Builds a serialized cold string table from an unsorted iterator of strings.
+    ///
+    /// Deduplicates and sorts strings lexicographically so binary search and cold IDs are
+    /// 100% deterministic regardless of Rayon scheduling.
+    pub fn build_bytes<'a, I>(strings: I) -> Vec<u8>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut sorted: Vec<&'a str> = strings.into_iter().collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        Self::build_bytes_from_sorted(&sorted)
+    }
+
+    /// Serializes an already-sorted, deduplicated slice of strings into cold table bytes.
+    pub fn build_bytes_from_sorted(sorted: &[&str]) -> Vec<u8> {
+        let count = sorted.len();
+        let offsets_bytes = (count + 1) * 4;
+        let blob_bytes: usize = sorted.iter().map(|s| s.len()).sum();
+
+        let mut out = Vec::with_capacity(COLD_HEADER_SIZE + offsets_bytes + blob_bytes);
+        out.extend_from_slice(&COLD_MAGIC);
+        out.extend_from_slice(&(count as u32).to_le_bytes());
+
+        let mut cursor: u32 = 0;
+        for s in sorted {
+            out.extend_from_slice(&cursor.to_le_bytes());
+            cursor = cursor
+                .checked_add(s.len() as u32)
+                .expect("Cold string blob exceeds 4 GiB");
         }
+        out.extend_from_slice(&cursor.to_le_bytes());
+
+        for s in sorted {
+            out.extend_from_slice(s.as_bytes());
+        }
+        out
+    }
+
+    /// Loads a `ColdStringTable` from an owned byte buffer, validating header, offsets, and UTF-8.
+    pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Result<Self, &'static str> {
+        Self::from_backing(ColdBacking::Owned(bytes.into()))
+    }
+
+    /// Memory-maps a cold string table file on POSIX (`Private_Clean`), or reads into memory on Windows.
+    pub fn from_file(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let file = File::open(path)?;
+            #[allow(unsafe_code)]
+            // SAFETY: The cold string table file is immutable once atomically renamed into place,
+            // and `from_backing` validates header magic, offset monotonicity, and UTF-8 bounds
+            // before any slice is exposed.
+            let mmap = unsafe { Mmap::map(&file)? };
+            Self::from_backing(ColdBacking::Mmap(Arc::new(mmap)))
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
+        #[cfg(not(unix))]
+        {
+            let bytes = std::fs::read(path)?;
+            Self::from_bytes(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
+    }
+
+    fn from_backing(backing: ColdBacking) -> Result<Self, &'static str> {
+        let data = backing.as_slice();
+        if data.len() < COLD_HEADER_SIZE + 4 {
+            return Err("Cold string table truncated");
+        }
+        if data[0..4] != COLD_MAGIC {
+            return Err("Invalid cold string table magic");
+        }
+        let count = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+        if count as u32 > INDEX_MASK {
+            return Err("Cold string count exceeds 31-bit limit");
+        }
+        let offsets_bytes = (count + 1)
+            .checked_mul(4)
+            .ok_or("Cold string offset table overflow")?;
+        let offsets_end = COLD_HEADER_SIZE
+            .checked_add(offsets_bytes)
+            .ok_or("Cold string header overflow")?;
+        if data.len() < offsets_end {
+            return Err("Cold string offset table truncated");
+        }
+
+        let blob_len = data.len() - offsets_end;
+        let mut prev = 0u32;
+        for i in 0..=count {
+            let pos = COLD_HEADER_SIZE + i * 4;
+            let off = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+            if off < prev || (off as usize) > blob_len {
+                return Err("Corrupt cold string offsets");
+            }
+            prev = off;
+        }
+
+        // Validate UTF-8 across the contiguous blob once at load time.
+        if std::str::from_utf8(&data[offsets_end..offsets_end + prev as usize]).is_err() {
+            return Err("Cold string blob contains invalid UTF-8");
+        }
+
+        Ok(Self {
+            backing,
+            count,
+            offsets_end,
+        })
+    }
+
+    /// Returns the number of strings in the cold table.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Returns `true` if the cold table contains zero strings.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Returns the string at `idx` in O(1) without allocation.
+    #[inline]
+    pub fn get(&self, idx: usize) -> Option<&str> {
+        if idx >= self.count {
+            return None;
+        }
+        let data = self.backing.as_slice();
+        let pos = COLD_HEADER_SIZE + idx * 4;
+        let start =
+            u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let end = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]])
+            as usize;
+        let bytes = data.get(self.offsets_end + start..self.offsets_end + end)?;
+        std::str::from_utf8(bytes).ok()
+    }
+
+    /// Performs O(log N) binary search over the sorted cold table.
+    #[inline]
+    pub fn binary_search(&self, target: &str) -> Option<u32> {
+        let mut lo = 0usize;
+        let mut hi = self.count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            // `mid < self.count` is guaranteed by loop invariant.
+            let candidate = self.get(mid)?;
+            match candidate.cmp(target) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid as u32),
+            }
+        }
+        None
+    }
+
+    /// Returns the raw underlying bytes of the cold table.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.backing.as_slice()
+    }
+}
+
+struct HotArena {
+    buf: String,
+    entries: Vec<(u32, u32)>,
+    buckets: HashMap<u64, SmallVec<[u32; 1]>, RandomState>,
+}
+
+impl HotArena {
+    fn new() -> Self {
         Self {
-            shards: shards.into_boxed_slice(),
+            buf: String::with_capacity(4096),
+            entries: Vec::with_capacity(256),
+            buckets: HashMap::with_capacity_and_hasher(256, RandomState::default()),
         }
     }
 
     #[inline]
-    fn hash_str(s: &str) -> u64 {
-        const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
-        const FNV_PRIME: u64 = 0x100000001b3;
-        let mut hash = FNV_OFFSET_BASIS;
-        for &byte in s.as_bytes() {
-            hash ^= byte as u64;
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
-        hash
+    fn get(&self, idx: usize) -> Option<&str> {
+        let &(off, len) = self.entries.get(idx)?;
+        let start = off as usize;
+        let end = start + len as usize;
+        self.buf.get(start..end)
     }
 
-    /// Interns a string slice, returning its compact `StringId`.
-    ///
-    /// If the string was previously interned, returns the existing `StringId` without heap allocation.
-    /// If it is new, stores it once as an immutable `Arc<str>` and assigns a new `StringId`.
-    pub fn intern(&self, s: &str) -> StringId {
-        let hash = Self::hash_str(s);
-        let shard_idx = (hash as usize) & SHARD_MASK;
-        let shard_lock = &self.shards[shard_idx];
+    #[inline]
+    fn find(&self, hash: u64, s: &str) -> Option<u32> {
+        let bucket = self.buckets.get(&hash)?;
+        bucket
+            .iter()
+            .find(|&&idx| self.get(idx as usize) == Some(s))
+            .copied()
+    }
 
-        // Fast path: optimistic read lock
-        {
-            let shard = shard_lock.read();
-            if let Some(&local_idx) = shard.map.get(s) {
-                return StringId::from_parts(shard_idx, local_idx);
+    fn insert(&mut self, hash: u64, s: &str) -> u32 {
+        if let Some(existing) = self.find(hash, s) {
+            return existing;
+        }
+        let idx = self.entries.len() as u32;
+        debug_assert!(idx <= INDEX_MASK, "Hot arena exceeded 31-bit index limit");
+        let off = self.buf.len() as u32;
+        let len = s.len() as u32;
+        self.buf.push_str(s);
+        self.entries.push((off, len));
+        self.buckets.entry(hash).or_default().push(idx);
+        idx
+    }
+}
+
+/// Two-tier concurrent string interner for scalable AST extraction and watch-mode edits.
+///
+/// Cold strings (bit 31 = 0) are binary-searched in an immutable `ColdStringTable` (0 B dirty RAM).
+/// Hot strings (bit 31 = 1) are interned into a contiguous `HotArena` only on cold misses.
+pub struct StringInterner {
+    cold: Option<Arc<ColdStringTable>>,
+    hot: RwLock<HotArena>,
+    hasher: RandomState,
+}
+
+impl StringInterner {
+    /// Creates a new `StringInterner` with an empty hot tier and no cold table.
+    pub fn new() -> Self {
+        Self {
+            cold: None,
+            hot: RwLock::new(HotArena::new()),
+            hasher: RandomState::default(),
+        }
+    }
+
+    /// Creates a `StringInterner` backed by an immutable `ColdStringTable` for Tier 0 lookups.
+    pub fn with_cold_table(cold: Arc<ColdStringTable>) -> Self {
+        Self {
+            cold: Some(cold),
+            hot: RwLock::new(HotArena::new()),
+            hasher: RandomState::default(),
+        }
+    }
+
+    /// Interns a string slice, returning its compact `InternedStr` (`StringId`).
+    ///
+    /// Checks the cold binary-search table first (bit 31 = 0), falling back to the hot arena
+    /// (bit 31 = 1) only on misses.
+    pub fn intern(&self, s: &str) -> InternedStr {
+        if let Some(ref cold) = self.cold {
+            if let Some(cold_idx) = cold.binary_search(s) {
+                return InternedStr::from_cold(cold_idx);
             }
         }
 
-        // Slow path: acquire write lock to insert
-        let mut shard = shard_lock.write();
-        if let Some(&local_idx) = shard.map.get(s) {
-            return StringId::from_parts(shard_idx, local_idx);
+        let hash = self.hasher.hash_one(s.as_bytes());
+        {
+            let hot = self.hot.read();
+            if let Some(idx) = hot.find(hash, s) {
+                return InternedStr::from_hot(idx);
+            }
         }
 
-        let local_idx = shard.entries.len() as u32;
-        let arc: Arc<str> = Arc::from(s);
-        shard.map.insert(Arc::clone(&arc), local_idx);
-        shard.entries.push(arc);
-
-        StringId::from_parts(shard_idx, local_idx)
+        let mut hot = self.hot.write();
+        let idx = hot.insert(hash, s);
+        InternedStr::from_hot(idx)
     }
 
-    /// Resolves an interned `StringId` back to its original string representation.
-    ///
-    /// Returns `None` if the `StringId` is out of bounds for its shard.
-    pub fn resolve(&self, id: StringId) -> Option<Arc<str>> {
-        let shard_idx = id.shard();
-        if shard_idx >= NUM_SHARDS {
-            return None;
+    /// Alias for [`Self::intern`].
+    #[inline]
+    pub fn get_or_intern(&self, s: &str) -> InternedStr {
+        self.intern(s)
+    }
+
+    /// Resolves an interned `InternedStr` back to an `Arc<str>`.
+    pub fn resolve(&self, id: InternedStr) -> Option<Arc<str>> {
+        if id.is_cold() {
+            let cold = self.cold.as_ref()?;
+            cold.get(id.tier_index()).map(Arc::from)
+        } else {
+            let hot = self.hot.read();
+            hot.get(id.tier_index()).map(Arc::from)
+        }
+    }
+
+    /// Resolves an interned `InternedStr` without allocating when it resides in the cold tier.
+    pub fn resolve_cow(&self, id: InternedStr) -> Option<Cow<'_, str>> {
+        if id.is_cold() {
+            let cold = self.cold.as_ref()?;
+            cold.get(id.tier_index()).map(Cow::Borrowed)
+        } else {
+            let hot = self.hot.read();
+            hot.get(id.tier_index()).map(|s| Cow::Owned(s.to_owned()))
+        }
+    }
+
+    /// Looks up an already-interned string without mutating or allocating.
+    pub fn lookup(&self, s: &str) -> Option<InternedStr> {
+        if let Some(ref cold) = self.cold {
+            if let Some(cold_idx) = cold.binary_search(s) {
+                return Some(InternedStr::from_cold(cold_idx));
+            }
+        }
+        let hash = self.hasher.hash_one(s.as_bytes());
+        let hot = self.hot.read();
+        hot.find(hash, s).map(InternedStr::from_hot)
+    }
+
+    /// Freezes all currently interned strings (cold + hot) into a sorted `ColdStringTable` byte blob.
+    pub fn freeze_cold_bytes(&self) -> Vec<u8> {
+        let hot = self.hot.read();
+        let cold_count = self.cold.as_ref().map(|c| c.len()).unwrap_or(0);
+        let mut all: Vec<String> = Vec::with_capacity(cold_count + hot.entries.len());
+
+        if let Some(ref cold) = self.cold {
+            for i in 0..cold.len() {
+                if let Some(s) = cold.get(i) {
+                    all.push(s.to_owned());
+                }
+            }
+        }
+        for i in 0..hot.entries.len() {
+            if let Some(s) = hot.get(i) {
+                all.push(s.to_owned());
+            }
         }
 
-        let shard = self.shards[shard_idx].read();
-        let local_idx = id.local_index();
-        shard.entries.get(local_idx).cloned()
+        let refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        ColdStringTable::build_bytes(refs)
     }
 
-    /// Looks up an already interned string slice without mutating or allocating.
-    ///
-    /// Returns `Some(StringId)` if previously interned, or `None` if not found.
-    pub fn lookup(&self, s: &str) -> Option<StringId> {
-        let hash = Self::hash_str(s);
-        let shard_idx = (hash as usize) & SHARD_MASK;
-        let shard = self.shards[shard_idx].read();
-        shard
-            .map
-            .get(s)
-            .map(|&local_idx| StringId::from_parts(shard_idx, local_idx))
-    }
-
-    /// Returns the total number of unique strings interned across all shards.
+    /// Returns the total number of unique strings across cold and hot tiers.
     pub fn len(&self) -> usize {
-        self.shards.iter().map(|s| s.read().entries.len()).sum()
+        let cold_len = self.cold.as_ref().map(|c| c.len()).unwrap_or(0);
+        let hot_len = self.hot.read().entries.len();
+        cold_len + hot_len
     }
 
-    /// Returns true if no strings have been interned yet.
+    /// Returns `true` if neither tier contains any strings.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Returns a reference to the cold string table if present.
+    pub fn cold_table(&self) -> Option<&Arc<ColdStringTable>> {
+        self.cold.as_ref()
     }
 }
 
@@ -201,9 +486,13 @@ mod tests {
 
         assert_eq!(
             id1, id2,
-            "Identical strings must produce identical StringIds"
+            "Identical strings must produce identical InternedStrs"
         );
-        assert_ne!(id1, id3, "Distinct strings must produce distinct StringIds");
+        assert_ne!(
+            id1, id3,
+            "Distinct strings must produce distinct InternedStrs"
+        );
+        assert!(id1.is_hot());
 
         assert_eq!(interner.resolve(id1).as_deref(), Some("compute_total"));
         assert_eq!(interner.resolve(id3).as_deref(), Some("calculate_tax"));
@@ -231,5 +520,59 @@ mod tests {
         }
 
         assert!(interner.len() <= 8 * 50);
+    }
+
+    #[test]
+    fn test_two_tier_cold_binary_search_and_watch_equality() {
+        // Simulate cold build in arbitrary order
+        let cold_interner = StringInterner::new();
+        cold_interner.intern("zebra");
+        cold_interner.intern("alpha");
+        cold_interner.intern("compute_total");
+        cold_interner.intern("alpha"); // dup
+
+        let cold_bytes = cold_interner.freeze_cold_bytes();
+        let cold_table = Arc::new(ColdStringTable::from_bytes(cold_bytes).unwrap());
+        assert_eq!(cold_table.len(), 3);
+        // Lexicographically sorted: alpha (0), compute_total (1), zebra (2)
+        assert_eq!(cold_table.get(0), Some("alpha"));
+        assert_eq!(cold_table.get(1), Some("compute_total"));
+        assert_eq!(cold_table.get(2), Some("zebra"));
+
+        let watch_interner = StringInterner::with_cold_table(Arc::clone(&cold_table));
+        let cold_id = watch_interner.intern("compute_total");
+        assert!(cold_id.is_cold(), "Cold hit must have bit 31 = 0");
+        assert_eq!(cold_id.as_u32(), 1);
+        assert_eq!(
+            watch_interner.resolve_cow(cold_id).as_deref(),
+            Some("compute_total")
+        );
+
+        // Watch-mode new symbol misses cold binary search -> goes to hot tier (bit 31 = 1)
+        let hot_id = watch_interner.intern("new_watch_fn");
+        assert!(hot_id.is_hot(), "Cold miss must have bit 31 = 1");
+        assert_eq!(
+            watch_interner.resolve(hot_id).as_deref(),
+            Some("new_watch_fn")
+        );
+
+        // Re-interning cold symbol during watch edit preserves exact cold ID equality
+        assert_eq!(watch_interner.intern("compute_total"), cold_id);
+        assert_eq!(watch_interner.intern("new_watch_fn"), hot_id);
+        assert_eq!(watch_interner.lookup("missing"), None);
+    }
+
+    #[test]
+    fn test_cold_table_mmap_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cold_strings.bin");
+        let bytes = ColdStringTable::build_bytes(["beta", "alpha", "gamma"]);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let table = ColdStringTable::from_file(&path).unwrap();
+        assert_eq!(table.binary_search("alpha"), Some(0));
+        assert_eq!(table.binary_search("beta"), Some(1));
+        assert_eq!(table.binary_search("gamma"), Some(2));
+        assert_eq!(table.binary_search("delta"), None);
     }
 }

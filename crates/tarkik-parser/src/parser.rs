@@ -71,6 +71,23 @@ impl TarkikParser {
         })
     }
 
+    /// Wraps an existing thread-local `tree_sitter::Parser` with the given adapter.
+    pub(crate) fn from_parser(
+        adapter: Arc<dyn LanguageAdapter + Send + Sync>,
+        parser: Parser,
+    ) -> Self {
+        Self {
+            adapter,
+            parser,
+            max_depth: DEFAULT_MAX_TRAVERSAL_DEPTH,
+        }
+    }
+
+    /// Extracts the inner `tree_sitter::Parser` for return to a thread-local slot.
+    pub(crate) fn into_parser(self) -> Parser {
+        self.parser
+    }
+
     /// Sets the maximum AST recursion depth allowed during traversal (default: 256).
     pub fn set_max_depth(&mut self, depth: usize) {
         self.max_depth = depth;

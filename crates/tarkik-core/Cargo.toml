@@ -16,6 +16,11 @@ smallvec.workspace = true
 blake3.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
+libmimalloc-sys.workspace = true
+foldhash.workspace = true
+memmap2.workspace = true
+crossbeam-utils.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 

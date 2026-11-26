@@ -1,17 +1,206 @@
-//! Symbol table and fast multi-index repository storage.
+//! Symbol table and compact 32-byte hot-record repository storage.
 //!
-//! Complies with Phase 3 architectural requirements: manages authoritative
-//! symbol definitions, indexed by unique `SymbolId`, interned `StringId` identifiers,
-//! file containers, and hierarchical lexical scopes.
+//! Phase 2 Architecture:
+//! - Stores `SymbolHotRecord` (`size_of == 32`) in a contiguous `Vec<SymbolHotRecord>`.
+//! - Uses `free_slots: Vec<u32>` + `DELETED` flag bit for watch-mode deletion without `swap_remove`.
+//! - Maintains `by_id` and `by_file` with `u32` slot indices using `foldhash`.
+//! - Drops permanent `by_name` hash map (name search is served by SQLite FTS5 + `COLLATE NOCASE`).
 
+use foldhash::fast::RandomState;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tarkik_core::{Confidence, FileId, Span, StringId, SymbolId, SymbolKind, Visibility};
+use tarkik_core::{Confidence, FileId, Position, Span, StringId, SymbolId, SymbolKind, Visibility};
 
 use crate::scope::ScopeId;
+
+/// Flag bit indicating the symbol is `async`.
+pub const SYMBOL_FLAG_ASYNC: u8 = 0x01;
+/// Flag bit indicating the slot has been deleted and is on `free_slots`.
+pub const SYMBOL_FLAG_DELETED: u8 = 0x02;
+
+/// Compact 32-byte hot symbol record stored contiguously in `SymbolTable`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SymbolHotRecord {
+    /// Unique compact 64-bit identifier.
+    pub id: u64,
+    /// Interned identifier name (`InternedStr`).
+    pub name: u32,
+    /// Interned qualified name (`InternedStr`).
+    pub qualified_name: u32,
+    /// Enclosing source file identifier.
+    pub file_id: u32,
+    /// Enclosing lexical scope identifier.
+    pub scope_id: u32,
+    /// Byte offset of declaration start in source file.
+    pub start_byte: u32,
+    /// `SymbolKind` encoded as `u8`.
+    pub kind: u8,
+    /// `Visibility` encoded as `u8`.
+    pub visibility: u8,
+    /// `Confidence` encoded as `u8`.
+    pub confidence: u8,
+    /// Bitflags (`SYMBOL_FLAG_ASYNC`, `SYMBOL_FLAG_DELETED`).
+    pub flags: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<SymbolHotRecord>() == 32);
+
+impl SymbolHotRecord {
+    /// Returns `true` if this slot is marked deleted.
+    #[inline]
+    pub const fn is_deleted(self) -> bool {
+        (self.flags & SYMBOL_FLAG_DELETED) != 0
+    }
+
+    /// Returns `true` if the symbol is `async`.
+    #[inline]
+    pub const fn is_async(self) -> bool {
+        (self.flags & SYMBOL_FLAG_ASYNC) != 0
+    }
+
+    /// Returns the `SymbolId` of this record.
+    #[inline]
+    pub const fn symbol_id(self) -> SymbolId {
+        SymbolId::new(self.id)
+    }
+
+    /// Returns the `FileId` of this record.
+    #[inline]
+    pub const fn file_id(self) -> FileId {
+        FileId::new(self.file_id)
+    }
+
+    /// Returns the `ScopeId` of this record.
+    #[inline]
+    pub const fn scope_id(self) -> ScopeId {
+        ScopeId::new(self.scope_id)
+    }
+
+    /// Returns the interned `name` `StringId`.
+    #[inline]
+    pub const fn name_id(self) -> StringId {
+        StringId::new(self.name)
+    }
+
+    /// Returns the interned `qualified_name` `StringId`.
+    #[inline]
+    pub const fn qualified_name_id(self) -> StringId {
+        StringId::new(self.qualified_name)
+    }
+
+    /// Decodes the `SymbolKind` from `u8`.
+    #[inline]
+    pub const fn symbol_kind(self) -> SymbolKind {
+        symbol_kind_from_u8(self.kind)
+    }
+
+    /// Decodes the `Visibility` from `u8`.
+    #[inline]
+    pub const fn symbol_visibility(self) -> Visibility {
+        visibility_from_u8(self.visibility)
+    }
+
+    /// Decodes the `Confidence` from `u8`.
+    #[inline]
+    pub const fn symbol_confidence(self) -> Confidence {
+        confidence_from_u8(self.confidence)
+    }
+}
+
+/// Encodes [`SymbolKind`] as a compact `u8`.
+#[inline]
+pub const fn symbol_kind_to_u8(kind: SymbolKind) -> u8 {
+    match kind {
+        SymbolKind::Function => 0,
+        SymbolKind::Method => 1,
+        SymbolKind::Struct => 2,
+        SymbolKind::Class => 3,
+        SymbolKind::Interface => 4,
+        SymbolKind::Trait => 5,
+        SymbolKind::Enum => 6,
+        SymbolKind::EnumVariant => 7,
+        SymbolKind::Variable => 8,
+        SymbolKind::Constant => 9,
+        SymbolKind::Parameter => 10,
+        SymbolKind::Module => 11,
+        SymbolKind::TypeAlias => 12,
+        SymbolKind::Macro => 13,
+        SymbolKind::DatabaseTable => 14,
+        SymbolKind::ApiEndpoint => 15,
+    }
+}
+
+/// Decodes [`SymbolKind`] from a `u8`.
+#[inline]
+pub const fn symbol_kind_from_u8(v: u8) -> SymbolKind {
+    match v {
+        0 => SymbolKind::Function,
+        1 => SymbolKind::Method,
+        2 => SymbolKind::Struct,
+        3 => SymbolKind::Class,
+        4 => SymbolKind::Interface,
+        5 => SymbolKind::Trait,
+        6 => SymbolKind::Enum,
+        7 => SymbolKind::EnumVariant,
+        8 => SymbolKind::Variable,
+        9 => SymbolKind::Constant,
+        10 => SymbolKind::Parameter,
+        11 => SymbolKind::Module,
+        12 => SymbolKind::TypeAlias,
+        13 => SymbolKind::Macro,
+        14 => SymbolKind::DatabaseTable,
+        15 => SymbolKind::ApiEndpoint,
+        _ => SymbolKind::Function,
+    }
+}
+
+/// Encodes [`Visibility`] as a compact `u8`.
+#[inline]
+pub const fn visibility_to_u8(vis: Visibility) -> u8 {
+    match vis {
+        Visibility::Public => 0,
+        Visibility::Crate => 1,
+        Visibility::Private => 2,
+        Visibility::Restricted => 3,
+    }
+}
+
+/// Decodes [`Visibility`] from a `u8`.
+#[inline]
+pub const fn visibility_from_u8(v: u8) -> Visibility {
+    match v {
+        0 => Visibility::Public,
+        1 => Visibility::Crate,
+        2 => Visibility::Private,
+        3 => Visibility::Restricted,
+        _ => Visibility::Private,
+    }
+}
+
+/// Encodes [`Confidence`] as a compact `u8`.
+#[inline]
+pub const fn confidence_to_u8(conf: Confidence) -> u8 {
+    match conf {
+        Confidence::Confirmed => 0,
+        Confidence::Inferred => 1,
+        Confidence::Unresolved => 2,
+    }
+}
+
+/// Decodes [`Confidence`] from a `u8`.
+#[inline]
+pub const fn confidence_from_u8(v: u8) -> Confidence {
+    match v {
+        0 => Confidence::Confirmed,
+        1 => Confidence::Inferred,
+        2 => Confidence::Unresolved,
+        _ => Confidence::Unresolved,
+    }
+}
 
 /// An authoritative declaration record registered in the symbol table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,34 +231,58 @@ pub struct SymbolRecord {
     pub docstring: Option<String>,
 }
 
-type ScopeKey = (FileId, ScopeId);
-type ScopeNameKey = (ScopeKey, StringId);
+#[derive(Debug, Clone)]
+struct SymbolColdExtra {
+    span: Span,
+    signature: Option<String>,
+    docstring: Option<String>,
+}
 
 struct TableInner {
-    records: HashMap<SymbolId, SymbolRecord>,
-    by_name: HashMap<StringId, SmallVec<[SymbolId; 2]>>,
-    by_qualified_name: HashMap<StringId, SymbolId>,
-    by_file: HashMap<FileId, Vec<SymbolId>>,
-    by_scope: HashMap<ScopeKey, SmallVec<[SymbolId; 4]>>,
-    by_file_and_name: HashMap<(FileId, StringId), SmallVec<[SymbolId; 2]>>,
-    by_scope_and_name: HashMap<ScopeNameKey, SmallVec<[SymbolId; 2]>>,
+    records: Vec<SymbolHotRecord>,
+    free_slots: Vec<u32>,
+    by_id: HashMap<SymbolId, u32, RandomState>,
+    by_file: HashMap<FileId, Vec<u32>, RandomState>,
+    /// Cold metadata (full Span + signature + docstring) evicted once flushed to SQLite.
+    cold_extras: HashMap<u32, SymbolColdExtra, RandomState>,
 }
 
 impl TableInner {
     fn new() -> Self {
         Self {
-            records: HashMap::new(),
-            by_name: HashMap::new(),
-            by_qualified_name: HashMap::new(),
-            by_file: HashMap::new(),
-            by_scope: HashMap::new(),
-            by_file_and_name: HashMap::new(),
-            by_scope_and_name: HashMap::new(),
+            records: Vec::new(),
+            free_slots: Vec::new(),
+            by_id: HashMap::with_hasher(RandomState::default()),
+            by_file: HashMap::with_hasher(RandomState::default()),
+            cold_extras: HashMap::with_hasher(RandomState::default()),
+        }
+    }
+
+    fn to_full_record(&self, slot: u32, hot: &SymbolHotRecord) -> SymbolRecord {
+        let (span, signature, docstring) = if let Some(extra) = self.cold_extras.get(&slot) {
+            (extra.span, extra.signature.clone(), extra.docstring.clone())
+        } else {
+            let pos = Position::new(0, 0, hot.start_byte as usize);
+            (Span::new(pos, pos), None, None)
+        };
+        SymbolRecord {
+            id: hot.symbol_id(),
+            name: hot.name_id(),
+            qualified_name: hot.qualified_name_id(),
+            kind: hot.symbol_kind(),
+            visibility: hot.symbol_visibility(),
+            file_id: hot.file_id(),
+            scope_id: hot.scope_id(),
+            span,
+            confidence: hot.symbol_confidence(),
+            is_async: hot.is_async(),
+            signature,
+            docstring,
         }
     }
 }
 
-/// Concurrent, multi-indexed symbol table for fast symbol lookups across repository files.
+/// Concurrent, memory-bounded symbol table backed by 32-byte `SymbolHotRecord`s and a free-list.
 pub struct SymbolTable {
     inner: RwLock<TableInner>,
     counter: AtomicU64,
@@ -89,152 +302,148 @@ impl SymbolTable {
         SymbolId::new(self.counter.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Inserts or updates a symbol record in the table and updates all indexes idempotently.
+    /// Inserts or updates a symbol record in the table and updates `by_id` and `by_file`.
     pub fn insert(&self, record: SymbolRecord) -> SymbolId {
         let id = record.id;
-        let name = record.name;
-        let qualified_name = record.qualified_name;
         let file_id = record.file_id;
-        let scope_id = record.scope_id;
+        let flags = if record.is_async {
+            SYMBOL_FLAG_ASYNC
+        } else {
+            0
+        };
+        let hot = SymbolHotRecord {
+            id: id.as_u64(),
+            name: record.name.as_u32(),
+            qualified_name: record.qualified_name.as_u32(),
+            file_id: file_id.as_u32(),
+            scope_id: record.scope_id.as_u32(),
+            start_byte: record.span.start.byte_offset as u32,
+            kind: symbol_kind_to_u8(record.kind),
+            visibility: visibility_to_u8(record.visibility),
+            confidence: confidence_to_u8(record.confidence),
+            flags,
+        };
+        let extra = SymbolColdExtra {
+            span: record.span,
+            signature: record.signature,
+            docstring: record.docstring,
+        };
 
         let mut inner = self.inner.write();
 
-        if let Some(old) = inner.records.insert(id, record) {
-            // Clean up old index entries if metadata changed
-            if old.name != name {
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_name.entry(old.name)
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
+        if let Some(&slot) = inner.by_id.get(&id) {
+            let old_file_id = inner.records[slot as usize].file_id();
+            inner.records[slot as usize] = hot;
+            inner.cold_extras.insert(slot, extra);
+
+            if old_file_id != file_id {
+                if let Some(slots) = inner.by_file.get_mut(&old_file_id) {
+                    slots.retain(|&s| s != slot);
+                    if slots.is_empty() {
+                        inner.by_file.remove(&old_file_id);
                     }
                 }
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_file_and_name.entry((old.file_id, old.name))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner
-                    .by_scope_and_name
-                    .entry(((old.file_id, old.scope_id), old.name))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
+                inner.by_file.entry(file_id).or_default().push(slot);
             }
-            if old.qualified_name != qualified_name {
-                inner.by_qualified_name.remove(&old.qualified_name);
-            }
-            if old.scope_id != scope_id {
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_scope.entry((old.file_id, old.scope_id))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner
-                    .by_scope_and_name
-                    .entry(((old.file_id, old.scope_id), old.name))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-            }
-            if old.file_id != file_id {
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_file.entry(old.file_id)
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-            }
+            return id;
         }
 
-        let name_entry = inner.by_name.entry(name).or_default();
-        if !name_entry.contains(&id) {
-            name_entry.push(id);
-        }
-        inner.by_qualified_name.insert(qualified_name, id);
+        let slot = if let Some(free_slot) = inner.free_slots.pop() {
+            inner.records[free_slot as usize] = hot;
+            free_slot
+        } else {
+            let s = inner.records.len() as u32;
+            inner.records.push(hot);
+            s
+        };
 
-        let file_entry = inner.by_file.entry(file_id).or_default();
-        if !file_entry.contains(&id) {
-            file_entry.push(id);
-        }
-
-        let scope_entry = inner.by_scope.entry((file_id, scope_id)).or_default();
-        if !scope_entry.contains(&id) {
-            scope_entry.push(id);
-        }
-
-        let file_name_entry = inner.by_file_and_name.entry((file_id, name)).or_default();
-        if !file_name_entry.contains(&id) {
-            file_name_entry.push(id);
-        }
-
-        let scope_name_entry = inner
-            .by_scope_and_name
-            .entry(((file_id, scope_id), name))
-            .or_default();
-        if !scope_name_entry.contains(&id) {
-            scope_name_entry.push(id);
-        }
-
+        inner.by_id.insert(id, slot);
+        inner.by_file.entry(file_id).or_default().push(slot);
+        inner.cold_extras.insert(slot, extra);
         id
+    }
+
+    /// Evicts cold metadata (`signature`, `docstring`, full `Span`) after SQLite sync
+    /// so steady-state RAM stays bounded to 32-byte `SymbolHotRecord`s + `by_id` + `by_file`.
+    pub fn evict_cold_metadata(&self) {
+        let mut inner = self.inner.write();
+        inner.cold_extras.clear();
+        inner.cold_extras.shrink_to_fit();
+    }
+
+    /// Retrieves a copy of the 32-byte `SymbolHotRecord` by its `SymbolId`.
+    pub fn get_hot(&self, id: SymbolId) -> Option<SymbolHotRecord> {
+        let inner = self.inner.read();
+        let &slot = inner.by_id.get(&id)?;
+        let rec = inner.records.get(slot as usize)?;
+        if rec.is_deleted() {
+            None
+        } else {
+            Some(*rec)
+        }
     }
 
     /// Retrieves a clone of a symbol record by its `SymbolId`.
     pub fn get(&self, id: SymbolId) -> Option<SymbolRecord> {
         let inner = self.inner.read();
-        inner.records.get(&id).cloned()
+        let &slot = inner.by_id.get(&id)?;
+        let hot = inner.records.get(slot as usize)?;
+        if hot.is_deleted() {
+            return None;
+        }
+        Some(inner.to_full_record(slot, hot))
     }
 
     /// Retrieves the enclosing `FileId` of a symbol without cloning the full record.
     pub fn get_file_id(&self, id: SymbolId) -> Option<FileId> {
         let inner = self.inner.read();
-        inner.records.get(&id).map(|r| r.file_id)
+        let &slot = inner.by_id.get(&id)?;
+        let hot = inner.records.get(slot as usize)?;
+        if hot.is_deleted() {
+            None
+        } else {
+            Some(hot.file_id())
+        }
     }
 
     /// Retrieves the qualified name `StringId` of a symbol without cloning the full record.
     pub fn get_qualified_name(&self, id: SymbolId) -> Option<StringId> {
         let inner = self.inner.read();
-        inner.records.get(&id).map(|r| r.qualified_name)
+        let &slot = inner.by_id.get(&id)?;
+        let hot = inner.records.get(slot as usize)?;
+        if hot.is_deleted() {
+            None
+        } else {
+            Some(hot.qualified_name_id())
+        }
     }
 
-    /// Finds all symbol IDs matching the given interned identifier name.
+    /// Finds all symbol IDs matching the given interned identifier name by scanning
+    /// contiguous `SymbolHotRecord`s (permanent `by_name` map was dropped in Phase 2).
     pub fn find_by_name(&self, name: StringId) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
-        inner.by_name.get(&name).cloned().unwrap_or_default()
+        let target = name.as_u32();
+        let mut out = SmallVec::new();
+        for rec in &inner.records {
+            if !rec.is_deleted() && rec.name == target {
+                out.push(rec.symbol_id());
+            }
+        }
+        out
     }
 
     /// Finds all symbol IDs matching the given identifier name along with their `FileId` and
     /// qualified name `StringId` under a single read lock.
-    ///
-    /// Eliminates multiple lock acquisitions during cross-file import resolution.
     pub fn find_candidates_with_meta(
         &self,
         name: StringId,
     ) -> SmallVec<[(SymbolId, FileId, StringId); 2]> {
         let inner = self.inner.read();
-        let Some(ids) = inner.by_name.get(&name) else {
-            return SmallVec::new();
-        };
-
-        let mut result = SmallVec::with_capacity(ids.len());
-        for &id in ids {
-            if let Some(record) = inner.records.get(&id) {
-                result.push((id, record.file_id, record.qualified_name));
+        let target = name.as_u32();
+        let mut result = SmallVec::new();
+        for rec in &inner.records {
+            if !rec.is_deleted() && rec.name == target {
+                result.push((rec.symbol_id(), rec.file_id(), rec.qualified_name_id()));
             }
         }
         result
@@ -243,11 +452,18 @@ impl SymbolTable {
     /// Finds all symbol IDs matching the given name declared in a specific file.
     pub fn find_in_file_by_name(&self, file_id: FileId, name: StringId) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
-        inner
-            .by_file_and_name
-            .get(&(file_id, name))
-            .cloned()
-            .unwrap_or_default()
+        let Some(slots) = inner.by_file.get(&file_id) else {
+            return SmallVec::new();
+        };
+        let target = name.as_u32();
+        let mut out = SmallVec::new();
+        for &slot in slots {
+            let rec = &inner.records[slot as usize];
+            if !rec.is_deleted() && rec.name == target {
+                out.push(rec.symbol_id());
+            }
+        }
+        out
     }
 
     /// Finds all symbol IDs matching the given name declared in a specific lexical scope of a file.
@@ -258,169 +474,186 @@ impl SymbolTable {
         name: StringId,
     ) -> SmallVec<[SymbolId; 2]> {
         let inner = self.inner.read();
-        inner
-            .by_scope_and_name
-            .get(&((file_id, scope_id), name))
-            .cloned()
-            .unwrap_or_default()
+        let Some(slots) = inner.by_file.get(&file_id) else {
+            return SmallVec::new();
+        };
+        let target_name = name.as_u32();
+        let target_scope = scope_id.as_u32();
+        let mut out = SmallVec::new();
+        for &slot in slots {
+            let rec = &inner.records[slot as usize];
+            if !rec.is_deleted() && rec.scope_id == target_scope && rec.name == target_name {
+                out.push(rec.symbol_id());
+            }
+        }
+        out
     }
 
-    /// Iterates over all registered symbol records under a single read lock without allocating.
+    /// Iterates over all live registered symbol records under a single read lock.
     pub fn for_each_record<F>(&self, mut f: F)
     where
         F: FnMut(&SymbolRecord),
     {
         let inner = self.inner.read();
-        for record in inner.records.values() {
-            f(record);
+        for (slot, hot) in inner.records.iter().enumerate() {
+            if !hot.is_deleted() {
+                let rec = inner.to_full_record(slot as u32, hot);
+                f(&rec);
+            }
         }
     }
 
-    /// Iterates over all registered symbol records under a single read lock with fallible closure.
+    /// Iterates over all live registered symbol records under a single read lock with fallible closure.
     pub fn try_for_each_record<F, E>(&self, mut f: F) -> Result<(), E>
     where
         F: FnMut(&SymbolRecord) -> Result<(), E>,
     {
         let inner = self.inner.read();
-        for record in inner.records.values() {
-            f(record)?;
+        for (slot, hot) in inner.records.iter().enumerate() {
+            if !hot.is_deleted() {
+                let rec = inner.to_full_record(slot as u32, hot);
+                f(&rec)?;
+            }
         }
         Ok(())
+    }
+
+    /// Iterates over all live 32-byte `SymbolHotRecord`s without allocating.
+    pub fn for_each_hot<F>(&self, mut f: F)
+    where
+        F: FnMut(&SymbolHotRecord),
+    {
+        let inner = self.inner.read();
+        for hot in &inner.records {
+            if !hot.is_deleted() {
+                f(hot);
+            }
+        }
     }
 
     /// Finds a symbol record by its fully qualified name.
     pub fn find_by_qualified_name(&self, qualified_name: StringId) -> Option<SymbolRecord> {
         let inner = self.inner.read();
-        let id = inner.by_qualified_name.get(&qualified_name)?;
-        inner.records.get(id).cloned()
+        let target = qualified_name.as_u32();
+        for (slot, hot) in inner.records.iter().enumerate() {
+            if !hot.is_deleted() && hot.qualified_name == target {
+                return Some(inner.to_full_record(slot as u32, hot));
+            }
+        }
+        None
     }
 
     /// Finds all symbol IDs declared in a specific file.
     pub fn find_in_file(&self, file_id: FileId) -> Vec<SymbolId> {
         let inner = self.inner.read();
-        inner.by_file.get(&file_id).cloned().unwrap_or_default()
+        let Some(slots) = inner.by_file.get(&file_id) else {
+            return Vec::new();
+        };
+        slots
+            .iter()
+            .filter_map(|&slot| {
+                let rec = &inner.records[slot as usize];
+                if rec.is_deleted() {
+                    None
+                } else {
+                    Some(rec.symbol_id())
+                }
+            })
+            .collect()
     }
 
     /// Finds all symbol IDs declared in a specific lexical scope of a file.
     pub fn find_in_scope(&self, file_id: FileId, scope_id: ScopeId) -> SmallVec<[SymbolId; 4]> {
         let inner = self.inner.read();
-        inner
-            .by_scope
-            .get(&(file_id, scope_id))
-            .cloned()
-            .unwrap_or_default()
+        let Some(slots) = inner.by_file.get(&file_id) else {
+            return SmallVec::new();
+        };
+        let target_scope = scope_id.as_u32();
+        let mut out = SmallVec::new();
+        for &slot in slots {
+            let rec = &inner.records[slot as usize];
+            if !rec.is_deleted() && rec.scope_id == target_scope {
+                out.push(rec.symbol_id());
+            }
+        }
+        out
     }
 
-    /// Returns the total number of indexed symbols.
+    /// Returns the total number of live indexed symbols.
     pub fn len(&self) -> usize {
+        self.inner.read().by_id.len()
+    }
+
+    /// Returns the number of free slots currently queued for reuse.
+    pub fn free_slot_count(&self) -> usize {
+        self.inner.read().free_slots.len()
+    }
+
+    /// Returns the total allocated slot capacity (`records.len()`).
+    pub fn slot_count(&self) -> usize {
         self.inner.read().records.len()
     }
 
-    /// Returns a snapshot of all registered symbol records.
+    /// Returns a snapshot of all live registered symbol records.
     pub fn all_records(&self) -> Vec<SymbolRecord> {
         let inner = self.inner.read();
-        inner.records.values().cloned().collect()
+        let mut out = Vec::with_capacity(inner.by_id.len());
+        for (slot, hot) in inner.records.iter().enumerate() {
+            if !hot.is_deleted() {
+                out.push(inner.to_full_record(slot as u32, hot));
+            }
+        }
+        out
     }
 
-    /// Removes all symbol records and associated indexes for a specific file.
-    ///
-    /// Essential for revision-aware incremental updates (Principle 3).
+    /// Removes all symbol records for a specific file, marking slots `DELETED` and pushing
+    /// their indices onto `free_slots` (never `swap_remove`, preserving slot stability).
     pub fn remove_file(&self, file_id: FileId) -> Vec<SymbolId> {
         let mut inner = self.inner.write();
-        let sym_ids = inner.by_file.remove(&file_id).unwrap_or_default();
+        let slots = inner.by_file.remove(&file_id).unwrap_or_default();
+        let mut removed = Vec::with_capacity(slots.len());
 
-        for &id in &sym_ids {
-            if let Some(record) = inner.records.remove(&id) {
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_name.entry(record.name)
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-                inner.by_qualified_name.remove(&record.qualified_name);
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_file_and_name.entry((file_id, record.name))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-                if let std::collections::hash_map::Entry::Occupied(mut e) = inner
-                    .by_scope_and_name
-                    .entry(((file_id, record.scope_id), record.name))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    inner.by_scope.entry((file_id, record.scope_id))
-                {
-                    e.get_mut().retain(|x| *x != id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
+        for slot in slots {
+            let hot = &mut inner.records[slot as usize];
+            if !hot.is_deleted() {
+                let id = hot.symbol_id();
+                hot.flags |= SYMBOL_FLAG_DELETED;
+                inner.by_id.remove(&id);
+                inner.cold_extras.remove(&slot);
+                inner.free_slots.push(slot);
+                removed.push(id);
             }
         }
 
-        sym_ids
+        removed
     }
 
-    /// Removes a single symbol record and cleans up all its index entries.
+    /// Removes a single symbol record, marking its slot `DELETED` and pushing onto `free_slots`.
     pub fn remove_symbol(&self, id: SymbolId) -> Option<SymbolRecord> {
         let mut inner = self.inner.write();
-        let record = inner.records.remove(&id)?;
-        let file_id = record.file_id;
+        let slot = inner.by_id.remove(&id)?;
+        let hot_copy = inner.records[slot as usize];
+        if hot_copy.is_deleted() {
+            return None;
+        }
+        let full = inner.to_full_record(slot, &hot_copy);
 
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_name.entry(record.name)
-        {
-            e.get_mut().retain(|x| *x != id);
-            if e.get().is_empty() {
-                e.remove_entry();
-            }
-        }
-        inner.by_qualified_name.remove(&record.qualified_name);
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner.by_file.entry(file_id) {
-            e.get_mut().retain(|x| *x != id);
-            if e.get().is_empty() {
-                e.remove_entry();
-            }
-        }
-        if let std::collections::hash_map::Entry::Occupied(mut e) =
-            inner.by_file_and_name.entry((file_id, record.name))
-        {
-            e.get_mut().retain(|x| *x != id);
-            if e.get().is_empty() {
-                e.remove_entry();
-            }
-        }
-        if let std::collections::hash_map::Entry::Occupied(mut e) = inner
-            .by_scope_and_name
-            .entry(((file_id, record.scope_id), record.name))
-        {
-            e.get_mut().retain(|x| *x != id);
-            if e.get().is_empty() {
-                e.remove_entry();
-            }
-        }
-        if let std::collections::hash_map::Entry::Occupied(mut e) =
-            inner.by_scope.entry((file_id, record.scope_id))
-        {
-            e.get_mut().retain(|x| *x != id);
-            if e.get().is_empty() {
-                e.remove_entry();
+        inner.records[slot as usize].flags |= SYMBOL_FLAG_DELETED;
+        inner.cold_extras.remove(&slot);
+        inner.free_slots.push(slot);
+
+        let file_id = hot_copy.file_id();
+        if let Some(file_slots) = inner.by_file.get_mut(&file_id) {
+            file_slots.retain(|&s| s != slot);
+            if file_slots.is_empty() {
+                inner.by_file.remove(&file_id);
             }
         }
 
-        Some(record)
+        Some(full)
     }
 
-    /// Returns true if no symbols are indexed.
+    /// Returns true if no live symbols are indexed.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -436,6 +669,11 @@ impl Default for SymbolTable {
 mod tests {
     use super::*;
     use tarkik_core::Position;
+
+    #[test]
+    fn test_symbol_hot_record_size_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<SymbolHotRecord>(), 32);
+    }
 
     #[test]
     fn test_symbol_table_insert_and_lookup() {
@@ -477,5 +715,49 @@ mod tests {
 
         let by_scope = table.find_in_scope(FileId::new(1), ScopeId::new(0));
         assert_eq!(by_scope.as_slice(), &[sym_id]);
+    }
+
+    #[test]
+    fn test_free_slots_watch_edit_stability() {
+        let table = SymbolTable::new();
+        let span = Span::new(Position::new(1, 1, 0), Position::new(2, 1, 20));
+        let make_rec = |id: u64, name: u32, file: u32| SymbolRecord {
+            id: SymbolId::new(id),
+            name: StringId::new(name),
+            qualified_name: StringId::new(name + 100),
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: FileId::new(file),
+            scope_id: ScopeId::new(0),
+            span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        };
+
+        table.insert(make_rec(1, 10, 1));
+        table.insert(make_rec(2, 11, 1));
+        table.insert(make_rec(3, 12, 2));
+        assert_eq!(table.slot_count(), 3);
+        assert_eq!(table.len(), 3);
+
+        // Remove middle symbol (id=2) -> slot 1 marked DELETED, pushed to free_slots
+        let removed = table.remove_symbol(SymbolId::new(2));
+        assert!(removed.is_some());
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.free_slot_count(), 1);
+        assert_eq!(table.slot_count(), 3);
+        assert!(table.get_hot(SymbolId::new(2)).is_none());
+        // Other slots remain intact
+        assert!(table.get_hot(SymbolId::new(1)).is_some());
+        assert!(table.get_hot(SymbolId::new(3)).is_some());
+
+        // Insert id=4 -> reuses slot 1 from free_slots without growing records Vec
+        table.insert(make_rec(4, 13, 1));
+        assert_eq!(table.len(), 3);
+        assert_eq!(table.free_slot_count(), 0);
+        assert_eq!(table.slot_count(), 3);
+        assert_eq!(table.find_in_file(FileId::new(1)).len(), 2);
     }
 }

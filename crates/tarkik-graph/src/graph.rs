@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet, VecDeque};
 use tarkik_core::{Confidence, FileId, RelationshipKind, SymbolId};
 
-use crate::adjacency::CompactAdjacencyIndex;
+use crate::adjacency::{CompactAdjacencyIndex, NodeIdx, PackedEdgeMeta, SoaCsrGraph};
 use crate::edge::{CompactEdge, GraphEdge, TraversalHop};
 use crate::error::{GraphError, GraphResult};
 use crate::node::GraphNode;
@@ -420,6 +420,32 @@ impl TarkikGraph {
             .edge_weights()
             .filter(|e| e.confidence.is_unresolved())
             .count()
+    }
+
+    /// Materializes a compact `SoaCsrGraph` snapshot from the current `TarkikGraph` state.
+    pub fn build_soa_csr(&self) -> SoaCsrGraph {
+        let mut symbols = Vec::with_capacity(self.symbol_to_node.len());
+        let mut sym_to_idx: HashMap<SymbolId, NodeIdx> =
+            HashMap::with_capacity(self.symbol_to_node.len());
+        for &sym in self.symbol_to_node.keys() {
+            let idx = symbols.len() as NodeIdx;
+            symbols.push(sym);
+            sym_to_idx.insert(sym, idx);
+        }
+
+        let mut edges = Vec::with_capacity(self.graph.edge_count());
+        self.for_each_edge(|src, dst, edge| {
+            if let (Some(&s_idx), Some(&d_idx)) = (sym_to_idx.get(&src), sym_to_idx.get(&dst)) {
+                let line = edge.call_site_span.map_or(0, |sp| sp.start.line);
+                edges.push((
+                    s_idx,
+                    d_idx,
+                    PackedEdgeMeta::new(line, edge.relationship, edge.confidence),
+                ));
+            }
+        });
+
+        SoaCsrGraph::from_base(&symbols, &edges)
     }
 }
 

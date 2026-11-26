@@ -6,12 +6,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use ignore::WalkBuilder;
 use parking_lot::RwLock;
 use rayon::prelude::*;
-use tarkik_context::{SearchDoc, SearchIndex};
-use tarkik_core::telemetry::{EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot};
+use tarkik_core::telemetry::{
+    EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot, TelemetryFrame, TelemetryRecorder,
+    TELEMETRY_PHASE_COLD_INDEX, TELEMETRY_PHASE_WATCH_REFRESH,
+};
 use tarkik_core::{
     AdaptiveConfig, Confidence, FileId, HardwareProfile, RevisionId, StringInterner, SymbolId,
     SymbolKind,
@@ -27,6 +30,7 @@ use tarkik_semantic::{
     DbOperationKind, ProcessedFileReport, ReferenceResolver, SchemaModel, ScopeTree,
     SemanticAnalyzer, SemanticFileSummary, SymbolDetails, SymbolTable,
 };
+use tarkik_storage::StorageEngine;
 use tree_sitter::Tree;
 
 use crate::error::{ExplorerError, ExplorerResult};
@@ -118,7 +122,7 @@ pub struct ExplorerEngine {
     registry: Arc<LanguageRegistry>,
     interner: Arc<StringInterner>,
     symbol_table: Arc<SymbolTable>,
-    search_index: SearchIndex,
+    storage: StorageEngine,
     file_id_counter: AtomicU32,
     revision: AtomicU64,
     store: RwLock<ExplorerStore>,
@@ -126,6 +130,8 @@ pub struct ExplorerEngine {
     metrics: Arc<EngineMetrics>,
     health_monitor: Arc<HealthMonitor>,
     adaptive_cfg: AdaptiveConfig,
+    telemetry: RwLock<Option<Arc<TelemetryRecorder>>>,
+    started_at: Instant,
 }
 
 /// Internal helper holding the results of dynamic programming workflow analytics.
@@ -284,6 +290,25 @@ impl ExplorerEngine {
     /// Scans, parses, correlates schemas, and builds the initial explorer state for `repo_root`.
     pub fn open(repo_root: impl AsRef<Path>, root_file: Option<&str>) -> ExplorerResult<Arc<Self>> {
         let raw_root = repo_root.as_ref();
+        let auto_telemetry = if std::env::var_os("TARKIK_TELEMETRY").is_some() && raw_root.is_dir()
+        {
+            TelemetryRecorder::new(raw_root.join(".tarkik/telemetry.bin"), 256)
+                .ok()
+                .map(Arc::new)
+        } else {
+            None
+        };
+        Self::open_with_telemetry(raw_root, root_file, auto_telemetry)
+    }
+
+    /// Scans, parses, correlates schemas, and builds the initial explorer state with an optional telemetry recorder.
+    pub fn open_with_telemetry(
+        repo_root: impl AsRef<Path>,
+        root_file: Option<&str>,
+        telemetry: Option<Arc<TelemetryRecorder>>,
+    ) -> ExplorerResult<Arc<Self>> {
+        let started_at = Instant::now();
+        let raw_root = repo_root.as_ref();
         if !raw_root.is_dir() {
             return Err(ExplorerError::InvalidRepository(format!(
                 "'{}' is not an existing directory",
@@ -302,8 +327,8 @@ impl ExplorerEngine {
         let parser_pool = Arc::new(ParserPool::new(Arc::clone(&registry)));
         let interner = Arc::new(StringInterner::new());
         let symbol_table = Arc::new(SymbolTable::new());
-        let search_index =
-            SearchIndex::create_in_ram().map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+        let storage =
+            StorageEngine::open_in_memory().map_err(|e| ExplorerError::Analysis(e.to_string()))?;
 
         let hw = HardwareProfile::detect();
         let adaptive_cfg = AdaptiveConfig::from_tier(hw.resource_tier);
@@ -346,8 +371,12 @@ impl ExplorerEngine {
                         &symbol_table,
                         &interner,
                     );
-                    let db_ext =
-                        extract_file_database_artifacts(file_id, &parsed, source.as_bytes(), &semantic);
+                    let db_ext = extract_file_database_artifacts(
+                        file_id,
+                        &parsed,
+                        source.as_bytes(),
+                        &semantic,
+                    );
 
                     Some(CachedExplorerFile {
                         file_id,
@@ -447,26 +476,27 @@ impl ExplorerEngine {
 
         let store = Self::rebuild_derived_store(files_map, path_to_id, &symbol_table, &interner);
 
-        // Index initial search documents into Tantivy RAM index
-        Self::populate_search_index(&search_index, &store, &symbol_table, &interner)?;
+        // Index initial symbols into SQLite FTS5 + COLLATE NOCASE (0 MB Tantivy writer RAM)
+        Self::sync_storage_symbols(&storage, &store, &symbol_table, &interner)?;
 
         let chosen_root =
             validated_root.or_else(|| store.root_candidates.first().map(|c| c.file_path.clone()));
 
+        let symbol_count = symbol_table.len();
         let metrics = Arc::new(EngineMetrics::new());
         metrics.set_files_indexed(store.files.len());
-        metrics.set_symbols_indexed(symbol_table.len());
+        metrics.set_symbols_indexed(symbol_count);
         let health_monitor = Arc::new(HealthMonitor::with_metrics(Arc::clone(&metrics)));
         health_monitor.set_ready(true);
 
-        Ok(Arc::new(Self {
+        let engine = Arc::new(Self {
             repo_root: canonical_root,
             repo_name,
             default_root_file: RwLock::new(chosen_root),
             registry,
             interner,
             symbol_table,
-            search_index,
+            storage,
             file_id_counter,
             revision: AtomicU64::new(1),
             store: RwLock::new(store),
@@ -474,7 +504,41 @@ impl ExplorerEngine {
             metrics,
             health_monitor,
             adaptive_cfg,
-        }))
+            telemetry: RwLock::new(telemetry),
+            started_at,
+        });
+
+        engine.record_telemetry(
+            TELEMETRY_PHASE_COLD_INDEX,
+            symbol_count as u64,
+            started_at.elapsed().as_nanos() as u64,
+            0,
+        );
+
+        Ok(engine)
+    }
+
+    /// Attaches or replaces the diagnostic [`TelemetryRecorder`] for this engine.
+    pub fn set_telemetry(&self, recorder: Arc<TelemetryRecorder>) {
+        *self.telemetry.write() = Some(recorder);
+    }
+
+    /// Records a 64-byte diagnostic telemetry frame if a recorder is attached.
+    pub fn record_telemetry(&self, phase_id: u32, entity_id: u64, duration_ns: u64, flags: u16) {
+        if let Some(ref rec) = *self.telemetry.read() {
+            rec.record(TelemetryFrame {
+                timestamp_ns: self.started_at.elapsed().as_nanos() as u64,
+                duration_ns,
+                entity_id,
+                rss_bytes: 0,
+                commit_bytes: 0,
+                page_faults: 0,
+                cpu_ms: 0,
+                phase_id,
+                flags,
+                _pad: 0,
+            });
+        }
     }
 
     /// Returns a reference to the atomic engine metrics collector.
@@ -534,6 +598,7 @@ impl ExplorerEngine {
         if changed_abs_paths.is_empty() {
             return Ok(false);
         }
+        let refresh_started = Instant::now();
 
         let mut modified_rel: Vec<(String, PathBuf)> = Vec::new();
         let mut removed_rel: Vec<String> = Vec::new();
@@ -582,7 +647,6 @@ impl ExplorerEngine {
             if let Some(fid) = path_to_id.remove(&rel) {
                 files_map.remove(&fid);
                 self.symbol_table.remove_file(fid);
-                let _ = self.search_index.remove_file_symbols(fid);
             }
         }
 
@@ -750,25 +814,27 @@ impl ExplorerEngine {
         let new_store =
             Self::rebuild_derived_store(files_map, path_to_id, &self.symbol_table, &self.interner);
 
-        // Update search index incrementally for touched files
-        for fid in touched_file_ids {
-            let _ = self.search_index.remove_file_symbols(fid);
-            if let Some(file_entry) = new_store.files.get(&fid) {
-                Self::index_file_search_docs(
-                    &self.search_index,
-                    file_entry,
-                    &self.symbol_table,
-                    &self.interner,
-                );
-            }
+        // Sync updated symbols into SQLite FTS5 + COLLATE NOCASE
+        if !touched_file_ids.is_empty() {
+            let _ = Self::sync_storage_symbols(
+                &self.storage,
+                &new_store,
+                &self.symbol_table,
+                &self.interner,
+            );
         }
-        let _ = self.search_index.commit();
 
         self.metrics.set_files_indexed(new_store.files.len());
         self.metrics.set_symbols_indexed(self.symbol_table.len());
         *self.store.write() = new_store;
         self.workflow_cache.write().clear();
-        self.revision.fetch_add(1, Ordering::Relaxed);
+        let new_rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        self.record_telemetry(
+            TELEMETRY_PHASE_WATCH_REFRESH,
+            new_rev,
+            refresh_started.elapsed().as_nanos() as u64,
+            0,
+        );
         Ok(true)
     }
 
@@ -833,7 +899,7 @@ impl ExplorerEngine {
         max_depth: usize,
         include_db: bool,
         include_unresolved: bool,
-    ) -> WorkflowGraphResponse {
+    ) -> Arc<WorkflowGraphResponse> {
         self.build_workflow_with_scope(
             requested_root_file,
             root_symbol_id,
@@ -854,7 +920,7 @@ impl ExplorerEngine {
         include_db: bool,
         include_unresolved: bool,
         scope: &str,
-    ) -> WorkflowGraphResponse {
+    ) -> Arc<WorkflowGraphResponse> {
         let normalized_scope = if scope.eq_ignore_ascii_case("project") {
             "project"
         } else {
@@ -873,7 +939,7 @@ impl ExplorerEngine {
         self.metrics.record_query();
         if let Some(cached) = self.workflow_cache.read().get(&cache_key).cloned() {
             self.metrics.record_cache_hit();
-            return (*cached).clone();
+            return cached;
         }
         self.metrics.record_cache_miss();
 
@@ -1140,7 +1206,7 @@ impl ExplorerEngine {
                 .then(a.label.cmp(&b.label))
         });
 
-        let resp = WorkflowGraphResponse {
+        let resp = Arc::new(WorkflowGraphResponse {
             revision: rev,
             scope: normalized_scope.to_string(),
             root_file: chosen_root_file,
@@ -1153,7 +1219,7 @@ impl ExplorerEngine {
             critical_path: analytics.critical_path,
             max_execution_depth: analytics.max_execution_depth,
             total_reachable_db_ops: analytics.total_reachable_db_ops,
-        };
+        });
 
         {
             let mut cache = self.workflow_cache.write();
@@ -1165,7 +1231,7 @@ impl ExplorerEngine {
                     cache.remove(&k);
                 }
             }
-            cache.insert(cache_key, Arc::new(resp.clone()));
+            cache.insert(cache_key, Arc::clone(&resp));
         }
 
         resp
@@ -1517,14 +1583,17 @@ impl ExplorerEngine {
             }
         }
 
-        // 2. Tantivy BM25 search over symbols, docstrings, signatures, and source tokens
-        if let Ok(bm25_hits) = self.search_index.search(q, max_hits) {
-            for r in bm25_hits {
-                let line = self
-                    .symbol_table
-                    .get(r.symbol_id)
-                    .map(|rec| rec.span.start.line)
-                    .unwrap_or(1);
+        // 2. SQLite FTS5 trigram + COLLATE NOCASE search over symbols
+        if let Ok(fts_hits) = self.storage.search_symbols(q, max_hits) {
+            for r in fts_hits {
+                let rec = self.symbol_table.get(r.symbol_id);
+                let line = rec.as_ref().map(|rec| rec.span.start.line).unwrap_or(1);
+                let preview = rec.and_then(|rec| rec.docstring.or(rec.signature));
+                let file_path = store
+                    .files
+                    .get(&r.file_id)
+                    .map(|f| f.relative_path.clone())
+                    .unwrap_or_default();
                 hits.push(SearchHitDto {
                     hit_type: "symbol".to_string(),
                     symbol_id: Some(r.symbol_id.as_u64()),
@@ -1532,9 +1601,9 @@ impl ExplorerEngine {
                     name: r.name,
                     qualified_name: r.qualified_name,
                     kind: r.kind,
-                    file_path: r.file_path,
+                    file_path,
                     line,
-                    preview: r.docstring.or(r.signature),
+                    preview,
                 });
             }
         }
@@ -1689,7 +1758,7 @@ impl ExplorerEngine {
         CriticalPathAnalysis {
             revision: wf.revision,
             root: root_name,
-            path_node_ids: wf.critical_path,
+            path_node_ids: wf.critical_path.clone(),
             total_hops: steps.len(),
             total_db_operations: total_db,
             total_conditions: total_conds,
@@ -2987,9 +3056,12 @@ impl ExplorerEngine {
         let mut processed_reports = Vec::with_capacity(n_files);
         let mut symbol_details: HashMap<SymbolId, SymbolDetails> = HashMap::with_capacity(est_syms);
         let mut symbol_paths: HashMap<SymbolId, String> = HashMap::with_capacity(est_syms);
-        let mut outgoing_calls: HashMap<SymbolId, Vec<CallSiteRecord>> = HashMap::with_capacity(est_syms);
-        let mut incoming_calls: HashMap<SymbolId, Vec<CallSiteRecord>> = HashMap::with_capacity(est_syms);
-        let mut module_calls_by_file: HashMap<FileId, Vec<CallSiteRecord>> = HashMap::with_capacity(n_files);
+        let mut outgoing_calls: HashMap<SymbolId, Vec<CallSiteRecord>> =
+            HashMap::with_capacity(est_syms);
+        let mut incoming_calls: HashMap<SymbolId, Vec<CallSiteRecord>> =
+            HashMap::with_capacity(est_syms);
+        let mut module_calls_by_file: HashMap<FileId, Vec<CallSiteRecord>> =
+            HashMap::with_capacity(n_files);
 
         for fid in &sorted_file_ids {
             let Some(f) = files.get(fid) else {
@@ -3109,7 +3181,8 @@ impl ExplorerEngine {
             }
         }
 
-        let mut internal_imports_cache: HashMap<FileId, Vec<(FileId, ImportInfo)>> = HashMap::with_capacity(n_files);
+        let mut internal_imports_cache: HashMap<FileId, Vec<(FileId, ImportInfo)>> =
+            HashMap::with_capacity(n_files);
         for fid in &sorted_file_ids {
             if let Some(src_file) = files.get(fid) {
                 let resolved = Self::resolve_imports_from_file_data(src_file, &path_to_id);
@@ -3119,7 +3192,8 @@ impl ExplorerEngine {
             }
         }
 
-        let mut priority_callables_cache: HashMap<FileId, Vec<SymbolId>> = HashMap::with_capacity(n_files);
+        let mut priority_callables_cache: HashMap<FileId, Vec<SymbolId>> =
+            HashMap::with_capacity(n_files);
         let mut ranked: Vec<(u8, u32, SymbolId)> = Vec::with_capacity(16);
         for fid in &sorted_file_ids {
             if let Some(file_entry) = files.get(fid) {
@@ -3193,58 +3267,28 @@ impl ExplorerEngine {
         }
     }
 
-    fn populate_search_index(
-        search_index: &SearchIndex,
+    fn sync_storage_symbols(
+        storage: &StorageEngine,
         store: &ExplorerStore,
         symbol_table: &SymbolTable,
         interner: &StringInterner,
     ) -> ExplorerResult<()> {
-        for file in store.files.values() {
-            Self::index_file_search_docs(search_index, file, symbol_table, interner);
-        }
-        search_index
-            .commit()
+        storage
+            .upsert_files_batch(store.files.values().map(|f| {
+                (
+                    f.file_id,
+                    f.relative_path.as_str(),
+                    f.revision.as_str(),
+                    0usize,
+                    f.line_count,
+                    f.language.map(|l| l.as_str()).unwrap_or(""),
+                )
+            }))
+            .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+        storage
+            .sync_symbols(symbol_table, interner)
             .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
         Ok(())
-    }
-
-    fn index_file_search_docs(
-        search_index: &SearchIndex,
-        file: &CachedExplorerFile,
-        symbol_table: &SymbolTable,
-        interner: &StringInterner,
-    ) {
-        let Some(ref sem) = file.semantic else {
-            return;
-        };
-        let mut docs = Vec::with_capacity(sem.symbols.len());
-        let rev_str = file.revision.as_str().to_string();
-
-        for s_span in &sem.symbols {
-            if let Some(rec) = symbol_table.get(s_span.id) {
-                let name = interner
-                    .resolve(rec.name)
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                let qname = interner
-                    .resolve(rec.qualified_name)
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                docs.push(SearchDoc {
-                    symbol_id: rec.id,
-                    file_id: file.file_id,
-                    name,
-                    qualified_name: qname,
-                    kind: rec.kind.as_str().to_string(),
-                    file_path: file.relative_path.clone(),
-                    docstring: rec.docstring,
-                    signature: rec.signature,
-                    code_tokens: None,
-                    revision: rev_str.clone(),
-                });
-            }
-        }
-        let _ = search_index.index_symbols_batch(&docs);
     }
 }
 

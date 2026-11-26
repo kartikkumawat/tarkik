@@ -32,13 +32,13 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
 CREATE INDEX IF NOT EXISTS idx_files_hash ON files(content_hash);
 
--- Authoritative symbol declarations
+-- Authoritative symbol declarations (u8 enum columns + COLLATE NOCASE name)
 CREATE TABLE IF NOT EXISTS symbols (
     symbol_id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    qualified_name TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    visibility TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    qualified_name TEXT NOT NULL COLLATE NOCASE,
+    kind INTEGER NOT NULL,
+    visibility INTEGER NOT NULL,
     file_id INTEGER NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
     start_line INTEGER NOT NULL,
     start_col INTEGER NOT NULL,
@@ -46,27 +46,38 @@ CREATE TABLE IF NOT EXISTS symbols (
     end_line INTEGER NOT NULL,
     end_col INTEGER NOT NULL,
     end_byte INTEGER NOT NULL,
-    confidence TEXT NOT NULL,
+    confidence INTEGER NOT NULL,
     is_async INTEGER NOT NULL DEFAULT 0,
     signature TEXT,
     docstring TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_id);
-CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
-CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols(qualified_name);
+CREATE INDEX IF NOT EXISTS idx_symbols_name_nocase ON symbols(name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols(qualified_name COLLATE NOCASE);
 
--- Directed relationship edges
+-- External-content FTS5 trigram index for >= 3-char substring/identifier search
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts USING fts5(
+    name,
+    qualified_name,
+    signature,
+    docstring,
+    content='symbols',
+    content_rowid='symbol_id',
+    tokenize='trigram'
+);
+
+-- Directed relationship edges (WITHOUT ROWID + reverse covering index)
 CREATE TABLE IF NOT EXISTS edges (
     source_id INTEGER NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
     target_id INTEGER NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
-    relationship TEXT NOT NULL,
-    confidence TEXT NOT NULL,
+    relationship INTEGER NOT NULL,
+    confidence INTEGER NOT NULL,
     call_site_start_byte INTEGER,
     call_site_end_byte INTEGER,
     revision_id TEXT REFERENCES revisions(revision_id) ON DELETE SET NULL,
     PRIMARY KEY (source_id, target_id, relationship)
-);
-CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id, source_id, relationship);
 CREATE INDEX IF NOT EXISTS idx_edges_revision ON edges(revision_id);
 
 -- Compressed full graph checkpoints (Zstandard)
@@ -110,25 +121,65 @@ CREATE TABLE IF NOT EXISTS storage_accounting (
 );
 "#;
 
-/// Configures SQLite pragmatic performance settings: WAL mode, synchronous=NORMAL, 64MB cache.
+/// SQL statements to drop FTS5 sync triggers before bulk symbol ingestion.
+pub const DROP_FTS_TRIGGERS_SQL: &str = r#"
+DROP TRIGGER IF EXISTS symbols_ai;
+DROP TRIGGER IF EXISTS symbols_ad;
+DROP TRIGGER IF EXISTS symbols_au;
+"#;
+
+/// SQL statements to attach external-content FTS5 sync triggers after bulk ingestion.
+pub const CREATE_FTS_TRIGGERS_SQL: &str = r#"
+CREATE TRIGGER IF NOT EXISTS symbols_ai AFTER INSERT ON symbols BEGIN
+    INSERT INTO symbols_fts(rowid, name, qualified_name, signature, docstring)
+    VALUES (new.symbol_id, new.name, new.qualified_name, new.signature, new.docstring);
+END;
+CREATE TRIGGER IF NOT EXISTS symbols_ad AFTER DELETE ON symbols BEGIN
+    INSERT INTO symbols_fts(symbols_fts, rowid, name, qualified_name, signature, docstring)
+    VALUES ('delete', old.symbol_id, old.name, old.qualified_name, old.signature, old.docstring);
+END;
+CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
+    INSERT INTO symbols_fts(symbols_fts, rowid, name, qualified_name, signature, docstring)
+    VALUES ('delete', old.symbol_id, old.name, old.qualified_name, old.signature, old.docstring);
+    INSERT INTO symbols_fts(rowid, name, qualified_name, signature, docstring)
+    VALUES (new.symbol_id, new.name, new.qualified_name, new.signature, new.docstring);
+END;
+"#;
+
+/// Configures SQLite writer connection pragmas (<= 2 MB writer cache, WAL, NORMAL sync).
 pub fn configure_sqlite_pragmas(conn: &Connection) -> StorageResult<()> {
     conn.execute_batch(
         r#"
+        PRAGMA page_size = 8192;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 5000;
-        PRAGMA cache_size = -64000;
         PRAGMA temp_store = MEMORY;
-        PRAGMA mmap_size = 268435456; -- 256MB memory map
+        PRAGMA cache_size = -2000;
+        PRAGMA wal_autocheckpoint = 1000;
+        PRAGMA journal_size_limit = 67108864;
         "#,
     )?;
     Ok(())
 }
 
-/// Applies schema migration initializing all required tables and indices.
+/// Configures pooled `SQLITE_OPEN_READ_ONLY` reader connection pragmas (<= 1 MB each).
+pub fn configure_sqlite_reader_pragmas(conn: &Connection) -> StorageResult<()> {
+    conn.execute_batch(
+        r#"
+        PRAGMA query_only = ON;
+        PRAGMA cache_size = -1000;
+        PRAGMA busy_timeout = 5000;
+        "#,
+    )?;
+    Ok(())
+}
+
+/// Applies schema migration initializing all required tables, indices, and FTS5 triggers.
 pub fn initialize_schema(conn: &Connection) -> StorageResult<()> {
     configure_sqlite_pragmas(conn)?;
     conn.execute_batch(INIT_SCHEMA_SQL)?;
+    conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
     Ok(())
 }

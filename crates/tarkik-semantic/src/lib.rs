@@ -48,7 +48,7 @@ pub use pipeline::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeli
 pub use reference::{Reference, ReferenceKind};
 pub use resolution::ReferenceResolver;
 pub use scope::{Scope, ScopeId, ScopeKind, ScopeTree};
-pub use symbol_table::{SymbolRecord, SymbolTable};
+pub use symbol_table::{SymbolHotRecord, SymbolRecord, SymbolTable};
 
 #[cfg(test)]
 mod tests {

@@ -1,12 +1,12 @@
 //! Persistent system resource sampler for the Tarkik Engine.
 //!
-//! Detects hardware capabilities at startup and continuously samples process
-//! resource usage, appending NDJSON records to a log file so the data survives
-//! power-off.
+//! Detects hardware and cgroup v2/v1 container limits at startup without
+//! spawning external subprocesses, and samples process resource usage in O(1)
+//! via `/proc/self/statm` and `mimalloc`'s `mi_process_info`.
 
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -19,7 +19,7 @@ use std::{
 
 // ── ResourceTier ──────────────────────────────────────────────────────────────
 
-/// Broad classification of the host machine's available resources.
+/// Broad classification of the host or container's available resources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ResourceTier {
@@ -32,7 +32,7 @@ pub enum ResourceTier {
 }
 
 impl ResourceTier {
-    /// Classify resource tier according to installed RAM and CPU core count.
+    /// Classify resource tier according to installed/cgroup RAM and CPU core count.
     pub fn classify(total_ram_mb: u64, cpu_cores: usize) -> Self {
         if total_ram_mb < 4096 || cpu_cores <= 2 {
             ResourceTier::Constrained
@@ -89,9 +89,9 @@ impl GpuKind {
 /// Static hardware description derived once at engine startup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareProfile {
-    /// Logical CPU cores available to this process.
+    /// Logical CPU cores available to this process (respecting cgroup v2/v1 quotas).
     pub cpu_cores: usize,
-    /// Total installed RAM in MiB (best-effort; 0 if detection fails).
+    /// Total RAM in MiB (minimum of host `/proc/meminfo` and finite cgroup limit; 0 if unavailable).
     pub total_ram_mb: u64,
     /// Broad GPU classification.
     pub gpu_kind: GpuKind,
@@ -100,9 +100,9 @@ pub struct HardwareProfile {
 }
 
 impl HardwareProfile {
-    /// Detect hardware by running lightweight OS commands.
+    /// Detect hardware and cgroup limits using direct `/proc` and `/sys` reads.
     ///
-    /// Never panics — falls back to safe defaults on any failure.
+    /// Never spawns subprocesses and never panics — falls back to safe defaults on any failure.
     pub fn detect() -> Self {
         let cpu_cores = detect_cpu_cores();
         let total_ram_mb = detect_total_ram_mb();
@@ -120,9 +120,6 @@ impl HardwareProfile {
 // ── AdaptiveConfig ────────────────────────────────────────────────────────────
 
 /// Adaptive configuration derived from a [`ResourceTier`].
-///
-/// Automatically tunes Rayon worker count, Tokio thread count, API page sizes,
-/// in-memory cache capacity, and file watcher activation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdaptiveConfig {
     /// The resource tier this configuration was derived from.
@@ -171,80 +168,384 @@ impl AdaptiveConfig {
     }
 }
 
-// ── Hardware detection helpers (Windows) ─────────────────────────────────────
+// ── Cgroup v2 & v1 + /proc Parsers ────────────────────────────────────────────
+
+/// Parse the cgroup v2 relative path (`0::<rel_path>`) from `/proc/self/cgroup` content.
+pub fn parse_cgroup_v2_rel_path(proc_cgroup: &str) -> Option<&str> {
+    for line in proc_cgroup.lines() {
+        if let Some(rest) = line.strip_prefix("0::") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+/// Parse a cgroup v1 controller relative path (e.g. `4:memory:/docker/...`).
+pub fn parse_cgroup_v1_rel_path<'a>(proc_cgroup: &'a str, controller: &str) -> Option<&'a str> {
+    for line in proc_cgroup.lines() {
+        let mut parts = line.splitn(3, ':');
+        let _id = parts.next()?;
+        let controllers = parts.next()?;
+        let path = parts.next()?;
+        if controllers.split(',').any(|c| c == controller) {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+/// Parse a cgroup `memory.max` or `memory.limit_in_bytes` value (`"max"` -> `None`).
+pub fn parse_memory_max(content: &str) -> Option<u64> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("max") {
+        return None;
+    }
+    trimmed.parse::<u64>().ok().filter(|&v| v > 0)
+}
+
+/// Parse cgroup v2 `cpu.max` (`"<quota> <period>"`), returning effective core count via
+/// `quota.div_ceil(period).max(1)`. Returns `None` when quota is `"max"`.
+pub fn parse_cpu_max(content: &str) -> Option<usize> {
+    let mut parts = content.split_whitespace();
+    let quota_str = parts.next()?;
+    let period_str = parts.next()?;
+    if quota_str.eq_ignore_ascii_case("max") {
+        return None;
+    }
+    let quota = quota_str.parse::<u64>().ok()?;
+    let period = period_str.parse::<u64>().ok()?;
+    if period == 0 {
+        return None;
+    }
+    Some(quota.div_ceil(period).max(1) as usize)
+}
+
+/// Walk upward from `<cgroup_root>/<rel_path>` to `<cgroup_root>`, collecting the
+/// minimum finite `memory.max` (bytes) across all ancestor cgroup v2 directories.
+pub fn resolve_cgroup_v2_memory_max(cgroup_root: &Path, rel_path: &str) -> Option<u64> {
+    let rel = rel_path.trim_start_matches('/');
+    let mut current = if rel.is_empty() {
+        cgroup_root.to_path_buf()
+    } else {
+        cgroup_root.join(rel)
+    };
+
+    let mut min_limit: Option<u64> = None;
+    loop {
+        if let Ok(content) = fs::read_to_string(current.join("memory.max")) {
+            if let Some(limit) = parse_memory_max(&content) {
+                min_limit = Some(match min_limit {
+                    Some(prev) => prev.min(limit),
+                    None => limit,
+                });
+            }
+        }
+        if current == cgroup_root {
+            break;
+        }
+        if !current.pop() || !current.starts_with(cgroup_root) {
+            break;
+        }
+    }
+    min_limit
+}
+
+/// Walk upward from `<cgroup_root>/<rel_path>` to `<cgroup_root>`, collecting the
+/// minimum finite `cpu.max` core limit across all ancestor cgroup v2 directories.
+pub fn resolve_cgroup_v2_cpu_max(cgroup_root: &Path, rel_path: &str) -> Option<usize> {
+    let rel = rel_path.trim_start_matches('/');
+    let mut current = if rel.is_empty() {
+        cgroup_root.to_path_buf()
+    } else {
+        cgroup_root.join(rel)
+    };
+
+    let mut min_cores: Option<usize> = None;
+    loop {
+        if let Ok(content) = fs::read_to_string(current.join("cpu.max")) {
+            if let Some(cores) = parse_cpu_max(&content) {
+                min_cores = Some(match min_cores {
+                    Some(prev) => prev.min(cores),
+                    None => cores,
+                });
+            }
+        }
+        if current == cgroup_root {
+            break;
+        }
+        if !current.pop() || !current.starts_with(cgroup_root) {
+            break;
+        }
+    }
+    min_cores
+}
+
+/// Parse `MemTotal:` in bytes from `/proc/meminfo` content.
+pub fn parse_meminfo_total_bytes(meminfo: &str) -> Option<u64> {
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
 
 fn detect_cpu_cores() -> usize {
-    std::thread::available_parallelism()
+    let host_cores = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1)
-}
+        .unwrap_or(1);
 
-/// Sum capacities reported by `wmic memorychip get capacity`.
-fn detect_total_ram_mb() -> u64 {
-    let output = std::process::Command::new("wmic")
-        .args(["memorychip", "get", "capacity"])
-        .output();
-
-    let output = match output {
-        Ok(o) if o.status.success() => o,
-        _ => return 0,
-    };
-
-    let text = String::from_utf8_lossy(&output.stdout);
-    let total_bytes: u64 = text
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Capacity") {
-                return None;
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(proc_cgroup) = fs::read_to_string("/proc/self/cgroup") {
+            let cgroup_root = Path::new("/sys/fs/cgroup");
+            if let Some(rel) = parse_cgroup_v2_rel_path(&proc_cgroup) {
+                if let Some(cg_cores) = resolve_cgroup_v2_cpu_max(cgroup_root, rel) {
+                    return host_cores.min(cg_cores).max(1);
+                }
+            } else if let Some(rel) = parse_cgroup_v1_rel_path(&proc_cgroup, "cpu") {
+                let cpu_dir = cgroup_root.join("cpu").join(rel.trim_start_matches('/'));
+                if let (Ok(q_str), Ok(p_str)) = (
+                    fs::read_to_string(cpu_dir.join("cpu.cfs_quota_us")),
+                    fs::read_to_string(cpu_dir.join("cpu.cfs_period_us")),
+                ) {
+                    if let (Ok(q), Ok(p)) =
+                        (q_str.trim().parse::<i64>(), p_str.trim().parse::<i64>())
+                    {
+                        if q > 0 && p > 0 {
+                            let cg_cores = (q as u64).div_ceil(p as u64).max(1) as usize;
+                            return host_cores.min(cg_cores).max(1);
+                        }
+                    }
+                }
             }
-            trimmed.parse::<u64>().ok()
-        })
-        .sum();
-
-    total_bytes / (1024 * 1024)
-}
-
-/// Detect GPU kind via `wmic path win32_VideoController get name`.
-fn detect_gpu_kind() -> GpuKind {
-    let output = std::process::Command::new("wmic")
-        .args(["path", "win32_VideoController", "get", "name"])
-        .output();
-
-    let output = match output {
-        Ok(o) if o.status.success() => o,
-        _ => return GpuKind::None,
-    };
-
-    let text = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
-
-    // Keywords that indicate an integrated (non-discrete) GPU
-    let integrated_keywords = [
-        "intel hd",
-        "intel iris",
-        "intel uhd",
-        "intel(r) hd",
-        "intel(r) iris",
-        "intel(r) uhd",
-        "amd radeon(tm)",     // AMD APU (Ryzen integrated)
-        "amd radeon graphics",
-        "vega",               // AMD Vega-based APU
-    ];
-
-    for kw in &integrated_keywords {
-        if text.contains(kw) {
-            return GpuKind::Integrated;
         }
     }
 
-    // If we see any GPU name at all, classify as Discrete
-    if text.lines().any(|l| {
-        let t = l.trim();
-        !t.is_empty() && !t.eq_ignore_ascii_case("name")
-    }) {
-        GpuKind::Discrete
-    } else {
-        GpuKind::None
+    host_cores
+}
+
+fn detect_total_ram_mb() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let host_bytes = fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| parse_meminfo_total_bytes(&s));
+
+        let cg_bytes = fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|proc_cgroup| {
+                let cgroup_root = Path::new("/sys/fs/cgroup");
+                if let Some(rel) = parse_cgroup_v2_rel_path(&proc_cgroup) {
+                    resolve_cgroup_v2_memory_max(cgroup_root, rel)
+                } else if let Some(rel) = parse_cgroup_v1_rel_path(&proc_cgroup, "memory") {
+                    let mem_path = cgroup_root
+                        .join("memory")
+                        .join(rel.trim_start_matches('/'))
+                        .join("memory.limit_in_bytes");
+                    fs::read_to_string(mem_path)
+                        .ok()
+                        .and_then(|s| parse_memory_max(&s))
+                } else {
+                    None
+                }
+            });
+
+        let effective_bytes = match (host_bytes, cg_bytes) {
+            (Some(h), Some(c)) => h.min(c),
+            (Some(h), None) => h,
+            (None, Some(c)) => c,
+            (None, None) => 0,
+        };
+        effective_bytes / (1024 * 1024)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
+fn detect_gpu_kind() -> GpuKind {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.starts_with("card") || name_str.contains('-') {
+                    continue;
+                }
+                let vendor_path = entry.path().join("device/vendor");
+                if let Ok(vendor) = fs::read_to_string(vendor_path) {
+                    let v = vendor.trim();
+                    if v.eq_ignore_ascii_case("0x10de") {
+                        return GpuKind::Discrete; // NVIDIA
+                    }
+                    if v.eq_ignore_ascii_case("0x8086") {
+                        return GpuKind::Integrated; // Intel
+                    }
+                    if v.eq_ignore_ascii_case("0x1002") {
+                        return GpuKind::Discrete; // AMD
+                    }
+                }
+            }
+        }
+    }
+    GpuKind::None
+}
+
+// ── O(1) Process Metrics (/proc/self/statm + mi_process_info) ─────────────────
+
+/// O(1) process memory and CPU snapshot.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessMetricsSnapshot {
+    /// Resident Set Size in bytes.
+    pub rss_bytes: u64,
+    /// Committed virtual memory in bytes (from `mi_process_info`).
+    pub commit_bytes: u64,
+    /// Cumulative page faults (from `mi_process_info`).
+    pub page_faults: u64,
+    /// User-mode CPU time in milliseconds.
+    pub user_msecs: u64,
+    /// Kernel-mode CPU time in milliseconds.
+    pub system_msecs: u64,
+    /// Process elapsed wall time in milliseconds.
+    pub elapsed_msecs: u64,
+}
+
+/// Parse resident bytes from `/proc/self/statm` given `page_size` (typically 4096).
+pub fn parse_statm_rss_bytes(statm: &str, page_size: u64) -> Option<u64> {
+    let resident_pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(resident_pages.saturating_mul(page_size))
+}
+
+/// Sample O(1) process metrics via `/proc/self/statm` and `libmimalloc_sys::mi_process_info`.
+#[allow(unsafe_code)]
+pub fn sample_process_metrics() -> ProcessMetricsSnapshot {
+    let mut elapsed_msecs: usize = 0;
+    let mut user_msecs: usize = 0;
+    let mut system_msecs: usize = 0;
+    let mut current_rss: usize = 0;
+    let mut peak_rss: usize = 0;
+    let mut current_commit: usize = 0;
+    let mut peak_commit: usize = 0;
+    let mut page_faults: usize = 0;
+
+    // SAFETY: All pointers point to initialized stack `usize` locals.
+    unsafe {
+        libmimalloc_sys::mi_process_info(
+            &mut elapsed_msecs,
+            &mut user_msecs,
+            &mut system_msecs,
+            &mut current_rss,
+            &mut peak_rss,
+            &mut current_commit,
+            &mut peak_commit,
+            &mut page_faults,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    let statm_rss = fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| parse_statm_rss_bytes(&s, 4096));
+    #[cfg(not(target_os = "linux"))]
+    let statm_rss: Option<u64> = None;
+
+    ProcessMetricsSnapshot {
+        rss_bytes: statm_rss.unwrap_or(current_rss as u64),
+        commit_bytes: current_commit as u64,
+        page_faults: page_faults as u64,
+        user_msecs: user_msecs as u64,
+        system_msecs: system_msecs as u64,
+        elapsed_msecs: elapsed_msecs as u64,
+    }
+}
+
+/// Detailed memory rollup parsed from `/proc/self/smaps_rollup` (phase-end summaries & benchmarks only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SmapsRollup {
+    /// Total Resident Set Size in bytes.
+    pub rss_bytes: u64,
+    /// Proportional Set Size in bytes.
+    pub pss_bytes: u64,
+    /// Private clean pages in bytes (e.g. `mmap`'d `.rkyv` read-cache).
+    pub private_clean_bytes: u64,
+    /// Private dirty pages in bytes.
+    pub private_dirty_bytes: u64,
+}
+
+impl SmapsRollup {
+    /// Total Unique Set Size (`Private_Clean + Private_Dirty`).
+    pub fn uss_bytes(self) -> u64 {
+        self.private_clean_bytes
+            .saturating_add(self.private_dirty_bytes)
+    }
+}
+
+/// Parse `/proc/self/smaps_rollup` text into [`SmapsRollup`].
+pub fn parse_smaps_rollup(content: &str) -> Option<SmapsRollup> {
+    let mut rollup = SmapsRollup::default();
+    let mut found_any = false;
+
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        let Some(kb_str) = parts.next() else {
+            continue;
+        };
+        let Ok(kb) = kb_str.parse::<u64>() else {
+            continue;
+        };
+        let bytes = kb.saturating_mul(1024);
+        match key {
+            "Rss:" => {
+                rollup.rss_bytes = bytes;
+                found_any = true;
+            }
+            "Pss:" => {
+                rollup.pss_bytes = bytes;
+                found_any = true;
+            }
+            "Private_Clean:" => {
+                rollup.private_clean_bytes = bytes;
+                found_any = true;
+            }
+            "Private_Dirty:" => {
+                rollup.private_dirty_bytes = bytes;
+                found_any = true;
+            }
+            _ => {}
+        }
+    }
+
+    found_any.then_some(rollup)
+}
+
+/// Read `/proc/self/smaps_rollup` on Linux. Reserved for phase-end summaries and benchmark gates.
+pub fn read_smaps_rollup() -> Option<SmapsRollup> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string("/proc/self/smaps_rollup")
+            .ok()
+            .and_then(|s| parse_smaps_rollup(&s))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 
@@ -257,13 +558,11 @@ fn utc_now() -> String {
         .unwrap_or(Duration::ZERO)
         .as_secs();
 
-    // Manual decomposition — no chrono dependency.
     let s = secs % 60;
     let m = (secs / 60) % 60;
     let h = (secs / 3600) % 24;
-    let days = secs / 86400; // days since 1970-01-01
+    let days = secs / 86400;
 
-    // Gregorian calendar decomposition
     let (year, month, day) = days_to_ymd(days);
 
     format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
@@ -271,7 +570,6 @@ fn utc_now() -> String {
 
 /// Convert days-since-epoch to `(year, month, day)`.
 fn days_to_ymd(mut z: u64) -> (u32, u32, u32) {
-    // Algorithm from http://howardhinnant.github.io/date_algorithms.html
     z += 719_468;
     let era = z / 146_097;
     let doe = z % 146_097;
@@ -285,79 +583,6 @@ fn days_to_ymd(mut z: u64) -> (u32, u32, u32) {
     (y as u32, m as u32, d as u32)
 }
 
-// ── Process metric helpers ────────────────────────────────────────────────────
-
-/// Sample RSS (Working-Set) in MiB for the current process via `tasklist`.
-fn sample_rss_mb(pid: u32) -> f64 {
-    // tasklist output (CSV, no header):
-    // "Image Name","PID","Session Name","Session#","Mem Usage"
-    // "tarkik.exe","1234","Console","1","56,432 K"
-    let output = std::process::Command::new("tasklist")
-        .args(["/fi", &format!("pid eq {pid}"), "/fo", "csv", "/nh"])
-        .output();
-
-    let output = match output {
-        Ok(o) if o.status.success() => o,
-        _ => return 0.0,
-    };
-
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split(',').collect();
-        if fields.len() >= 5 {
-            // Field 4 is the memory column, e.g. `"56,432 K"`
-            let raw = fields[4].trim().trim_matches('"');
-            // Strip " K" and remove thousands separators
-            let digits: String = raw
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
-            if let Ok(kb) = digits.parse::<u64>() {
-                return kb as f64 / 1024.0;
-            }
-        }
-    }
-    0.0
-}
-
-/// Sample CPU % for the current process via `typeperf`.
-///
-/// Returns `0.0` on any failure (typeperf may not be available in all envs).
-fn sample_cpu_pct(process_name: &str) -> f64 {
-    // typeperf "\Process(name)\% Processor Time" -sc 1
-    // Output lines:
-    //   "(PDH-CSV 4.0)","\\HOST\Process(name)\% Processor Time"
-    //   "timestamp","value"
-    let counter = format!(r#"\Process({})\% Processor Time"#, process_name);
-    let output = std::process::Command::new("typeperf")
-        .args([&counter, "-sc", "1"])
-        .output();
-
-    let output = match output {
-        Ok(o) if o.status.success() => o,
-        _ => return 0.0,
-    };
-
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        // Skip header lines (they don't start with a quote followed by a date)
-        if !line.starts_with('"') {
-            continue;
-        }
-        let fields: Vec<&str> = line.splitn(3, ',').collect();
-        if fields.len() >= 2 {
-            let val_raw = fields[1].trim().trim_matches('"');
-            if let Ok(v) = val_raw.parse::<f64>() {
-                if v >= 0.0 {
-                    // Clamp to 0–100 and account for multi-core over-reporting
-                    return v.clamp(0.0, 100.0);
-                }
-            }
-        }
-    }
-    0.0
-}
-
 // ── SystemProfiler ────────────────────────────────────────────────────────────
 
 /// Runs a background thread that samples process resources every 5 seconds
@@ -369,9 +594,6 @@ pub struct SystemProfiler {
 
 impl SystemProfiler {
     /// Create and start the profiler.
-    ///
-    /// * `log_path` — path to the append-only NDJSON log file.
-    /// * `hw`       — hardware profile detected at startup.
     pub fn new(log_path: PathBuf, hw: HardwareProfile) -> Self {
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown);
@@ -398,7 +620,6 @@ impl SystemProfiler {
 
 impl Drop for SystemProfiler {
     fn drop(&mut self) {
-        // If the caller didn't call stop(), do a best-effort shutdown.
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -412,11 +633,7 @@ fn open_log(path: &Path) -> Option<File> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()
+    OpenOptions::new().create(true).append(true).open(path).ok()
 }
 
 fn write_line(file: &mut File, line: &str) {
@@ -427,14 +644,13 @@ fn write_line(file: &mut File, line: &str) {
 fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBool>) {
     let mut file = match open_log(&log_path) {
         Some(f) => f,
-        None => return, // Can't open log — exit silently
+        None => return,
     };
 
     let pid = std::process::id();
     let tier_str = hw.resource_tier.as_str();
     let gpu_str = hw.gpu_kind.as_str();
 
-    // Startup event
     let start_event = serde_json::json!({
         "event": "start",
         "ts": utc_now(),
@@ -444,19 +660,11 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
     });
     write_line(&mut file, &start_event.to_string());
 
-    // Derive a process name for typeperf (strip path, strip extension).
-    let process_name = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| "tarkik".to_string());
-
     const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
     const SLEEP_TICK: Duration = Duration::from_millis(500);
 
     let mut elapsed = Duration::ZERO;
+    let mut prev_metrics = sample_process_metrics();
 
     loop {
         thread::sleep(SLEEP_TICK);
@@ -469,15 +677,30 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
         if elapsed >= SAMPLE_INTERVAL {
             elapsed = Duration::ZERO;
 
-            let rss_mb = sample_rss_mb(pid);
-            let cpu_pct = sample_cpu_pct(&process_name);
+            let cur = sample_process_metrics();
+            let rss_mb = cur.rss_bytes as f64 / (1024.0 * 1024.0);
+            let cpu_delta_ms = cur
+                .user_msecs
+                .saturating_add(cur.system_msecs)
+                .saturating_sub(
+                    prev_metrics
+                        .user_msecs
+                        .saturating_add(prev_metrics.system_msecs),
+                );
+            let wall_delta_ms = cur.elapsed_msecs.saturating_sub(prev_metrics.elapsed_msecs);
+            let cpu_pct = if wall_delta_ms > 0 {
+                ((cpu_delta_ms as f64 / wall_delta_ms as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            prev_metrics = cur;
 
-            // Sample JSON line format:
-            // {"ts":"2026-11-18T22:00:00Z","cpu_pct":5.2,"rss_mb":56.4,"total_ram_mb":7876,"cpu_cores":4,"gpu":"integrated","tier":"standard","pid":1234}
             let sample = serde_json::json!({
                 "ts": utc_now(),
                 "cpu_pct": (cpu_pct * 10.0).round() / 10.0,
                 "rss_mb": (rss_mb * 10.0).round() / 10.0,
+                "commit_mb": ((cur.commit_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+                "page_faults": cur.page_faults,
                 "total_ram_mb": hw.total_ram_mb,
                 "cpu_cores": hw.cpu_cores,
                 "gpu": gpu_str,
@@ -488,7 +711,6 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
         }
     }
 
-    // Shutdown event
     let stop_event = serde_json::json!({
         "event": "stop",
         "ts": utc_now(),
@@ -501,6 +723,7 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempdir;
 
     #[test]
     fn resource_tier_constrained_low_ram() {
@@ -568,5 +791,64 @@ mod tests {
     #[test]
     fn detect_cpu_cores_nonzero() {
         assert!(detect_cpu_cores() >= 1);
+    }
+
+    #[test]
+    fn cgroup_v2_nested_walk_and_fractional_cpu_max() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        let parent = root.join("user.slice");
+        let child = parent.join("session-1.scope");
+        fs::create_dir_all(&child).expect("mkdir");
+
+        // Parent has 4 GiB memory.max and 200000/100000 (2 cores) cpu.max
+        fs::write(parent.join("memory.max"), "4294967296\n").unwrap();
+        fs::write(parent.join("cpu.max"), "200000 100000\n").unwrap();
+
+        // Child has "max" memory.max (inherits parent 4 GiB) and fractional 50000/100000 -> 1 thread
+        fs::write(child.join("memory.max"), "max\n").unwrap();
+        fs::write(child.join("cpu.max"), "50000 100000\n").unwrap();
+
+        let proc_cg = "0::/user.slice/session-1.scope\n";
+        let rel = parse_cgroup_v2_rel_path(proc_cg).expect("v2 rel path");
+        assert_eq!(rel, "/user.slice/session-1.scope");
+
+        assert_eq!(resolve_cgroup_v2_memory_max(root, rel), Some(4_294_967_296));
+        assert_eq!(resolve_cgroup_v2_cpu_max(root, rel), Some(1));
+
+        // 150000 / 100000 -> div_ceil = 2
+        assert_eq!(parse_cpu_max("150000 100000"), Some(2));
+        assert_eq!(parse_cpu_max("max 100000"), None);
+    }
+
+    #[test]
+    fn parse_statm_and_smaps_rollup_and_meminfo() {
+        assert_eq!(
+            parse_statm_rss_bytes("10000 2500 1000 500 0 1200 0", 4096),
+            Some(2500 * 4096)
+        );
+        assert_eq!(
+            parse_meminfo_total_bytes("MemTotal:       16384000 kB\nMemFree: 1000 kB\n"),
+            Some(16_384_000 * 1024)
+        );
+        let rollup = parse_smaps_rollup(
+            "Rss:               40960 kB\nPss:               30720 kB\nPrivate_Clean:      2048 kB\nPrivate_Dirty:     10240 kB\n",
+        )
+        .expect("smaps_rollup");
+        assert_eq!(rollup.rss_bytes, 40960 * 1024);
+        assert_eq!(rollup.pss_bytes, 30720 * 1024);
+        assert_eq!(rollup.uss_bytes(), 12288 * 1024);
+    }
+
+    #[test]
+    fn sample_process_metrics_and_smaps_rollup_live() {
+        let m = sample_process_metrics();
+        assert!(m.rss_bytes > 0);
+        #[cfg(target_os = "linux")]
+        {
+            let rollup = read_smaps_rollup().expect("linux /proc/self/smaps_rollup");
+            assert!(rollup.rss_bytes > 0);
+            assert!(rollup.private_dirty_bytes > 0);
+        }
     }
 }
