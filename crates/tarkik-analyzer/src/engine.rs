@@ -3,14 +3,12 @@
 
 //! Main static analysis orchestrator coordinating parallel AST parsing and rule evaluation.
 
-use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tarkik_filesystem::{validate_repo_path, RepositoryScanner};
+use tarkik_filesystem::{validate_repo_path, ContentHasher, RepositoryScanner};
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tarkik_parser::ParserPool;
 
@@ -86,34 +84,33 @@ impl StaticAnalyzer {
 
         let start = Instant::now();
 
-        // Use Tarkik's parallel repository scanner (respects .gitignore, .tarkikignore, and exclusions)
-        let scanner = RepositoryScanner::new();
-        let discovered_files = scanner.scan_repository(&canonical_root)?;
-
-        // Filter to supported files only
-        let supported_files: Vec<_> = discovered_files
-            .into_iter()
-            .filter(|f| SupportedLanguage::from_path(Path::new(&f.relative_path)).is_some())
-            .collect();
-
         struct FileAnalysis {
             lines: usize,
             suggestions: Vec<OptimizationSuggestion>,
         }
 
-        // Rayon multi-threaded parallel parsing and AST analysis across all CPU cores
-        let results: Vec<FileAnalysis> = supported_files
-            .par_iter()
-            .filter_map(|file| {
-                let source = fs::read_to_string(&file.absolute_path).ok()?;
-                let line_count = source.lines().count();
-                let suggestions = self.analyze_source(&file.relative_path, &source);
-                Some(FileAnalysis {
+        // Single-pass parallel scan + parse + AST analysis: each worker reads a file once
+        // into its thread-local Vec<u8> scratch buffer and passes &[u8] directly.
+        let scanner = RepositoryScanner::new();
+        let results_mutex = Mutex::new(Vec::<FileAnalysis>::new());
+        scanner.scan_and_process_streaming(&canonical_root, |file, bytes| {
+            if SupportedLanguage::from_path(Path::new(&file.relative_path)).is_none() {
+                return;
+            }
+            let Ok(source) = ContentHasher::validate_utf8(bytes) else {
+                return;
+            };
+            let line_count = source.lines().count();
+            let suggestions = self.analyze_source(&file.relative_path, source);
+            if let Ok(mut guard) = results_mutex.lock() {
+                guard.push(FileAnalysis {
                     lines: line_count,
                     suggestions,
-                })
-            })
-            .collect();
+                });
+            }
+        })?;
+
+        let results = results_mutex.into_inner().unwrap_or_default();
 
         let mut total_files = 0;
         let mut total_lines = 0;

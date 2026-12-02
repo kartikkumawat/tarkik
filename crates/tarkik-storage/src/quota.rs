@@ -1,16 +1,20 @@
 //! Storage quota enforcement, disk accounting, and automatic cache eviction.
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::error::StorageResult;
 
-/// Default storage quota: 5 Gigabytes per project.
-pub const DEFAULT_STORAGE_QUOTA_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+/// Default storage quota: 256 Megabytes per project.
+pub const DEFAULT_STORAGE_QUOTA_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Default eviction threshold: 90% quota capacity.
 pub const DEFAULT_EVICTION_THRESHOLD_RATIO: f64 = 0.90;
+
+/// Maximum number of recent snapshot revisions retained during quota eviction.
+const MAX_RETAINED_REVISIONS: usize = 3;
 
 /// Configuration defining project disk quotas and eviction behavior.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,8 +29,15 @@ pub struct StorageQuotaConfig {
 
 impl Default for StorageQuotaConfig {
     fn default() -> Self {
+        let total_quota_bytes = std::env::var("TARKIK_STORAGE_QUOTA_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&mb| mb > 0)
+            .map(|mb| mb.saturating_mul(1024 * 1024))
+            .unwrap_or(DEFAULT_STORAGE_QUOTA_BYTES);
+
         Self {
-            total_quota_bytes: DEFAULT_STORAGE_QUOTA_BYTES,
+            total_quota_bytes,
             eviction_threshold_ratio: DEFAULT_EVICTION_THRESHOLD_RATIO,
             checkpoint_interval: 50,
         }
@@ -61,25 +72,38 @@ pub struct EvictionReport {
     pub bytes_reclaimed: u64,
 }
 
+/// Appends a suffix (such as `"-wal"` or `"-shm"`) to a database file path without replacing extensions.
+fn append_db_suffix(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os: OsString = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
 /// Engine managing project disk accounting, quota enforcement, and pruning.
 pub struct StorageQuotaManager;
 
 impl StorageQuotaManager {
-    /// Measures current disk storage consumption across the database and WAL files.
+    /// Measures current disk storage consumption across the database, WAL, and SHM files.
     pub fn calculate_accounting(
         conn: &Connection,
         db_path: Option<&Path>,
     ) -> StorageResult<StorageAccounting> {
         let mut accounting = StorageAccounting::default();
+        let mut shm_bytes = 0u64;
 
         if let Some(path) = db_path {
             if let Ok(meta) = std::fs::metadata(path) {
                 accounting.database_bytes = meta.len();
             }
 
-            let wal_path = path.with_extension("db-wal");
+            let wal_path = append_db_suffix(path, "-wal");
             if let Ok(meta) = std::fs::metadata(&wal_path) {
                 accounting.wal_bytes = meta.len();
+            }
+
+            let shm_path = append_db_suffix(path, "-shm");
+            if let Ok(meta) = std::fs::metadata(&shm_path) {
+                shm_bytes = meta.len();
             }
         }
 
@@ -103,7 +127,10 @@ impl StorageQuotaManager {
             .unwrap_or(None);
         accounting.blob_bytes = blob_sum.unwrap_or(0).max(0) as u64;
 
-        accounting.total_bytes = accounting.database_bytes + accounting.wal_bytes;
+        accounting.total_bytes = accounting
+            .database_bytes
+            .saturating_add(accounting.wal_bytes)
+            .saturating_add(shm_bytes);
         if accounting.total_bytes == 0 {
             accounting.total_bytes =
                 accounting.snapshot_bytes + accounting.delta_bytes + accounting.blob_bytes;
@@ -112,12 +139,24 @@ impl StorageQuotaManager {
         Ok(accounting)
     }
 
-    /// Evaluates storage utilization and automatically evicts oldest non-checkpoint deltas
-    /// when exceeding the configured eviction threshold.
+    /// Evaluates storage utilization and automatically evicts old snapshots, deltas, and
+    /// unreferenced blobs when exceeding the configured eviction threshold.
     pub fn enforce_quota(
         conn: &Connection,
         db_path: Option<&Path>,
         config: &StorageQuotaConfig,
+    ) -> StorageResult<EvictionReport> {
+        Self::enforce_quota_with_pinned(conn, db_path, config, None)
+    }
+
+    /// Evaluates storage utilization and automatically evicts snapshots beyond the latest
+    /// 3 revisions (plus an optional `pinned_baseline`), oldest deltas, and unreferenced blobs,
+    /// followed by bounded `incremental_vacuum(2000)` and best-effort `wal_checkpoint(TRUNCATE)`.
+    pub fn enforce_quota_with_pinned(
+        conn: &Connection,
+        db_path: Option<&Path>,
+        config: &StorageQuotaConfig,
+        pinned_baseline: Option<&str>,
     ) -> StorageResult<EvictionReport> {
         let accounting = Self::calculate_accounting(conn, db_path)?;
         let threshold_bytes =
@@ -129,29 +168,183 @@ impl StorageQuotaManager {
 
         let mut report = EvictionReport::default();
 
-        // 1. Purge oldest deltas (preserve checkpoint boundaries)
-        let mut stmt = conn.prepare(
-            "SELECT delta_id, compressed_size FROM deltas ORDER BY created_at ASC LIMIT 100",
-        )?;
+        // 1. Prune snapshots beyond latest MAX_RETAINED_REVISIONS (plus optional pinned baseline)
+        let snap_rows: Vec<(String, String, i64)> = {
+            let mut stmt = conn.prepare(
+                "SELECT revision_id, snapshot_path, compressed_size FROM snapshots ORDER BY created_at DESC, rowid DESC",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
 
-        let delta_rows: Vec<(i64, i64)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
+        let mut kept = 0usize;
+        for (rev_id, snap_path, size) in snap_rows {
+            if pinned_baseline == Some(rev_id.as_str()) {
+                continue;
+            }
+            if kept < MAX_RETAINED_REVISIONS {
+                kept += 1;
+                continue;
+            }
+            conn.execute(
+                "DELETE FROM snapshots WHERE revision_id = ?1",
+                params![rev_id],
+            )?;
+            if !snap_path.is_empty() && !snap_path.starts_with("memory://") {
+                if let Err(err) = std::fs::remove_file(&snap_path) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!(
+                            "tarkik-storage: best-effort snapshot cleanup skipped for {}: {err}",
+                            snap_path
+                        );
+                    }
+                }
+            }
+            report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(size.max(0) as u64);
+        }
+
+        // 2. Purge oldest deltas (preserve checkpoint boundaries)
+        let delta_rows: Vec<(i64, i64)> = {
+            let mut stmt = conn.prepare(
+                "SELECT delta_id, compressed_size FROM deltas ORDER BY created_at ASC LIMIT 100",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
 
         for (delta_id, size) in delta_rows {
             conn.execute("DELETE FROM deltas WHERE delta_id = ?1", [delta_id])?;
             report.deltas_pruned += 1;
-            report.bytes_reclaimed += size as u64;
+            report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(size.max(0) as u64);
         }
 
-        // 2. Purge unreferenced blobs
+        // 3. Purge unreferenced blobs
         let deleted_blobs = conn.execute("DELETE FROM blobs WHERE ref_count <= 0", [])?;
         report.blobs_pruned = deleted_blobs;
 
-        // 3. Truncate WAL
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        // 4. Prune old unreferenced revisions beyond latest MAX_RETAINED_REVISIONS (+ pinned)
+        let rev_rows: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT revision_id FROM revisions ORDER BY timestamp DESC, rowid DESC")?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        let mut kept_revs = 0usize;
+        for rev_id in rev_rows {
+            if pinned_baseline == Some(rev_id.as_str()) {
+                continue;
+            }
+            if kept_revs < MAX_RETAINED_REVISIONS {
+                kept_revs += 1;
+                continue;
+            }
+            // Only delete revisions not referenced by remaining snapshots, deltas, or edges
+            let _ = conn.execute(
+                "DELETE FROM revisions WHERE revision_id = ?1
+                 AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.revision_id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM deltas d WHERE d.from_revision = ?1 OR d.to_revision = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.revision_id = ?1)",
+                params![rev_id],
+            );
+        }
+
+        // 5. Bounded incremental vacuum
+        if let Err(err) = conn.execute_batch("PRAGMA incremental_vacuum(2000);") {
+            eprintln!("tarkik-storage: incremental_vacuum skipped: {err}");
+        }
+
+        // 6. Best-effort WAL truncate checkpoint (ignore SQLITE_BUSY)
+        if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+            eprintln!("tarkik-storage: wal_checkpoint(TRUNCATE) skipped: {err}");
+        }
 
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::initialize_schema;
+
+    #[test]
+    fn test_default_quota_is_256_mib() {
+        assert_eq!(DEFAULT_STORAGE_QUOTA_BYTES, 256 * 1024 * 1024);
+    }
+
+    #[test]
+    fn test_wal_and_shm_accounting_uses_push_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("tarkik.v1.db");
+        std::fs::write(&db_path, vec![1u8; 100]).unwrap();
+        std::fs::write(dir.path().join("tarkik.v1.db-wal"), vec![2u8; 250]).unwrap();
+        std::fs::write(dir.path().join("tarkik.v1.db-shm"), vec![3u8; 50]).unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        initialize_schema(&conn).unwrap();
+
+        let acc = StorageQuotaManager::calculate_accounting(&conn, Some(&db_path)).unwrap();
+        assert_eq!(acc.database_bytes, 100);
+        assert_eq!(acc.wal_bytes, 250);
+        assert_eq!(acc.total_bytes, 400);
+    }
+
+    #[test]
+    fn test_enforce_quota_prunes_snapshots_deltas_and_zero_ref_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("quota_prune.db");
+        let conn = Connection::open(&db_path).unwrap();
+        initialize_schema(&conn).unwrap();
+
+        for i in 1..=6u64 {
+            let rev = format!("rev_{i}");
+            conn.execute(
+                "INSERT INTO revisions (revision_id, timestamp, is_checkpoint) VALUES (?1, ?2, 1)",
+                params![rev, i as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO snapshots (revision_id, snapshot_path, uncompressed_size, compressed_size, node_count, edge_count, created_at)
+                 VALUES (?1, '', 1000, 500, 10, 5, ?2)",
+                params![rev, i as i64],
+            )
+            .unwrap();
+        }
+
+        // Insert unreferenced blob (ref_count = 0)
+        conn.execute(
+            "INSERT INTO blobs (hash, size_bytes, ref_count, created_at, content) VALUES ('deadbeef', 10, 0, 1, X'0102')",
+            [],
+        )
+        .unwrap();
+
+        let cfg = StorageQuotaConfig {
+            total_quota_bytes: 100,
+            eviction_threshold_ratio: 0.1,
+            checkpoint_interval: 10,
+        };
+
+        let report = StorageQuotaManager::enforce_quota_with_pinned(
+            &conn,
+            Some(&db_path),
+            &cfg,
+            Some("rev_1"),
+        )
+        .unwrap();
+
+        assert_eq!(report.blobs_pruned, 1);
+        assert!(report.bytes_reclaimed >= 1000);
+
+        let remaining: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT revision_id FROM snapshots ORDER BY created_at ASC")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        // Latest 3 (rev_4, rev_5, rev_6) + pinned (rev_1)
+        assert_eq!(remaining, vec!["rev_1", "rev_4", "rev_5", "rev_6"]);
     }
 }
