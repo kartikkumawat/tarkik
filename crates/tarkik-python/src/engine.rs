@@ -14,8 +14,8 @@ use pyo3::prelude::*;
 
 use tarkik_analyzer::{AnalysisReport, OptimizationSuggestion, StaticAnalyzer};
 use tarkik_context::{ContextBundleBuilder, SearchDoc, SearchIndex};
-use tarkik_core::SymbolId;
-use tarkik_filesystem::validate_repo_path;
+use tarkik_core::{ResourceTier, SymbolId};
+use tarkik_filesystem::{validate_repo_path, RepositoryScanner};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::ImpactAnalyzer;
 use tarkik_incremental::{IncrementalRuntime, SymbolChangeKind};
@@ -102,29 +102,39 @@ impl PyTarkikEngine {
                     StorageEngine::open_in_memory()?
                 };
 
-                for f in &summary.files {
-                    let _ = storage.upsert_file(
+                let _ = storage.upsert_files_batch(summary.files.iter().map(|f| {
+                    (
                         f.semantic.file_id,
-                        &f.relative_path,
+                        f.relative_path.as_str(),
                         f.revision.as_str(),
                         f.size_bytes as usize,
                         f.line_count,
                         f.language.as_str(),
-                    );
-                }
+                    )
+                }));
+
+                let active_paths: Vec<&str> = summary
+                    .files
+                    .iter()
+                    .map(|f| f.relative_path.as_str())
+                    .collect();
+                let _ = storage.prune_stale_files(&active_paths);
 
                 let _ = storage.sync_symbols(pipeline.symbol_table(), pipeline.interner());
                 let _ = storage.sync_graph_edges(&graph, Some("HEAD"));
 
                 let snapshot_meta = storage.save_snapshot("HEAD", &graph)?;
+                let _ = storage.enforce_quota();
 
                 // Phase 8: Tantivy BM25 Full-Text Search Indexing
-                let search_index = Arc::new(SearchIndex::create_in_ram()?);
+                let tier = ResourceTier::global();
+                let search_index = Arc::new(SearchIndex::create_in_ram_with_tier(Some(tier))?);
                 let mut docs = Vec::new();
                 for f in &summary.files {
                     for sym_span in &f.semantic.symbols {
                         if let Some(record) = pipeline.symbol_table().get(sym_span.id) {
-                            let name = pipeline.interner().resolve(record.name).unwrap_or_default();
+                            let name =
+                                pipeline.interner().resolve(record.name).unwrap_or_default();
                             let qname = pipeline
                                 .interner()
                                 .resolve(record.qualified_name)
@@ -150,17 +160,23 @@ impl PyTarkikEngine {
                         }
                     }
                 }
-                search_index.index_symbols_batch(&docs)?;
+                search_index.index_symbols_batch_fresh(&docs)?;
                 search_index.commit()?;
 
-                // Phase 7: Incremental Invalidation Runtime
+                // Phase 7: Incremental Invalidation Runtime (streamed byte slices, no serial fs::read_to_string)
                 let incremental_runtime = IncrementalRuntime::new(&canonical_root);
-                for f in &summary.files {
-                    let full_p = canonical_root.join(&f.relative_path);
-                    if let Ok(content) = fs::read_to_string(&full_p) {
-                        let _ = incremental_runtime.index_file(&f.relative_path, &content);
-                    }
-                }
+                let scanner = RepositoryScanner::new();
+                let _ = scanner.scan_and_process_streaming_with_arena(
+                    &canonical_root,
+                    |discovered, bytes, _arena| {
+                        if registry.get_for_path(&discovered.absolute_path).is_some() {
+                            if let Ok(content) = std::str::from_utf8(bytes) {
+                                let _ = incremental_runtime
+                                    .index_file(&discovered.relative_path, content);
+                            }
+                        }
+                    },
+                );
 
                 Ok(EngineInner {
                     root_path: canonical_root,

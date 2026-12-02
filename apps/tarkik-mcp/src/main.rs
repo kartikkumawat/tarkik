@@ -14,7 +14,23 @@ enum McpCliAction {
     Serve {
         target_dir: Option<PathBuf>,
         persist: bool,
+        storage_quota_mb: Option<u64>,
     },
+}
+
+fn take_flag_value<I>(flag: &str, inline: Option<&str>, iter: &mut I) -> Result<String>
+where
+    I: Iterator<Item = String>,
+{
+    if let Some(val) = inline {
+        if val.is_empty() {
+            bail!("Missing value for option '{flag}'. Run 'tarkik-mcp --help' for usage.");
+        }
+        return Ok(val.to_string());
+    }
+    iter.next().ok_or_else(|| {
+        anyhow::anyhow!("Missing value for option '{flag}'. Run 'tarkik-mcp --help' for usage.")
+    })
 }
 
 fn parse_args<I>(args: I) -> Result<McpCliAction>
@@ -25,13 +41,36 @@ where
     let _program = iter.next();
 
     let mut persist = false;
+    let mut storage_quota_mb: Option<u64> = None;
     let mut target_dir: Option<PathBuf> = None;
 
-    for arg in iter {
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(McpCliAction::Help),
             "-V" | "--version" => return Ok(McpCliAction::Version),
             "--persist" => persist = true,
+            "--profile" => {}
+            "--storage-quota-mb" => {
+                let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
+                let mb = raw.parse::<u64>().with_context(|| {
+                    format!("Invalid --storage-quota-mb '{raw}'. Expected positive integer")
+                })?;
+                if mb == 0 {
+                    bail!("--storage-quota-mb must be at least 1.");
+                }
+                storage_quota_mb = Some(mb);
+            }
+            _ if arg.starts_with("--storage-quota-mb=") => {
+                let val = arg.strip_prefix("--storage-quota-mb=").unwrap_or("");
+                let raw = take_flag_value("--storage-quota-mb", Some(val), &mut iter)?;
+                let mb = raw.parse::<u64>().with_context(|| {
+                    format!("Invalid --storage-quota-mb '{raw}'. Expected positive integer")
+                })?;
+                if mb == 0 {
+                    bail!("--storage-quota-mb must be at least 1.");
+                }
+                storage_quota_mb = Some(mb);
+            }
             _ if arg.starts_with('-') => {
                 bail!("Unknown option '{arg}'. Run 'tarkik-mcp --help' for usage.");
             }
@@ -47,6 +86,7 @@ where
     Ok(McpCliAction::Serve {
         target_dir,
         persist,
+        storage_quota_mb,
     })
 }
 
@@ -56,17 +96,19 @@ fn print_help() {
 Tarkik MCP v{} - Model Context Protocol JSON-RPC 2.0 Stdio Server
 
 USAGE:
-  tarkik-mcp [TARGET_DIRECTORY] [--persist]
+  tarkik-mcp [TARGET_DIRECTORY] [--persist] [--storage-quota-mb <MB>] [--profile]
   tarkik-mcp --help | -h
   tarkik-mcp --version | -V
 
 ARGS:
-  [TARGET_DIRECTORY]   Repository root to index and serve (defaults to current directory)
+  [TARGET_DIRECTORY]        Repository root to index and serve (defaults to current directory)
 
 OPTIONS:
-  --persist            Persist graph and symbols to .tarkik/tarkik.db
-  -h, --help           Print help information
-  -V, --version        Print version information",
+  --persist                 Persist graph and symbols to .tarkik/tarkik.db
+  --storage-quota-mb <MB>   Maximum .tarkik storage quota in MiB (default: 256 or TARKIK_STORAGE_QUOTA_MB)
+  --profile                 Enable SystemProfiler NDJSON disk writes (or set TARKIK_PROFILE=1)
+  -h, --help                Print help information
+  -V, --version             Print version information",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -118,10 +160,18 @@ fn reclaim_mimalloc_pages() {
     unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
+fn default_profile_log_path() -> PathBuf {
+    let base = env::var("LOCALAPPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("tarkik").join("tarkik-profile.jsonl")
+}
+
 fn main() -> Result<()> {
     init_allocator();
     let action = parse_args(env::args())?;
-    let (target_dir_opt, persist_flag) = match action {
+    let (target_dir_opt, persist_flag, storage_quota_mb) = match action {
         McpCliAction::Help => {
             print_help();
             return Ok(());
@@ -133,8 +183,13 @@ fn main() -> Result<()> {
         McpCliAction::Serve {
             target_dir,
             persist,
-        } => (target_dir, persist),
+            storage_quota_mb,
+        } => (target_dir, persist, storage_quota_mb),
     };
+
+    let hw = tarkik_core::HardwareProfile::global();
+    let _adaptive = tarkik_core::AdaptiveConfig::from_tier(hw.resource_tier);
+    let _profiler = tarkik_core::SystemProfiler::new(default_profile_log_path(), hw.clone());
 
     // Direct all diagnostic logging to stderr via non-blocking appender so stdout is reserved for JSON-RPC 2.0 messages.
     // `_log_guard` is held until main() exits so buffered logs flush cleanly.
@@ -170,8 +225,9 @@ fn main() -> Result<()> {
         target_dir.display()
     );
 
-    let state = McpState::initialize(&target_dir, persist_path.as_deref())
-        .context("Failed to initialize Tarkik analysis state")?;
+    let state =
+        McpState::initialize_with_quota(&target_dir, persist_path.as_deref(), storage_quota_mb)
+            .context("Failed to initialize Tarkik analysis state")?;
     reclaim_mimalloc_pages();
 
     info!(
@@ -220,6 +276,23 @@ mod tests {
             McpCliAction::Serve {
                 target_dir: Some(PathBuf::from(".")),
                 persist: true,
+                storage_quota_mb: None,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik-mcp",
+                "--persist",
+                "--storage-quota-mb",
+                "128",
+                "--profile",
+                "."
+            ]))
+            .unwrap(),
+            McpCliAction::Serve {
+                target_dir: Some(PathBuf::from(".")),
+                persist: true,
+                storage_quota_mb: Some(128),
             }
         );
         assert!(parse_args(to_args(&["tarkik-mcp", "--unknown"])).is_err());

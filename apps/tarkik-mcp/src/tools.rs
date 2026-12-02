@@ -342,6 +342,23 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
         }
     });
 
+    if search_docstrings && scored_matches.len() < limit && !query_str.trim().is_empty() {
+        let _ = state.storage.flush();
+        if let Ok(fts_hits) = state.storage.search_symbols(query_str, limit) {
+            for (rank, hit) in fts_hits.into_iter().enumerate() {
+                if let Some(ref k) = kind_filter {
+                    if !hit.kind.to_lowercase().contains(k) {
+                        continue;
+                    }
+                }
+                if !scored_matches.iter().any(|&(_, id)| id == hit.symbol_id) {
+                    let fts_score = 40u32.saturating_sub(rank as u32).max(1);
+                    scored_matches.push((fts_score, hit.symbol_id));
+                }
+            }
+        }
+    }
+
     scored_matches.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
 
     let total_matches = scored_matches.len();
@@ -776,6 +793,8 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         .clamp(1, 4) as usize;
 
     let mut needed_paths = std::collections::HashSet::new();
+    // Flush any pending writer batches before querying SQLite (no RwLock guard held here).
+    let _ = state.storage.flush();
     let fts_hits = state
         .storage
         .search_symbols(query_str, 25)
