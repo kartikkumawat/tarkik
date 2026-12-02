@@ -69,8 +69,10 @@ impl McpState {
         };
 
         if let Some(quota_mb) = storage_quota_mb {
-            let mut quota_cfg = StorageQuotaConfig::default();
-            quota_cfg.total_quota_bytes = quota_mb.max(1).saturating_mul(1024 * 1024);
+            let quota_cfg = StorageQuotaConfig {
+                total_quota_bytes: quota_mb.max(1).saturating_mul(1024 * 1024),
+                ..StorageQuotaConfig::default()
+            };
             storage.set_quota_config(quota_cfg);
         }
 

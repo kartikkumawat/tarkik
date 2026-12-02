@@ -301,7 +301,7 @@ impl DerivedSnapshotCache {
         }
 
         // Sort newest revision_id first
-        snapshots.sort_by(|a, b| b.0.cmp(&a.0));
+        snapshots.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         let mut kept = 0usize;
         let mut removed = 0usize;
