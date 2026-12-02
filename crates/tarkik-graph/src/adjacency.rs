@@ -4,12 +4,13 @@
 //! relationships in contiguous, cache-friendly `SmallVec<[CompactEdge; 8]>` buffers.
 //! For functions with 8 or fewer connections, operations require zero secondary heap allocations.
 
+use foldhash::HashMap;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::HashMap;
 use tarkik_core::{Confidence, RelationshipKind, SymbolId};
 
 use crate::edge::CompactEdge;
+use crate::error::{GraphError, GraphResult};
 
 /// Compact bidirectional adjacency index.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,16 +25,16 @@ impl CompactAdjacencyIndex {
     /// Creates an empty adjacency index.
     pub fn new() -> Self {
         Self {
-            outgoing: HashMap::new(),
-            incoming: HashMap::new(),
+            outgoing: HashMap::default(),
+            incoming: HashMap::default(),
         }
     }
 
     /// Pre-allocates space for a given number of symbols.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            outgoing: HashMap::with_capacity(capacity),
-            incoming: HashMap::with_capacity(capacity),
+            outgoing: HashMap::with_capacity_and_hasher(capacity, Default::default()),
+            incoming: HashMap::with_capacity_and_hasher(capacity, Default::default()),
         }
     }
 
@@ -347,6 +348,12 @@ impl PackedEdgeMeta {
     pub const fn raw(self) -> u32 {
         self.0
     }
+
+    /// Reconstructs `PackedEdgeMeta` from a raw `u32` value.
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
 }
 
 /// Structure-of-Arrays (SoA) Compressed Sparse Row (CSR) graph with a single-bitmap
@@ -377,7 +384,7 @@ impl SoaCsrGraph {
         let n = symbols.len();
         let base_node_count = n as u32;
         let mut node_to_symbol = Vec::with_capacity(n);
-        let mut symbol_to_node = HashMap::with_capacity(n);
+        let mut symbol_to_node = HashMap::with_capacity_and_hasher(n, Default::default());
         for (i, &sym) in symbols.iter().enumerate() {
             node_to_symbol.push(sym);
             symbol_to_node.insert(sym, i as NodeIdx);
@@ -441,8 +448,8 @@ impl SoaCsrGraph {
             in_sources,
             in_meta,
             stale_sources: CompactBitset::with_capacity_bits(n),
-            delta_out: HashMap::new(),
-            delta_in: HashMap::new(),
+            delta_out: HashMap::default(),
+            delta_in: HashMap::default(),
         }
     }
 
@@ -635,6 +642,480 @@ impl SoaCsrGraph {
         }
         results
     }
+
+    /// Depth-bounded forward BFS using a reusable `TraversalScratch` (zero per-query allocations).
+    pub fn bfs_forward_with_scratch(
+        &self,
+        start: NodeIdx,
+        max_depth: usize,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<(NodeIdx, usize, PackedEdgeMeta)> {
+        self.bfs_with_scratch_impl(start, max_depth, false, scratch)
+    }
+
+    /// Depth-bounded reverse BFS (impact/caller analysis) using a reusable `TraversalScratch`.
+    pub fn bfs_reverse_with_scratch(
+        &self,
+        start: NodeIdx,
+        max_depth: usize,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<(NodeIdx, usize, PackedEdgeMeta)> {
+        self.bfs_with_scratch_impl(start, max_depth, true, scratch)
+    }
+
+    fn bfs_with_scratch_impl(
+        &self,
+        start: NodeIdx,
+        max_depth: usize,
+        reverse: bool,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<(NodeIdx, usize, PackedEdgeMeta)> {
+        let n = self.node_to_symbol.len();
+        if max_depth == 0 || (start as usize) >= n {
+            return Vec::new();
+        }
+        let gen = scratch.begin(n);
+        scratch.visited_gen[start as usize] = gen;
+        scratch.queue.push_back((start, 0usize));
+
+        let mut results = Vec::new();
+        while let Some((curr, depth)) = scratch.queue.pop_front() {
+            if depth >= max_depth {
+                continue;
+            }
+            if reverse {
+                self.for_each_incoming(curr, |nbr, meta| {
+                    if let Some(slot) = scratch.visited_gen.get_mut(nbr as usize) {
+                        if *slot != gen {
+                            *slot = gen;
+                            results.push((nbr, depth + 1, meta));
+                            scratch.queue.push_back((nbr, depth + 1));
+                        }
+                    }
+                });
+            } else {
+                self.for_each_outgoing(curr, |nbr, meta| {
+                    if let Some(slot) = scratch.visited_gen.get_mut(nbr as usize) {
+                        if *slot != gen {
+                            *slot = gen;
+                            results.push((nbr, depth + 1, meta));
+                            scratch.queue.push_back((nbr, depth + 1));
+                        }
+                    }
+                });
+            }
+        }
+        results
+    }
+
+    /// Depth-bounded forward DFS using a reusable `TraversalScratch` (zero per-query visited allocation).
+    pub fn dfs_forward_with_scratch(
+        &self,
+        start: NodeIdx,
+        max_depth: usize,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<(NodeIdx, usize, PackedEdgeMeta)> {
+        self.dfs_with_scratch_impl(start, max_depth, false, scratch)
+    }
+
+    /// Depth-bounded reverse DFS (impact/caller analysis) using a reusable `TraversalScratch`.
+    pub fn dfs_reverse_with_scratch(
+        &self,
+        start: NodeIdx,
+        max_depth: usize,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<(NodeIdx, usize, PackedEdgeMeta)> {
+        self.dfs_with_scratch_impl(start, max_depth, true, scratch)
+    }
+
+    fn dfs_with_scratch_impl(
+        &self,
+        start: NodeIdx,
+        max_depth: usize,
+        reverse: bool,
+        scratch: &mut TraversalScratch,
+    ) -> Vec<(NodeIdx, usize, PackedEdgeMeta)> {
+        let n = self.node_to_symbol.len();
+        if max_depth == 0 || (start as usize) >= n {
+            return Vec::new();
+        }
+        let gen = scratch.begin(n);
+        scratch.visited_gen[start as usize] = gen;
+        scratch.dfs_stack.push((start, 0usize));
+
+        let mut results = Vec::new();
+        while let Some((curr, depth)) = scratch.dfs_stack.pop() {
+            if depth >= max_depth {
+                continue;
+            }
+            if reverse {
+                self.for_each_incoming(curr, |nbr, meta| {
+                    if let Some(slot) = scratch.visited_gen.get_mut(nbr as usize) {
+                        if *slot != gen {
+                            *slot = gen;
+                            results.push((nbr, depth + 1, meta));
+                            scratch.dfs_stack.push((nbr, depth + 1));
+                        }
+                    }
+                });
+            } else {
+                self.for_each_outgoing(curr, |nbr, meta| {
+                    if let Some(slot) = scratch.visited_gen.get_mut(nbr as usize) {
+                        if *slot != gen {
+                            *slot = gen;
+                            results.push((nbr, depth + 1, meta));
+                            scratch.dfs_stack.push((nbr, depth + 1));
+                        }
+                    }
+                });
+            }
+        }
+        results
+    }
+
+    /// Exports the immutable base POD arrays (`node_to_symbol`, `out_offsets`, `out_targets`,
+    /// `out_meta`, `in_offsets`, `in_sources`, `in_meta`) into a 16-byte aligned little-endian
+    /// flat byte slab suitable for zero-copy mmap snapshots.
+    pub fn export_pod_slab(&self) -> AlignedPodSlab {
+        let n = self.base_node_count as usize;
+        let e = self.out_targets.len();
+
+        let n2s_bytes = n * 8;
+        let out_off_bytes = (n + 1) * 4;
+        let out_tgt_bytes = e * 4;
+        let out_meta_bytes = e * 4;
+        let in_off_bytes = (n + 1) * 4;
+        let in_src_bytes = e * 4;
+        let in_meta_bytes = e * 4;
+
+        let total_len = POD_SLAB_HEADER_SIZE
+            + align_up_16(n2s_bytes)
+            + align_up_16(out_off_bytes)
+            + align_up_16(out_tgt_bytes)
+            + align_up_16(out_meta_bytes)
+            + align_up_16(in_off_bytes)
+            + align_up_16(in_src_bytes)
+            + align_up_16(in_meta_bytes);
+
+        let mut raw = vec![0u8; total_len + 15];
+        let offset = raw.as_ptr().align_offset(16);
+        let buf = &mut raw[offset..offset + total_len];
+
+        // 32-byte header
+        buf[0..8].copy_from_slice(&POD_SLAB_MAGIC);
+        buf[8..12].copy_from_slice(&POD_SLAB_VERSION.to_le_bytes());
+        buf[12..16].copy_from_slice(&0u32.to_le_bytes());
+        buf[16..20].copy_from_slice(&self.base_node_count.to_le_bytes());
+        buf[20..24].copy_from_slice(&(e as u32).to_le_bytes());
+        buf[24..32].copy_from_slice(&0u64.to_le_bytes());
+
+        let mut cursor = POD_SLAB_HEADER_SIZE;
+
+        // 1. node_to_symbol
+        for (i, sym) in self.node_to_symbol[..n].iter().enumerate() {
+            let pos = cursor + i * 8;
+            buf[pos..pos + 8].copy_from_slice(&sym.as_u64().to_le_bytes());
+        }
+        cursor += align_up_16(n2s_bytes);
+
+        // 2. out_offsets
+        cursor = write_u32_slice_le(buf, cursor, &self.out_offsets[..n + 1]);
+        // 3. out_targets
+        cursor = write_u32_slice_le(buf, cursor, &self.out_targets[..e]);
+        // 4. out_meta
+        cursor = write_packed_meta_slice_le(buf, cursor, &self.out_meta[..e]);
+        // 5. in_offsets
+        cursor = write_u32_slice_le(buf, cursor, &self.in_offsets[..n + 1]);
+        // 6. in_sources
+        cursor = write_u32_slice_le(buf, cursor, &self.in_sources[..e]);
+        // 7. in_meta
+        let _ = write_packed_meta_slice_le(buf, cursor, &self.in_meta[..e]);
+
+        AlignedPodSlab {
+            raw,
+            offset,
+            len: total_len,
+        }
+    }
+
+    /// Reconstructs and validates a `SoaCsrGraph` snapshot from a 16-byte aligned little-endian
+    /// flat byte slab produced by [`SoaCsrGraph::export_pod_slab`].
+    pub fn from_pod_slab(bytes: &[u8]) -> GraphResult<Self> {
+        if (bytes.as_ptr() as usize) % 16 != 0 {
+            return Err(GraphError::InvalidOperation(
+                "POD slab slice must be 16-byte aligned".to_string(),
+            ));
+        }
+        if bytes.len() < POD_SLAB_HEADER_SIZE || bytes.len() % 16 != 0 {
+            return Err(GraphError::InvalidOperation(
+                "POD slab length is invalid or not 16-byte aligned".to_string(),
+            ));
+        }
+        if bytes[0..8] != POD_SLAB_MAGIC {
+            return Err(GraphError::InvalidOperation(
+                "Invalid POD slab magic header".to_string(),
+            ));
+        }
+        let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        if version != POD_SLAB_VERSION {
+            return Err(GraphError::InvalidOperation(format!(
+                "Unsupported POD slab version: {version}"
+            )));
+        }
+        let flags = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        if flags != 0 {
+            return Err(GraphError::InvalidOperation(format!(
+                "Unsupported POD slab flags: {flags}"
+            )));
+        }
+
+        let base_node_count = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let edge_count = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        let n = base_node_count as usize;
+        let e = edge_count as usize;
+
+        let n2s_bytes = n.checked_mul(8).ok_or_else(|| {
+            GraphError::InvalidOperation("POD slab node_count overflow".to_string())
+        })?;
+        let off_count = n.checked_add(1).ok_or_else(|| {
+            GraphError::InvalidOperation("POD slab offsets count overflow".to_string())
+        })?;
+        let off_bytes = off_count.checked_mul(4).ok_or_else(|| {
+            GraphError::InvalidOperation("POD slab offsets byte size overflow".to_string())
+        })?;
+        let edge_bytes = e.checked_mul(4).ok_or_else(|| {
+            GraphError::InvalidOperation("POD slab edge byte size overflow".to_string())
+        })?;
+
+        let n2s_aligned = align_up_16_checked(n2s_bytes)?;
+        let off_aligned = align_up_16_checked(off_bytes)?;
+        let edge_aligned = align_up_16_checked(edge_bytes)?;
+
+        let expected_len = POD_SLAB_HEADER_SIZE
+            .checked_add(n2s_aligned)
+            .and_then(|v| v.checked_add(off_aligned))
+            .and_then(|v| v.checked_add(edge_aligned))
+            .and_then(|v| v.checked_add(edge_aligned))
+            .and_then(|v| v.checked_add(off_aligned))
+            .and_then(|v| v.checked_add(edge_aligned))
+            .and_then(|v| v.checked_add(edge_aligned))
+            .ok_or_else(|| {
+                GraphError::InvalidOperation("POD slab total size overflow".to_string())
+            })?;
+
+        if bytes.len() < expected_len {
+            return Err(GraphError::InvalidOperation(format!(
+                "POD slab truncated: expected at least {expected_len} bytes, got {}",
+                bytes.len()
+            )));
+        }
+
+        let mut cursor = POD_SLAB_HEADER_SIZE;
+
+        let mut node_to_symbol = Vec::with_capacity(n);
+        let mut symbol_to_node = HashMap::with_capacity_and_hasher(n, Default::default());
+        for (i, chunk) in bytes[cursor..cursor + n2s_bytes]
+            .chunks_exact(8)
+            .enumerate()
+        {
+            let sym = SymbolId::new(u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]));
+            node_to_symbol.push(sym);
+            symbol_to_node.insert(sym, i as NodeIdx);
+        }
+        cursor += n2s_aligned;
+
+        let out_offsets = read_u32_slice_le(&bytes[cursor..cursor + off_bytes], off_count);
+        cursor += off_aligned;
+        let out_targets = read_u32_slice_le(&bytes[cursor..cursor + edge_bytes], e);
+        cursor += edge_aligned;
+        let out_meta = read_packed_meta_slice_le(&bytes[cursor..cursor + edge_bytes], e);
+        cursor += edge_aligned;
+        let in_offsets = read_u32_slice_le(&bytes[cursor..cursor + off_bytes], off_count);
+        cursor += off_aligned;
+        let in_sources = read_u32_slice_le(&bytes[cursor..cursor + edge_bytes], e);
+        cursor += edge_aligned;
+        let in_meta = read_packed_meta_slice_le(&bytes[cursor..cursor + edge_bytes], e);
+
+        validate_csr_offsets(&out_offsets, edge_count, "out_offsets")?;
+        validate_csr_offsets(&in_offsets, edge_count, "in_offsets")?;
+        if out_targets.iter().any(|&t| t >= base_node_count) {
+            return Err(GraphError::InvalidOperation(
+                "POD slab out_targets contains out-of-bounds NodeIdx".to_string(),
+            ));
+        }
+        if in_sources.iter().any(|&s| s >= base_node_count) {
+            return Err(GraphError::InvalidOperation(
+                "POD slab in_sources contains out-of-bounds NodeIdx".to_string(),
+            ));
+        }
+
+        Ok(Self {
+            base_node_count,
+            node_to_symbol,
+            symbol_to_node,
+            out_offsets,
+            out_targets,
+            out_meta,
+            in_offsets,
+            in_sources,
+            in_meta,
+            stale_sources: CompactBitset::with_capacity_bits(n),
+            delta_out: HashMap::default(),
+            delta_in: HashMap::default(),
+        })
+    }
+}
+
+const POD_SLAB_MAGIC: [u8; 8] = *b"TKCSR001";
+const POD_SLAB_VERSION: u32 = 1;
+const POD_SLAB_HEADER_SIZE: usize = 32;
+
+#[inline]
+const fn align_up_16(len: usize) -> usize {
+    (len + 15) & !15
+}
+
+#[inline]
+fn align_up_16_checked(len: usize) -> GraphResult<usize> {
+    len.checked_add(15)
+        .map(|v| v & !15)
+        .ok_or_else(|| GraphError::InvalidOperation("POD slab alignment overflow".to_string()))
+}
+
+fn write_u32_slice_le(buf: &mut [u8], cursor: usize, values: &[u32]) -> usize {
+    for (i, &v) in values.iter().enumerate() {
+        let pos = cursor + i * 4;
+        buf[pos..pos + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    cursor + align_up_16(values.len() * 4)
+}
+
+fn write_packed_meta_slice_le(buf: &mut [u8], cursor: usize, values: &[PackedEdgeMeta]) -> usize {
+    for (i, &v) in values.iter().enumerate() {
+        let pos = cursor + i * 4;
+        buf[pos..pos + 4].copy_from_slice(&v.raw().to_le_bytes());
+    }
+    cursor + align_up_16(values.len() * 4)
+}
+
+fn read_u32_slice_le(bytes: &[u8], count: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(count);
+    for chunk in bytes.chunks_exact(4) {
+        out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    out
+}
+
+fn read_packed_meta_slice_le(bytes: &[u8], count: usize) -> Vec<PackedEdgeMeta> {
+    let mut out = Vec::with_capacity(count);
+    for chunk in bytes.chunks_exact(4) {
+        out.push(PackedEdgeMeta::from_raw(u32::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3],
+        ])));
+    }
+    out
+}
+
+fn validate_csr_offsets(offsets: &[u32], edge_count: u32, label: &str) -> GraphResult<()> {
+    if offsets.first() != Some(&0) || offsets.last() != Some(&edge_count) {
+        return Err(GraphError::InvalidOperation(format!(
+            "POD slab {label} boundary mismatch"
+        )));
+    }
+    if !offsets.windows(2).all(|w| w[0] <= w[1]) {
+        return Err(GraphError::InvalidOperation(format!(
+            "POD slab {label} is not monotonically non-decreasing"
+        )));
+    }
+    Ok(())
+}
+
+/// 16-byte aligned flat byte buffer holding serialized `SoaCsrGraph` base POD arrays.
+#[derive(Debug, Clone)]
+pub struct AlignedPodSlab {
+    raw: Vec<u8>,
+    offset: usize,
+    len: usize,
+}
+
+impl AlignedPodSlab {
+    /// Returns the 16-byte aligned byte slice of the POD slab.
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.raw[self.offset..self.offset + self.len]
+    }
+
+    /// Length of the serialized slab in bytes (always a multiple of 16).
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns `true` if the slab is empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl AsRef<[u8]> for AlignedPodSlab {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl std::ops::Deref for AlignedPodSlab {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_bytes()
+    }
+}
+
+/// Reusable generation-stamped traversal scratch buffer for zero-allocation
+/// BFS/DFS/impact queries on `SoaCsrGraph`.
+#[derive(Debug, Clone, Default)]
+pub struct TraversalScratch {
+    visited_gen: Vec<u32>,
+    generation: u32,
+    queue: std::collections::VecDeque<(NodeIdx, usize)>,
+    dfs_stack: Vec<(NodeIdx, usize)>,
+}
+
+impl TraversalScratch {
+    /// Creates an empty `TraversalScratch`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pre-allocates visited generation slots for `node_count` nodes.
+    pub fn with_capacity(node_count: usize) -> Self {
+        Self {
+            visited_gen: vec![0; node_count],
+            generation: 0,
+            queue: std::collections::VecDeque::new(),
+            dfs_stack: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn begin(&mut self, node_count: usize) -> u32 {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.visited_gen.fill(0);
+            self.generation = 1;
+        }
+        if self.visited_gen.len() < node_count {
+            self.visited_gen.resize(node_count, 0);
+        }
+        self.queue.clear();
+        self.dfs_stack.clear();
+        self.generation
+    }
 }
 
 #[cfg(test)]
@@ -771,7 +1252,7 @@ mod tests {
         let syms: Vec<SymbolId> = (0..base_n)
             .map(|i| SymbolId::new(1000 + i as u64))
             .collect();
-        let mut ref_out: HashMap<NodeIdx, Vec<(NodeIdx, PackedEdgeMeta)>> = HashMap::new();
+        let mut ref_out: HashMap<NodeIdx, Vec<(NodeIdx, PackedEdgeMeta)>> = HashMap::default();
         let mut base_edges = Vec::new();
         for _ in 0..80 {
             let src = (next_u64() as usize % base_n) as NodeIdx;
@@ -903,5 +1384,95 @@ mod tests {
         assert!(g.outgoing(999).is_empty());
         assert!(g.incoming(999).is_empty());
         assert!(g.bfs_forward(999, 2).is_empty());
+    }
+
+    #[test]
+    fn test_soa_csr_pod_slab_roundtrip_and_validation() {
+        let syms = vec![
+            SymbolId::new(100),
+            SymbolId::new(200),
+            SymbolId::new(300),
+            SymbolId::new(400),
+        ];
+        let m1 = PackedEdgeMeta::new(12, RelationshipKind::Calls, Confidence::Confirmed);
+        let m2 = PackedEdgeMeta::new(45, RelationshipKind::Imports, Confidence::Inferred);
+        let m3 = PackedEdgeMeta::new(99, RelationshipKind::Inherits, Confidence::Unresolved);
+        let g = SoaCsrGraph::from_base(&syms, &[(0, 1, m1), (0, 2, m2), (2, 3, m3)]);
+
+        let slab = g.export_pod_slab();
+        assert_eq!((slab.as_bytes().as_ptr() as usize) % 16, 0);
+        assert_eq!(slab.len() % 16, 0);
+
+        let restored = SoaCsrGraph::from_pod_slab(slab.as_bytes()).expect("valid slab");
+        assert_eq!(restored.base_node_count(), g.base_node_count());
+        assert_eq!(restored.total_node_count(), g.total_node_count());
+        for (i, &sym) in syms.iter().enumerate() {
+            assert_eq!(restored.node_idx(sym), Some(i as NodeIdx));
+            assert_eq!(restored.symbol_id(i as NodeIdx), Some(sym));
+            assert_eq!(
+                restored.outgoing(i as NodeIdx).as_slice(),
+                g.outgoing(i as NodeIdx).as_slice()
+            );
+            assert_eq!(
+                restored.incoming(i as NodeIdx).as_slice(),
+                g.incoming(i as NodeIdx).as_slice()
+            );
+        }
+
+        // Empty graph roundtrip
+        let empty = SoaCsrGraph::from_base(&[], &[]);
+        let empty_slab = empty.export_pod_slab();
+        assert_eq!((empty_slab.as_bytes().as_ptr() as usize) % 16, 0);
+        let empty_restored = SoaCsrGraph::from_pod_slab(empty_slab.as_bytes()).unwrap();
+        assert_eq!(empty_restored.base_node_count(), 0);
+        assert_eq!(empty_restored.total_node_count(), 0);
+
+        // Unaligned slice rejection
+        let mut unaligned = vec![0u8; slab.len() + 16];
+        let align_off = unaligned.as_ptr().align_offset(16);
+        let bad_start = align_off + 1;
+        unaligned[bad_start..bad_start + slab.len()].copy_from_slice(slab.as_bytes());
+        assert!(SoaCsrGraph::from_pod_slab(&unaligned[bad_start..bad_start + slab.len()]).is_err());
+
+        // Corrupt magic rejection
+        let mut corrupt = vec![0u8; slab.len() + 15];
+        let c_off = corrupt.as_ptr().align_offset(16);
+        corrupt[c_off..c_off + slab.len()].copy_from_slice(slab.as_bytes());
+        corrupt[c_off] = b'X';
+        assert!(SoaCsrGraph::from_pod_slab(&corrupt[c_off..c_off + slab.len()]).is_err());
+
+        // Truncated slice rejection
+        assert!(SoaCsrGraph::from_pod_slab(&slab.as_bytes()[..16]).is_err());
+    }
+
+    #[test]
+    fn test_soa_csr_traversal_scratch_bfs_and_dfs() {
+        let syms = vec![
+            SymbolId::new(1),
+            SymbolId::new(2),
+            SymbolId::new(3),
+            SymbolId::new(4),
+        ];
+        let m = PackedEdgeMeta::new(10, RelationshipKind::Calls, Confidence::Confirmed);
+        let g = SoaCsrGraph::from_base(&syms, &[(0, 1, m), (1, 2, m), (2, 3, m), (3, 0, m)]);
+
+        let mut scratch = TraversalScratch::with_capacity(4);
+        let fwd_bfs = g.bfs_forward_with_scratch(0, 3, &mut scratch);
+        assert_eq!(fwd_bfs.len(), 3);
+        assert_eq!(fwd_bfs[0].0, 1);
+        assert_eq!(fwd_bfs[1].0, 2);
+        assert_eq!(fwd_bfs[2].0, 3);
+
+        // Reuse scratch for reverse BFS
+        let rev_bfs = g.bfs_reverse_with_scratch(0, 2, &mut scratch);
+        assert_eq!(rev_bfs.len(), 2);
+        assert_eq!(rev_bfs[0].0, 3);
+        assert_eq!(rev_bfs[1].0, 2);
+
+        // Reuse scratch for DFS
+        let fwd_dfs = g.dfs_forward_with_scratch(0, 2, &mut scratch);
+        assert_eq!(fwd_dfs.len(), 2);
+        let rev_dfs = g.dfs_reverse_with_scratch(0, 2, &mut scratch);
+        assert_eq!(rev_dfs.len(), 2);
     }
 }

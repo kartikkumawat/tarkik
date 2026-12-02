@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::hash::BuildHasher;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Bit 31 marks hot/watch-delta interned strings.
@@ -97,32 +99,109 @@ impl From<u32> for InternedStr {
     }
 }
 
-enum ColdBacking {
-    Owned(Arc<[u8]>),
-    Mmap(Arc<Mmap>),
-}
-
-impl ColdBacking {
-    #[inline]
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Owned(b) => b,
-            Self::Mmap(m) => m,
-        }
-    }
-}
+static COLD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Lexicographically sorted, zero-dirty-RAM cold string table.
 ///
 /// Binary layout (little-endian):
 /// `[magic: 4B "TKST" | count: u32 | offsets: [u32; count + 1] | utf8_blob: [u8]]`
 pub struct ColdStringTable {
-    backing: ColdBacking,
+    owned: Option<Arc<[u8]>>,
+    mmap: Option<Mmap>,
+    path: Option<PathBuf>,
+    superseded: AtomicBool,
     count: usize,
     offsets_end: usize,
 }
 
 impl ColdStringTable {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        if let Some(ref mmap) = self.mmap {
+            mmap
+        } else if let Some(ref owned) = self.owned {
+            owned
+        } else {
+            &[]
+        }
+    }
+
+    /// Returns the canonical versioned filename (`cold_<rev>.bin`) for a given revision.
+    pub fn versioned_filename(rev: impl fmt::Display) -> String {
+        format!("cold_{rev}.bin")
+    }
+
+    /// Atomically writes `bytes` to `<dir>/cold_<rev>.bin` via temp file + `sync_all` + `rename`,
+    /// ensuring rescans never overwrite an active memory-mapped generation.
+    pub fn write_versioned_file(
+        dir: &Path,
+        rev: impl fmt::Display,
+        bytes: &[u8],
+    ) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let target_path = dir.join(Self::versioned_filename(&rev));
+        let seq = COLD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = dir.join(format!(".cold_{}.{}.{seq}.tmp", std::process::id(), rev));
+
+        {
+            let mut file = File::create(&tmp_path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+
+        if let Err(err) = std::fs::rename(&tmp_path, &target_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        Ok(target_path)
+    }
+
+    /// Sweeps unreferenced stale `cold_*.bin` files in `dir` on startup, keeping `active_path`.
+    ///
+    /// Best-effort: ignores per-file deletion errors (such as Windows `PermissionDenied` /
+    /// sharing violations when another process still holds a mapping handle).
+    pub fn sweep_stale_files(dir: &Path, active_path: Option<&Path>) -> std::io::Result<usize> {
+        if !dir.exists() {
+            return Ok(0);
+        }
+        let active_name = active_path.and_then(|p| p.file_name());
+        let mut removed = 0usize;
+        for entry in std::fs::read_dir(dir)? {
+            let Ok(entry) = entry else { continue };
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if !(name_str.starts_with("cold_") && name_str.ends_with(".bin")) {
+                continue;
+            }
+            let entry_path = entry.path();
+            if active_path == Some(entry_path.as_path())
+                || active_name == Some(file_name.as_os_str())
+            {
+                continue;
+            }
+            if std::fs::remove_file(&entry_path).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Marks this cold table generation as superseded so its backing file is cleaned up on drop.
+    pub fn mark_superseded(&self) {
+        self.superseded.store(true, Ordering::Release);
+    }
+
+    /// Returns `true` if this cold table generation has been marked superseded.
+    pub fn is_superseded(&self) -> bool {
+        self.superseded.load(Ordering::Acquire)
+    }
+
+    /// Returns the backing file path if this table was loaded from disk.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
     /// Builds a serialized cold string table from an unsorted iterator of strings.
     ///
     /// Deduplicates and sorts strings lexicographically so binary search and cold IDs are
@@ -164,32 +243,42 @@ impl ColdStringTable {
 
     /// Loads a `ColdStringTable` from an owned byte buffer, validating header, offsets, and UTF-8.
     pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Result<Self, &'static str> {
-        Self::from_backing(ColdBacking::Owned(bytes.into()))
+        Self::from_parts(Some(bytes.into()), None, None)
     }
 
-    /// Memory-maps a cold string table file on POSIX (`Private_Clean`), or reads into memory on Windows.
+    /// Memory-maps a cold string table file (`Private_Clean` on POSIX, read-only mapping on Windows).
     pub fn from_file(path: &Path) -> std::io::Result<Self> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let file = File::open(path)?;
             #[allow(unsafe_code)]
-            // SAFETY: The cold string table file is immutable once atomically renamed into place,
-            // and `from_backing` validates header magic, offset monotonicity, and UTF-8 bounds
-            // before any slice is exposed.
+            // SAFETY: Cold string table files (`cold_<rev>.bin`) are immutable once atomically
+            // renamed into place, and `from_parts` validates header magic, offset monotonicity,
+            // and UTF-8 bounds before any slice is exposed.
             let mmap = unsafe { Mmap::map(&file)? };
-            Self::from_backing(ColdBacking::Mmap(Arc::new(mmap)))
+            Self::from_parts(None, Some(mmap), Some(path.to_path_buf()))
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let bytes = std::fs::read(path)?;
-            Self::from_bytes(bytes)
+            Self::from_parts(Some(bytes.into()), None, Some(path.to_path_buf()))
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         }
     }
 
-    fn from_backing(backing: ColdBacking) -> Result<Self, &'static str> {
-        let data = backing.as_slice();
+    fn from_parts(
+        owned: Option<Arc<[u8]>>,
+        mmap: Option<Mmap>,
+        path: Option<PathBuf>,
+    ) -> Result<Self, &'static str> {
+        let data: &[u8] = if let Some(ref m) = mmap {
+            m
+        } else if let Some(ref o) = owned {
+            o
+        } else {
+            return Err("Cold string table missing backing");
+        };
         if data.len() < COLD_HEADER_SIZE + 4 {
             return Err("Cold string table truncated");
         }
@@ -227,7 +316,10 @@ impl ColdStringTable {
         }
 
         Ok(Self {
-            backing,
+            owned,
+            mmap,
+            path,
+            superseded: AtomicBool::new(false),
             count,
             offsets_end,
         })
@@ -251,7 +343,7 @@ impl ColdStringTable {
         if idx >= self.count {
             return None;
         }
-        let data = self.backing.as_slice();
+        let data = self.as_slice();
         let pos = COLD_HEADER_SIZE + idx * 4;
         let start =
             u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
@@ -281,7 +373,21 @@ impl ColdStringTable {
 
     /// Returns the raw underlying bytes of the cold table.
     pub fn as_bytes(&self) -> &[u8] {
-        self.backing.as_slice()
+        self.as_slice()
+    }
+}
+
+impl Drop for ColdStringTable {
+    fn drop(&mut self) {
+        // Drop the mmap handle BEFORE attempting file deletion so Windows closes the
+        // file mapping handle first and allows same-process cleanup.
+        drop(self.mmap.take());
+        if self.superseded.load(Ordering::Acquire) {
+            if let Some(ref path) = self.path {
+                // Best-effort cleanup: ignore NotFound and Windows PermissionDenied/sharing errors.
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 
@@ -464,6 +570,17 @@ impl StringInterner {
     pub fn cold_table(&self) -> Option<&Arc<ColdStringTable>> {
         self.cold.as_ref()
     }
+
+    /// Swaps in a newer `ColdStringTable` generation, marking the previous table as superseded.
+    pub fn swap_cold_table(
+        &mut self,
+        new_cold: Arc<ColdStringTable>,
+    ) -> Option<Arc<ColdStringTable>> {
+        if let Some(ref old) = self.cold {
+            old.mark_superseded();
+        }
+        self.cold.replace(new_cold)
+    }
 }
 
 impl Default for StringInterner {
@@ -574,5 +691,37 @@ mod tests {
         assert_eq!(table.binary_search("beta"), Some(1));
         assert_eq!(table.binary_search("gamma"), Some(2));
         assert_eq!(table.binary_search("delta"), None);
+    }
+
+    #[test]
+    fn test_cold_table_versioned_superseded_drop_and_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes_v1 = ColdStringTable::build_bytes(["alpha", "beta"]);
+        let bytes_v2 = ColdStringTable::build_bytes(["alpha", "beta", "gamma"]);
+
+        let path_v1 = ColdStringTable::write_versioned_file(dir.path(), 1, &bytes_v1).unwrap();
+        let path_v2 = ColdStringTable::write_versioned_file(dir.path(), 2, &bytes_v2).unwrap();
+        assert!(path_v1.exists());
+        assert!(path_v2.exists());
+
+        let t1 = Arc::new(ColdStringTable::from_file(&path_v1).unwrap());
+        let t2 = Arc::new(ColdStringTable::from_file(&path_v2).unwrap());
+
+        let mut interner = StringInterner::with_cold_table(Arc::clone(&t1));
+        let prev = interner.swap_cold_table(Arc::clone(&t2)).unwrap();
+        assert!(prev.is_superseded());
+        drop(prev);
+        drop(t1);
+        // `t1` was marked superseded and all Arcs dropped -> file removed after mmap unmapped.
+        assert!(!path_v1.exists());
+        assert!(path_v2.exists());
+
+        // Create a stale cold file and sweep keeping path_v2.
+        let stale = ColdStringTable::write_versioned_file(dir.path(), 0, &bytes_v1).unwrap();
+        assert!(stale.exists());
+        let removed = ColdStringTable::sweep_stale_files(dir.path(), Some(&path_v2)).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!stale.exists());
+        assert!(path_v2.exists());
     }
 }

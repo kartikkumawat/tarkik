@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -50,6 +50,11 @@ impl ResourceTier {
             ResourceTier::Standard => "standard",
             ResourceTier::High => "high",
         }
+    }
+
+    /// Returns the process-wide [`ResourceTier`], detected once at startup.
+    pub fn global() -> Self {
+        HardwareProfile::global().resource_tier
     }
 }
 
@@ -99,7 +104,14 @@ pub struct HardwareProfile {
     pub resource_tier: ResourceTier,
 }
 
+static HARDWARE_PROFILE: OnceLock<HardwareProfile> = OnceLock::new();
+
 impl HardwareProfile {
+    /// Returns the process-wide hardware profile, detected once at startup.
+    pub fn global() -> &'static Self {
+        HARDWARE_PROFILE.get_or_init(Self::detect)
+    }
+
     /// Detect hardware and cgroup limits using direct `/proc` and `/sys` reads.
     ///
     /// Never spawns subprocesses and never panics — falls back to safe defaults on any failure.
@@ -124,10 +136,14 @@ impl HardwareProfile {
 pub struct AdaptiveConfig {
     /// The resource tier this configuration was derived from.
     pub tier: ResourceTier,
-    /// Recommended thread pool size for Rayon compute tasks.
+    /// Recommended thread pool size for foreground Rayon compute tasks.
     pub rayon_threads: usize,
-    /// Recommended worker thread count for Tokio runtime.
+    /// Recommended thread pool size for background Rayon tasks.
+    pub rayon_bg_threads: usize,
+    /// Recommended worker thread count for Tokio runtime (hard-capped at 2 for I/O).
     pub tokio_workers: usize,
+    /// SQLite page cache size in KiB.
+    pub sqlite_cache_kib: usize,
     /// Default page size for paginated API responses.
     pub page_size: usize,
     /// Maximum cache capacity for in-memory graph caches.
@@ -137,29 +153,45 @@ pub struct AdaptiveConfig {
 }
 
 impl AdaptiveConfig {
-    /// Derive adaptive configuration parameters from a [`ResourceTier`].
+    /// Derive adaptive configuration parameters from a [`ResourceTier`] using the
+    /// startup-detected core count.
     pub fn from_tier(tier: ResourceTier) -> Self {
+        Self::from_tier_with_cores(tier, HardwareProfile::global().cpu_cores)
+    }
+
+    /// Derive adaptive configuration parameters from a [`ResourceTier`] and explicit core count.
+    pub fn from_tier_with_cores(tier: ResourceTier, physical_cores: usize) -> Self {
+        let rayon_threads = physical_cores.saturating_sub(1).max(1);
+        let rayon_bg_threads = (physical_cores / 3).max(1);
+        let tokio_workers = 2;
+
         match tier {
             ResourceTier::Constrained => Self {
                 tier,
-                rayon_threads: 2,
-                tokio_workers: 2,
+                rayon_threads,
+                rayon_bg_threads,
+                tokio_workers,
+                sqlite_cache_kib: 8192,
                 page_size: 30,
                 cache_cap: 64,
                 enable_watcher: false,
             },
             ResourceTier::Standard => Self {
                 tier,
-                rayon_threads: 4,
-                tokio_workers: 4,
+                rayon_threads,
+                rayon_bg_threads,
+                tokio_workers,
+                sqlite_cache_kib: 16384,
                 page_size: 60,
                 cache_cap: 256,
                 enable_watcher: true,
             },
             ResourceTier::High => Self {
                 tier,
-                rayon_threads: 8,
-                tokio_workers: 6,
+                rayon_threads,
+                rayon_bg_threads,
+                tokio_workers,
+                sqlite_cache_kib: 32768,
                 page_size: 120,
                 cache_cap: 512,
                 enable_watcher: true,
@@ -370,7 +402,45 @@ fn detect_total_ram_mb() -> u64 {
         effective_bytes / (1024 * 1024)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        // SAFETY: `status.dw_length` is initialized to `size_of::<MemoryStatusEx>()`
+        // and `GlobalMemoryStatusEx` writes only to the valid stack struct.
+        #[allow(unsafe_code)]
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok != 0 {
+            return status.ull_total_phys / (1024 * 1024);
+        }
+        0
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         0
     }
@@ -585,22 +655,46 @@ fn days_to_ymd(mut z: u64) -> (u32, u32, u32) {
 
 // ── SystemProfiler ────────────────────────────────────────────────────────────
 
+/// Maximum size of `tarkik-profile.jsonl` before rotating to `.1` (10 MiB).
+pub const PROFILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Returns `true` if `tarkik-profile.jsonl` disk writes are enabled via `--profile` or `TARKIK_PROFILE=1`.
+pub fn is_profiling_enabled() -> bool {
+    if std::env::var_os("TARKIK_PROFILE")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return true;
+    }
+    std::env::args_os().any(|arg| arg == "--profile")
+}
+
 /// Runs a background thread that samples process resources every 5 seconds
-/// and appends NDJSON records to a log file.
+/// and appends NDJSON records to a log file (disabled by default unless `--profile` or `TARKIK_PROFILE=1` is set).
 pub struct SystemProfiler {
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl SystemProfiler {
-    /// Create and start the profiler.
+    /// Create and start the profiler if `--profile` or `TARKIK_PROFILE=1` is active; otherwise no-op.
     pub fn new(log_path: PathBuf, hw: HardwareProfile) -> Self {
+        if !is_profiling_enabled() {
+            return Self {
+                shutdown: Arc::new(AtomicBool::new(false)),
+                handle: None,
+            };
+        }
+        Self::with_max_bytes(log_path, hw, PROFILE_MAX_BYTES)
+    }
+
+    /// Create and start the profiler unconditionally with an explicit rotation cap in bytes.
+    pub fn with_max_bytes(log_path: PathBuf, hw: HardwareProfile, max_bytes: u64) -> Self {
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown);
 
         let handle = thread::Builder::new()
             .name("tarkik-profiler".into())
-            .spawn(move || profiler_loop(log_path, hw, shutdown_clone))
+            .spawn(move || profiler_loop(log_path, hw, shutdown_clone, max_bytes.max(128)))
             .expect("failed to spawn tarkik-profiler thread");
 
         Self {
@@ -629,23 +723,61 @@ impl Drop for SystemProfiler {
 
 // ── Background loop ───────────────────────────────────────────────────────────
 
-fn open_log(path: &Path) -> Option<File> {
+fn open_log(path: &Path) -> Option<(File, u64)> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    OpenOptions::new().create(true).append(true).open(path).ok()
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Some((file, len))
 }
 
-fn write_line(file: &mut File, line: &str) {
-    let _ = writeln!(file, "{line}");
-    let _ = file.flush();
+fn write_line_bounded(
+    file_opt: &mut Option<File>,
+    log_path: &Path,
+    backup_path: &Path,
+    bytes_written: &mut u64,
+    max_bytes: u64,
+    line: &str,
+) {
+    let needed = line.len() as u64 + 1;
+    if *bytes_written + needed > max_bytes {
+        if let Some(mut f) = file_opt.take() {
+            let _ = f.flush();
+        }
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::rename(log_path, backup_path);
+        if let Some((new_file, new_len)) = open_log(log_path) {
+            *file_opt = Some(new_file);
+            *bytes_written = new_len;
+        }
+    }
+    if let Some(ref mut file) = file_opt {
+        if writeln!(file, "{line}").is_ok() {
+            let _ = file.flush();
+            *bytes_written += needed;
+        }
+    }
 }
 
-fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBool>) {
-    let mut file = match open_log(&log_path) {
-        Some(f) => f,
+fn profiler_loop(
+    log_path: PathBuf,
+    hw: HardwareProfile,
+    shutdown: Arc<AtomicBool>,
+    max_bytes: u64,
+) {
+    let (file, mut bytes_written) = match open_log(&log_path) {
+        Some(pair) => pair,
         None => return,
     };
+    let mut file_opt = Some(file);
+    let mut backup_os = log_path.as_os_str().to_os_string();
+    backup_os.push(".1");
+    let backup_path = PathBuf::from(backup_os);
 
     let pid = std::process::id();
     let tier_str = hw.resource_tier.as_str();
@@ -658,7 +790,14 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
         "cpu_cores": hw.cpu_cores,
         "total_ram_mb": hw.total_ram_mb,
     });
-    write_line(&mut file, &start_event.to_string());
+    write_line_bounded(
+        &mut file_opt,
+        &log_path,
+        &backup_path,
+        &mut bytes_written,
+        max_bytes,
+        &start_event.to_string(),
+    );
 
     const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
     const SLEEP_TICK: Duration = Duration::from_millis(500);
@@ -707,7 +846,14 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
                 "tier": tier_str,
                 "pid": pid,
             });
-            write_line(&mut file, &sample.to_string());
+            write_line_bounded(
+                &mut file_opt,
+                &log_path,
+                &backup_path,
+                &mut bytes_written,
+                max_bytes,
+                &sample.to_string(),
+            );
         }
     }
 
@@ -715,7 +861,14 @@ fn profiler_loop(log_path: PathBuf, hw: HardwareProfile, shutdown: Arc<AtomicBoo
         "event": "stop",
         "ts": utc_now(),
     });
-    write_line(&mut file, &stop_event.to_string());
+    write_line_bounded(
+        &mut file_opt,
+        &log_path,
+        &backup_path,
+        &mut bytes_written,
+        max_bytes,
+        &stop_event.to_string(),
+    );
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -753,29 +906,60 @@ mod tests {
 
     #[test]
     fn adaptive_config_from_tier() {
-        let constrained = AdaptiveConfig::from_tier(ResourceTier::Constrained);
+        let constrained = AdaptiveConfig::from_tier_with_cores(ResourceTier::Constrained, 2);
         assert_eq!(constrained.tier, ResourceTier::Constrained);
-        assert_eq!(constrained.rayon_threads, 2);
+        assert_eq!(constrained.rayon_threads, 1);
+        assert_eq!(constrained.rayon_bg_threads, 1);
         assert_eq!(constrained.tokio_workers, 2);
+        assert_eq!(constrained.sqlite_cache_kib, 8192);
         assert_eq!(constrained.page_size, 30);
         assert_eq!(constrained.cache_cap, 64);
         assert!(!constrained.enable_watcher);
 
-        let standard = AdaptiveConfig::from_tier(ResourceTier::Standard);
+        let standard = AdaptiveConfig::from_tier_with_cores(ResourceTier::Standard, 4);
         assert_eq!(standard.tier, ResourceTier::Standard);
-        assert_eq!(standard.rayon_threads, 4);
-        assert_eq!(standard.tokio_workers, 4);
+        assert_eq!(standard.rayon_threads, 3);
+        assert_eq!(standard.rayon_bg_threads, 1);
+        assert_eq!(standard.tokio_workers, 2);
+        assert_eq!(standard.sqlite_cache_kib, 16384);
         assert_eq!(standard.page_size, 60);
         assert_eq!(standard.cache_cap, 256);
         assert!(standard.enable_watcher);
 
-        let high = AdaptiveConfig::from_tier(ResourceTier::High);
+        let high = AdaptiveConfig::from_tier_with_cores(ResourceTier::High, 12);
         assert_eq!(high.tier, ResourceTier::High);
-        assert_eq!(high.rayon_threads, 8);
-        assert_eq!(high.tokio_workers, 6);
+        assert_eq!(high.rayon_threads, 11);
+        assert_eq!(high.rayon_bg_threads, 4);
+        assert_eq!(high.tokio_workers, 2);
+        assert_eq!(high.sqlite_cache_kib, 32768);
         assert_eq!(high.page_size, 120);
         assert_eq!(high.cache_cap, 512);
         assert!(high.enable_watcher);
+
+        // Ensure global detection and from_tier work cleanly
+        let global_cfg = AdaptiveConfig::from_tier(ResourceTier::global());
+        assert_eq!(global_cfg.tokio_workers, 2);
+        assert!(global_cfg.rayon_threads >= 1);
+        assert!(global_cfg.rayon_bg_threads >= 1);
+    }
+
+    #[test]
+    fn system_profiler_disabled_by_default_and_rotation() {
+        let dir = tempdir().expect("tempdir");
+        let disabled_path = dir.path().join("tarkik-profile.jsonl");
+        if !is_profiling_enabled() {
+            let p = SystemProfiler::new(disabled_path.clone(), HardwareProfile::detect());
+            p.stop();
+            assert!(!disabled_path.exists());
+        }
+
+        let rotated_path = dir.path().join("tarkik-profile-rot.jsonl");
+        let p =
+            SystemProfiler::with_max_bytes(rotated_path.clone(), HardwareProfile::detect(), 128);
+        p.stop();
+        assert!(rotated_path.exists());
+        let backup = dir.path().join("tarkik-profile-rot.jsonl.1");
+        assert!(backup.exists(), "Expected rotated .1 profile backup");
     }
 
     #[test]

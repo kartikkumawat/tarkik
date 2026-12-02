@@ -6,8 +6,9 @@
 //! - Acyclic dependency linearization via topological sorting.
 //! - Subgraph extraction for Progressive Context Retrieval (Level 4: Relationships & Blast Radius).
 
+use foldhash::{HashMap, HashSet};
 use petgraph::algo::{has_path_connecting, tarjan_scc, toposort};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use tarkik_core::SymbolId;
 
 use crate::edge::GraphEdge;
@@ -37,8 +38,8 @@ pub fn shortest_path(
         return Some(vec![source]);
     }
 
-    let mut parent: HashMap<SymbolId, SymbolId> = HashMap::new();
-    let mut visited: HashSet<SymbolId> = HashSet::new();
+    let mut parent: HashMap<SymbolId, SymbolId> = HashMap::default();
+    let mut visited: HashSet<SymbolId> = HashSet::default();
     let mut queue: VecDeque<SymbolId> = VecDeque::new();
 
     visited.insert(source);
@@ -148,7 +149,7 @@ pub fn topological_sort(graph: &TarkikGraph) -> GraphResult<Vec<SymbolId>> {
 /// Traverses both outgoing (callees) and incoming (callers) relationships to capture
 /// the complete blast radius and dependency neighborhood for Progressive Context Retrieval.
 pub fn extract_subgraph(graph: &TarkikGraph, roots: &[SymbolId], max_depth: usize) -> TarkikGraph {
-    let mut included_symbols = HashSet::new();
+    let mut included_symbols = HashSet::default();
 
     for &root in roots {
         if !graph.contains_node(root) {

@@ -4,6 +4,7 @@ use anyhow::{anyhow, Result};
 use foldhash::fast::RandomState;
 use parking_lot::RwLock;
 use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -146,10 +147,39 @@ pub fn read_cold_source_slice(
         }
     }
 
-    let bytes = std::fs::read(disk_path)?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|e| anyhow!("Invalid UTF-8 in '{}': {}", disk_path.display(), e))?;
-    Ok(safe_utf8_slice(text, start_byte, end_byte).to_owned())
+    let file_len = actual_len as usize;
+    let mut s = start_byte.min(file_len);
+    let mut e = end_byte.min(file_len);
+    if s > e {
+        std::mem::swap(&mut s, &mut e);
+    }
+    if s == e {
+        return Ok(String::new());
+    }
+
+    // Read only the requested range (plus at most 3 bytes on either side for UTF-8 char boundaries)
+    // using `File::seek` + `Read::take` instead of reading the entire file into RAM.
+    let seek_start = s.saturating_sub(3);
+    let read_end = e.saturating_add(3).min(file_len);
+    let read_len = read_end.saturating_sub(seek_start);
+
+    let mut file = std::fs::File::open(disk_path)?;
+    file.seek(SeekFrom::Start(seek_start as u64))?;
+    let mut buf = Vec::with_capacity(read_len);
+    file.take(read_len as u64).read_to_end(&mut buf)?;
+
+    let mut rel_s = (s - seek_start).min(buf.len());
+    let mut rel_e = (e - seek_start).min(buf.len());
+    while rel_s > 0 && (buf[rel_s] & 0xC0) == 0x80 {
+        rel_s -= 1;
+    }
+    while rel_e < buf.len() && (buf[rel_e] & 0xC0) == 0x80 {
+        rel_e += 1;
+    }
+
+    let text = std::str::from_utf8(&buf[rel_s..rel_e])
+        .map_err(|err| anyhow!("Invalid UTF-8 in '{}': {}", disk_path.display(), err))?;
+    Ok(text.to_owned())
 }
 
 /// Extracts `context_lines` around `byte_offset` using `memchr` newline scanning and

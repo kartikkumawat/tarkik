@@ -28,7 +28,10 @@ pub mod graph;
 /// Code entity nodes representing symbols, declarations, and modules.
 pub mod node;
 
-pub use adjacency::{CompactAdjacencyIndex, CompactBitset, NodeIdx, PackedEdgeMeta, SoaCsrGraph};
+pub use adjacency::{
+    AlignedPodSlab, CompactAdjacencyIndex, CompactBitset, NodeIdx, PackedEdgeMeta, SoaCsrGraph,
+    TraversalScratch,
+};
 pub use algorithms::{
     detect_cycles, detect_recursion, extract_subgraph, is_reachable, shortest_path,
     topological_sort,
