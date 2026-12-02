@@ -16,6 +16,7 @@ tarkik-semantic.workspace = true
 
 rusqlite.workspace = true
 zstd.workspace = true
+lz4_flex.workspace = true
 blake3.workspace = true
 memmap2.workspace = true
 foldhash.workspace = true

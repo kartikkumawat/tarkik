@@ -1337,6 +1337,9 @@ name = "lz4_flex"
 version = "0.11.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "373f5eceeeab7925e0c1098212f2fbc4d416adec9d35051a6ab251e824c1854a"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "matchers"
@@ -2737,6 +2740,7 @@ name = "tarkik-filesystem"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "bumpalo",
  "crossbeam-channel",
  "ignore",
  "notify",
@@ -2755,6 +2759,7 @@ dependencies = [
 name = "tarkik-graph"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "parking_lot",
  "petgraph",
  "rayon",
@@ -2865,6 +2870,7 @@ dependencies = [
 name = "tarkik-parser"
 version = "0.1.0"
 dependencies = [
+ "bumpalo",
  "crossbeam-channel",
  "parking_lot",
  "rayon",
@@ -2907,6 +2913,7 @@ dependencies = [
 name = "tarkik-semantic"
 version = "0.1.0"
 dependencies = [
+ "bumpalo",
  "crossbeam-channel",
  "foldhash",
  "parking_lot",
@@ -2930,6 +2937,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "foldhash",
+ "lz4_flex",
  "memmap2",
  "parking_lot",
  "rusqlite",
@@ -3363,6 +3371,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "ucd-trie"
