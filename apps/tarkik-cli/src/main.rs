@@ -37,6 +37,7 @@ enum CliAction {
         target_dir: Option<PathBuf>,
         impact_target: Option<String>,
         persist: bool,
+        storage_quota_mb: Option<u64>,
     },
     Ui {
         target_dir: Option<PathBuf>,
@@ -105,6 +106,9 @@ where
             }
             if arg == "--project" || arg == "--all-modules" {
                 full_project = true;
+                continue;
+            }
+            if arg == "--profile" {
                 continue;
             }
             if arg == "--root-file" || arg == "--main-file" {
@@ -307,6 +311,9 @@ where
                 no_tests = true;
                 continue;
             }
+            if arg == "--profile" {
+                continue;
+            }
             if arg == "--min-severity" {
                 let val = take_flag_value("--min-severity", None, &mut iter)?;
                 min_severity = Some(parse_severity(&val)?);
@@ -334,13 +341,36 @@ where
     }
 
     let mut persist = false;
+    let mut storage_quota_mb: Option<u64> = None;
     let mut positionals: Vec<String> = Vec::new();
 
-    for arg in iter {
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),
             "--persist" => persist = true,
+            "--profile" => {}
+            "--storage-quota-mb" => {
+                let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
+                let mb = raw.parse::<u64>().with_context(|| {
+                    format!("Invalid --storage-quota-mb '{raw}'. Expected positive integer")
+                })?;
+                if mb == 0 {
+                    bail!("--storage-quota-mb must be at least 1.");
+                }
+                storage_quota_mb = Some(mb);
+            }
+            _ if arg.starts_with("--storage-quota-mb=") => {
+                let val = arg.strip_prefix("--storage-quota-mb=").unwrap_or("");
+                let raw = take_flag_value("--storage-quota-mb", Some(val), &mut iter)?;
+                let mb = raw.parse::<u64>().with_context(|| {
+                    format!("Invalid --storage-quota-mb '{raw}'. Expected positive integer")
+                })?;
+                if mb == 0 {
+                    bail!("--storage-quota-mb must be at least 1.");
+                }
+                storage_quota_mb = Some(mb);
+            }
             _ if arg.starts_with('-') => {
                 bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
             }
@@ -365,6 +395,7 @@ where
             target_dir,
             impact_target: Some(impact_target),
             persist,
+            storage_quota_mb,
         })
     } else {
         if positionals.len() > 1 {
@@ -378,6 +409,7 @@ where
             target_dir,
             impact_target: None,
             persist,
+            storage_quota_mb,
         })
     }
 }
@@ -410,6 +442,8 @@ OPTIONS:
   --no-tests                Filter out test code findings (alias: --production-only)
   --min-severity <LEVEL>    Filter findings by minimum severity (suggestion, warning, error)
   --persist                 Persist graph, symbols, and Zstd snapshots to .tarkik/tarkik.db
+  --storage-quota-mb <MB>   Maximum .tarkik storage quota in MiB (default: 256 or TARKIK_STORAGE_QUOTA_MB)
+  --profile                 Enable SystemProfiler NDJSON disk writes (or set TARKIK_PROFILE=1)
   --root-file <PATH>        Set initial root file for Workflow Explorer (alias: --main-file)
   --port <PORT>             Bind HTTP UI server to loopback port (default: auto)
   --depth <N>               Default/export call traversal depth (default: 8)
@@ -587,14 +621,16 @@ fn compute_percentile(sorted: &[f64], pct: usize) -> f64 {
     sorted[idx]
 }
 
+fn default_profile_log_path() -> PathBuf {
+    let base = env::var("LOCALAPPDATA")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("tarkik").join("tarkik-profile.jsonl")
+}
+
 fn run_profile_report(log_path: Option<PathBuf>) -> Result<()> {
-    let resolved_path = log_path.unwrap_or_else(|| {
-        let base = env::var("LOCALAPPDATA")
-            .ok()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("tarkik").join("tarkik-profile.jsonl")
-    });
+    let resolved_path = log_path.unwrap_or_else(default_profile_log_path);
 
     if !resolved_path.exists() {
         println!("============================================================");
@@ -839,7 +875,8 @@ fn main() -> Result<()> {
             target_dir,
             impact_target,
             persist,
-        } => run_pipeline(target_dir, impact_target, persist),
+            storage_quota_mb,
+        } => run_pipeline(target_dir, impact_target, persist, storage_quota_mb),
     }
 }
 
@@ -847,8 +884,13 @@ fn run_pipeline(
     target_dir_opt: Option<PathBuf>,
     impact_target: Option<String>,
     persist_flag: bool,
+    storage_quota_mb: Option<u64>,
 ) -> Result<()> {
     tracing_subscriber::fmt::init();
+
+    let hw = tarkik_core::HardwareProfile::global();
+    let _adaptive = tarkik_core::AdaptiveConfig::from_tier(hw.resource_tier);
+    let _profiler = tarkik_core::SystemProfiler::new(default_profile_log_path(), hw.clone());
 
     let target_dir = resolve_target_dir(target_dir_opt)?;
     let db_path = if persist_flag {
@@ -874,7 +916,7 @@ fn run_pipeline(
     println!("============================================================");
 
     let registry = Arc::new(LanguageRegistry::new());
-    let pipeline = SemanticPipeline::new(registry);
+    let mut pipeline = SemanticPipeline::new(registry);
 
     // Phases 1-3: Streaming Ingestion, Parsing & Semantic Resolution
     let summary = pipeline
@@ -892,11 +934,17 @@ fn run_pipeline(
 
     // Phase 5: Storage & History Layer (WAL SQLite, Zstandard Compression)
     let storage_start = Instant::now();
-    let storage = if let Some(ref path) = db_path {
+    let mut storage = if let Some(ref path) = db_path {
         StorageEngine::open(path).context("failed to open persistent database")?
     } else {
         StorageEngine::open_in_memory().context("failed to initialize in-memory storage")?
     };
+
+    if let Some(quota_mb) = storage_quota_mb {
+        let mut quota_cfg = tarkik_storage::StorageQuotaConfig::default();
+        quota_cfg.total_quota_bytes = quota_mb.max(1).saturating_mul(1024 * 1024);
+        storage.set_quota_config(quota_cfg);
+    }
 
     // Upsert discovered files in a single transaction
     storage
@@ -912,6 +960,13 @@ fn run_pipeline(
         }))
         .context("failed to batch upsert files")?;
 
+    let active_paths: Vec<&str> = summary
+        .files
+        .iter()
+        .map(|f| f.relative_path.as_str())
+        .collect();
+    let _ = storage.prune_stale_files(&active_paths);
+
     // Sync relational symbols and graph edges
     let synced_symbols = storage
         .sync_symbols(pipeline.symbol_table(), pipeline.interner())
@@ -924,6 +979,30 @@ fn run_pipeline(
     let snapshot_meta = storage
         .save_snapshot("HEAD", &graph)
         .context("failed to save snapshot checkpoint")?;
+    let _ = storage.enforce_quota();
+
+    if db_path.is_some() {
+        let cache_dir = target_dir.join(".tarkik").join("cache");
+        let _ = tarkik_storage::DerivedSnapshotCache::cleanup_stale_temps(&cache_dir);
+        let csr = graph.build_soa_csr();
+        let _ = tarkik_storage::DerivedSnapshotCache::write_soa_slab_atomic(
+            &cache_dir,
+            snapshot_meta.created_at,
+            tarkik_storage::DERIVED_SCHEMA_HASH,
+            &csr,
+        );
+        let _ = tarkik_storage::DerivedSnapshotCache::prune_old_revisions(
+            &cache_dir,
+            3,
+            Some(snapshot_meta.created_at),
+        );
+
+        let cold_dir = target_dir.join(".tarkik").join("cold");
+        let _ = pipeline.freeze_and_evict_cold(&cold_dir, snapshot_meta.created_at);
+    } else {
+        pipeline.symbol_table().evict_cold_metadata();
+    }
+    reclaim_mimalloc_pages();
 
     let storage_duration = storage_start.elapsed();
 
@@ -1243,11 +1322,16 @@ fn run_ui(
 ) -> Result<()> {
     tracing_subscriber::fmt::init();
 
+    let hw = tarkik_core::HardwareProfile::global();
+    let _adaptive = tarkik_core::AdaptiveConfig::from_tier(hw.resource_tier);
+    let _profiler = tarkik_core::SystemProfiler::new(default_profile_log_path(), hw.clone());
+
     let target_dir = resolve_target_dir(target_dir_opt)?;
     let started = Instant::now();
-    let telemetry = tarkik_core::TelemetryRecorder::new(target_dir.join(".tarkik/telemetry.bin"), 256)
-        .ok()
-        .map(Arc::new);
+    let telemetry =
+        tarkik_core::TelemetryRecorder::new(target_dir.join(".tarkik/telemetry.bin"), 256)
+            .ok()
+            .map(Arc::new);
     let engine = ExplorerEngine::open_with_telemetry(&target_dir, root_file.as_deref(), telemetry)
         .with_context(|| {
             format!(
@@ -1445,6 +1529,23 @@ mod tests {
                 target_dir: Some(PathBuf::from("D:\\repo")),
                 impact_target: None,
                 persist: true,
+                storage_quota_mb: None,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "--persist",
+                "--storage-quota-mb=512",
+                "--profile",
+                "D:\\repo"
+            ]))
+            .unwrap(),
+            CliAction::Run {
+                target_dir: Some(PathBuf::from("D:\\repo")),
+                impact_target: None,
+                persist: true,
+                storage_quota_mb: Some(512),
             }
         );
     }
@@ -1457,6 +1558,7 @@ mod tests {
                 target_dir: Some(PathBuf::from(".")),
                 impact_target: Some("save_snapshot".to_string()),
                 persist: false,
+                storage_quota_mb: None,
             }
         );
         assert!(parse_args(to_args(&["tarkik", "impact"])).is_err());

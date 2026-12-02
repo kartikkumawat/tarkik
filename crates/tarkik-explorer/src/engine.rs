@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use ignore::WalkBuilder;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use tarkik_core::telemetry::{
     EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot, TelemetryFrame, TelemetryRecorder,
@@ -19,7 +18,7 @@ use tarkik_core::{
     AdaptiveConfig, Confidence, FileId, HardwareProfile, RevisionId, StringInterner, SymbolId,
     SymbolKind,
 };
-use tarkik_filesystem::{validate_repo_path, DiscoveredFile, RepositoryScanner, ScannerConfig};
+use tarkik_filesystem::{validate_repo_path, RepositoryScanner, ScannerConfig};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::ImpactAnalyzer;
 use tarkik_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
@@ -130,6 +129,7 @@ pub struct ExplorerEngine {
     metrics: Arc<EngineMetrics>,
     health_monitor: Arc<HealthMonitor>,
     adaptive_cfg: AdaptiveConfig,
+    bg_pool: rayon::ThreadPool,
     telemetry: RwLock<Option<Arc<TelemetryRecorder>>>,
     started_at: Instant,
 }
@@ -334,128 +334,144 @@ impl ExplorerEngine {
         let adaptive_cfg = AdaptiveConfig::from_tier(hw.resource_tier);
 
         let scanner = RepositoryScanner::with_config(ScannerConfig::default());
-        let discovered_sources = scanner
-            .scan_repository(&canonical_root)
-            .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
-
-        let sql_files = discover_sql_files(&canonical_root);
         let file_id_counter = AtomicU32::new(1);
 
-        // Concurrent parse & extract — bounded thread pool tuned adaptively to host hardware tier.
+        // Concurrent parse & extract — bounded thread pools tuned adaptively to host hardware tier.
         let parse_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(adaptive_cfg.rayon_threads)
             .thread_name(|i| format!("tarkik-parse-{i}"))
             .build()
             .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().unwrap());
+        let bg_pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(adaptive_cfg.rayon_bg_threads)
+            .thread_name(|i| format!("tarkik-bg-parse-{i}"))
+            .build()
+            .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().unwrap());
 
         let analyzer = SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
-        let mut parsed_entries: Vec<CachedExplorerFile> = parse_pool.install(|| {
-            discovered_sources
-                .par_iter()
-                .filter_map(|disc| {
-                    let full_path = canonical_root.join(&disc.relative_path);
-                    let adapter = registry.get_for_path(&full_path)?;
-                    let lang = adapter.language();
-                    let source = fs::read_to_string(&full_path).ok()?;
-                    let file_bytes = source.len() as u64;
-                    let parsed = parser_pool.parse_source(lang, &source).ok()?;
+        let parsed_entries_mutex = Mutex::new(Vec::<CachedExplorerFile>::new());
+
+        // Single streaming walk + single read per file covering both source files and .sql schemas.
+        scanner
+            .scan_and_process_streaming(&canonical_root, |disc, bytes| {
+                let full_path = &disc.absolute_path;
+                let is_sql = full_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("sql"));
+
+                if is_sql {
+                    if disc.size_bytes > MAX_SQL_FILE_BYTES {
+                        return;
+                    }
+                    let rel_norm = disc.relative_path.replace('\\', "/");
+                    if is_ignored_path(&rel_norm) {
+                        return;
+                    }
+                    let Ok(source) = std::str::from_utf8(bytes) else {
+                        return;
+                    };
                     let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
-                    let semantic = analyzer
-                        .analyze_file(file_id, &parsed, source.as_bytes())
-                        .ok()?;
-                    let rich = extract_rich_file_details(
+                    let schemas = parse_sql_ddl_document(file_id, source);
+                    let line_count = count_source_lines(source);
+                    parsed_entries_mutex.lock().push(CachedExplorerFile {
                         file_id,
-                        &parsed,
-                        source.as_bytes(),
-                        &semantic,
-                        &symbol_table,
-                        &interner,
-                    );
-                    let db_ext = extract_file_database_artifacts(
-                        file_id,
-                        &parsed,
-                        source.as_bytes(),
-                        &semantic,
-                    );
-
-                    Some(CachedExplorerFile {
-                        file_id,
-                        relative_path: disc.relative_path.replace('\\', "/"),
-                        abs_path: full_path,
-                        language: Some(lang),
-                        revision: disc.revision.clone(),
-                        line_count: count_source_lines(&source),
-                        file_bytes,
+                        relative_path: rel_norm,
+                        abs_path: full_path.clone(),
+                        language: None,
+                        revision: disc.revision,
+                        line_count,
+                        file_bytes: bytes.len() as u64,
                         tree: None,
-                        imports: parsed.imports,
-                        syntax_errors_count: parsed.syntax_errors.len(),
-                        semantic: Some(semantic),
-                        details: rich,
-                        schemas: db_ext.schemas,
-                        db_operations: db_ext.operations,
-                    })
-                })
-                .collect()
-        });
+                        imports: Vec::default(),
+                        syntax_errors_count: 0,
+                        semantic: None,
+                        details: tarkik_semantic::RichFileDetails {
+                            file_id,
+                            ..Default::default()
+                        },
+                        schemas,
+                        db_operations: Vec::default(),
+                    });
+                    return;
+                }
 
-        // Parse standalone .sql files sequentially (typically small/few)
-        for sql_disc in sql_files {
-            let full_path = canonical_root.join(&sql_disc.relative_path);
-            if let Ok(source) = fs::read_to_string(&full_path) {
-                let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
-                let schemas = parse_sql_ddl_document(file_id, &source);
+                let Some(adapter) = registry.get_for_path(full_path) else {
+                    return;
+                };
+                let lang = adapter.language();
+                let Ok(source) = std::str::from_utf8(bytes) else {
+                    return;
+                };
                 let file_bytes = source.len() as u64;
-                let line_count = count_source_lines(&source);
-                parsed_entries.push(CachedExplorerFile {
+                let Ok(parsed) = parser_pool.parse_source(lang, source) else {
+                    return;
+                };
+                let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
+                let Ok(semantic) = analyzer.analyze_file(file_id, &parsed, bytes) else {
+                    return;
+                };
+                let rich = extract_rich_file_details(
                     file_id,
-                    relative_path: sql_disc.relative_path.replace('\\', "/"),
-                    abs_path: full_path,
-                    language: None,
-                    revision: sql_disc.revision,
-                    line_count,
+                    &parsed,
+                    bytes,
+                    &semantic,
+                    &symbol_table,
+                    &interner,
+                );
+                let db_ext = extract_file_database_artifacts(file_id, &parsed, bytes, &semantic);
+
+                parsed_entries_mutex.lock().push(CachedExplorerFile {
+                    file_id,
+                    relative_path: disc.relative_path.replace('\\', "/"),
+                    abs_path: full_path.clone(),
+                    language: Some(lang),
+                    revision: disc.revision,
+                    line_count: count_source_lines(source),
                     file_bytes,
                     tree: None,
-                    imports: Vec::default(),
-                    syntax_errors_count: 0,
-                    semantic: None,
-                    details: tarkik_semantic::RichFileDetails {
-                        file_id,
-                        ..Default::default()
-                    },
-                    schemas,
-                    db_operations: Vec::default(),
+                    imports: parsed.imports,
+                    syntax_errors_count: parsed.syntax_errors.len(),
+                    semantic: Some(semantic),
+                    details: rich,
+                    schemas: db_ext.schemas,
+                    db_operations: db_ext.operations,
                 });
-            }
-        }
+            })
+            .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+
+        let mut parsed_entries = parsed_entries_mutex.into_inner();
 
         // Cross-file reference resolution once all symbols are registered in SymbolTable
         let resolver = ReferenceResolver::new(&symbol_table);
         let interner_ref = &interner;
-        parsed_entries.par_iter_mut().for_each(|entry| {
-            if let Some(ref mut sem) = entry.semantic {
-                resolver.resolve_all(
-                    &mut sem.references,
-                    &sem.scope_tree,
-                    &entry.imports,
-                    interner_ref,
-                );
+        parse_pool.install(|| {
+            parsed_entries.par_iter_mut().for_each(|entry| {
+                if let Some(ref mut sem) = entry.semantic {
+                    resolver.resolve_all(
+                        &mut sem.references,
+                        &sem.scope_tree,
+                        &entry.imports,
+                        interner_ref,
+                    );
 
-                let mut conf = 0;
-                let mut inf = 0;
-                let mut unres = 0;
-                for r in &sem.references {
-                    match r.confidence {
-                        Confidence::Confirmed => conf += 1,
-                        Confidence::Inferred => inf += 1,
-                        Confidence::Unresolved => unres += 1,
+                    let mut conf = 0;
+                    let mut inf = 0;
+                    let mut unres = 0;
+                    for r in &sem.references {
+                        match r.confidence {
+                            Confidence::Confirmed => conf += 1,
+                            Confidence::Inferred => inf += 1,
+                            Confidence::Unresolved => unres += 1,
+                        }
                     }
-                }
-                sem.confirmed_references = conf;
-                sem.inferred_references = inf;
-                sem.unresolved_references = unres;
+                    sem.confirmed_references = conf;
+                    sem.inferred_references = inf;
+                    sem.unresolved_references = unres;
 
-                sync_call_sites_with_references(&mut entry.details.call_sites, sem);
-            }
+                    sync_call_sites_with_references(&mut entry.details.call_sites, sem);
+                }
+            });
         });
 
         let mut files_map = HashMap::with_capacity(parsed_entries.len());
@@ -504,6 +520,7 @@ impl ExplorerEngine {
             metrics,
             health_monitor,
             adaptive_cfg,
+            bg_pool,
             telemetry: RwLock::new(telemetry),
             started_at,
         });
@@ -642,6 +659,7 @@ impl ExplorerEngine {
         }
 
         let mut touched_file_ids: Vec<FileId> = Vec::new();
+        let has_removals = !removed_rel.is_empty();
 
         for rel in removed_rel {
             if let Some(fid) = path_to_id.remove(&rel) {
@@ -780,42 +798,43 @@ impl ExplorerEngine {
             );
         }
 
-        // Re-resolve references on modified files + any unresolved references elsewhere that may match new symbols
+        // Re-resolve references on modified files inside the bounded background Rayon pool.
         let resolver = ReferenceResolver::new(&self.symbol_table);
         let touched_set: HashSet<FileId> = touched_file_ids.iter().copied().collect();
-        for (fid, entry) in files_map.iter_mut() {
-            if let Some(ref mut sem) = entry.semantic {
-                let needs_resolve = touched_set.contains(fid);
-                if needs_resolve {
-                    resolver.resolve_all(
-                        &mut sem.references,
-                        &sem.scope_tree,
-                        &entry.imports,
-                        &self.interner,
-                    );
-                    let mut conf = 0;
-                    let mut inf = 0;
-                    let mut unres = 0;
-                    for r in &sem.references {
-                        match r.confidence {
-                            Confidence::Confirmed => conf += 1,
-                            Confidence::Inferred => inf += 1,
-                            Confidence::Unresolved => unres += 1,
+        self.bg_pool.install(|| {
+            files_map.par_iter_mut().for_each(|(fid, entry)| {
+                if touched_set.contains(fid) {
+                    if let Some(ref mut sem) = entry.semantic {
+                        resolver.resolve_all(
+                            &mut sem.references,
+                            &sem.scope_tree,
+                            &entry.imports,
+                            &self.interner,
+                        );
+                        let mut conf = 0;
+                        let mut inf = 0;
+                        let mut unres = 0;
+                        for r in &sem.references {
+                            match r.confidence {
+                                Confidence::Confirmed => conf += 1,
+                                Confidence::Inferred => inf += 1,
+                                Confidence::Unresolved => unres += 1,
+                            }
                         }
+                        sem.confirmed_references = conf;
+                        sem.inferred_references = inf;
+                        sem.unresolved_references = unres;
+                        sync_call_sites_with_references(&mut entry.details.call_sites, sem);
                     }
-                    sem.confirmed_references = conf;
-                    sem.inferred_references = inf;
-                    sem.unresolved_references = unres;
-                    sync_call_sites_with_references(&mut entry.details.call_sites, sem);
                 }
-            }
-        }
+            });
+        });
 
         let new_store =
             Self::rebuild_derived_store(files_map, path_to_id, &self.symbol_table, &self.interner);
 
         // Sync updated symbols into SQLite FTS5 + COLLATE NOCASE
-        if !touched_file_ids.is_empty() {
+        if !touched_file_ids.is_empty() || has_removals {
             let _ = Self::sync_storage_symbols(
                 &self.storage,
                 &new_store,
@@ -1554,37 +1573,41 @@ impl ExplorerEngine {
         }
         let max_hits = limit.clamp(1, 50);
         let mut hits = Vec::new();
-        let store = self.store.read();
-
-        // 1. Match database schema / table names directly (fast substring match)
         let q_lower = q.to_ascii_lowercase();
-        for s in &store.schemas {
-            let tbl_match = s
-                .table_name
-                .as_deref()
-                .is_some_and(|t| t.to_ascii_lowercase().contains(&q_lower));
-            if s.name.to_ascii_lowercase().contains(&q_lower) || tbl_match {
-                let file_path = store
-                    .files
-                    .get(&s.file_id)
-                    .map(|f| f.relative_path.clone())
-                    .unwrap_or_default();
-                hits.push(SearchHitDto {
-                    hit_type: "schema".to_string(),
-                    symbol_id: s.symbol_id.map(|id| id.as_u64()),
-                    schema_id: Some(s.id),
-                    name: s.name.clone(),
-                    qualified_name: s.table_name.clone().unwrap_or_else(|| s.name.clone()),
-                    kind: format!("{:?}", s.kind),
-                    file_path,
-                    line: s.line,
-                    preview: Some(format!("{} fields", s.fields.len())),
-                });
+        {
+            let store = self.store.read();
+
+            // 1. Match database schema / table names directly (fast substring match)
+            for s in &store.schemas {
+                let tbl_match = s
+                    .table_name
+                    .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(&q_lower));
+                if s.name.to_ascii_lowercase().contains(&q_lower) || tbl_match {
+                    let file_path = store
+                        .files
+                        .get(&s.file_id)
+                        .map(|f| f.relative_path.clone())
+                        .unwrap_or_default();
+                    hits.push(SearchHitDto {
+                        hit_type: "schema".to_string(),
+                        symbol_id: s.symbol_id.map(|id| id.as_u64()),
+                        schema_id: Some(s.id),
+                        name: s.name.clone(),
+                        qualified_name: s.table_name.clone().unwrap_or_else(|| s.name.clone()),
+                        kind: format!("{:?}", s.kind),
+                        file_path,
+                        line: s.line,
+                        preview: Some(format!("{} fields", s.fields.len())),
+                    });
+                }
             }
         }
 
         // 2. SQLite FTS5 trigram + COLLATE NOCASE search over symbols
+        // Lock-order invariant: never hold `self.store` RwLock across a `StorageEngine` query/flush barrier.
         if let Ok(fts_hits) = self.storage.search_symbols(q, max_hits) {
+            let store = self.store.read();
             for r in fts_hits {
                 let rec = self.symbol_table.get(r.symbol_id);
                 let line = rec.as_ref().map(|rec| rec.span.start.line).unwrap_or(1);
@@ -3273,6 +3296,14 @@ impl ExplorerEngine {
         symbol_table: &SymbolTable,
         interner: &StringInterner,
     ) -> ExplorerResult<()> {
+        let active_paths: Vec<&str> = store
+            .files
+            .values()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        storage
+            .prune_stale_files(&active_paths)
+            .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
         storage
             .upsert_files_batch(store.files.values().map(|f| {
                 (
@@ -3288,6 +3319,8 @@ impl ExplorerEngine {
         storage
             .sync_symbols(symbol_table, interner)
             .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+        symbol_table.evict_cold_metadata();
+        let _ = storage.enforce_quota();
         Ok(())
     }
 }
@@ -3541,66 +3574,6 @@ fn resolve_validated_root_path(
         requested.to_string(),
         "File is not a tracked Python, Rust, or SQL file in this repository".to_string(),
     ))
-}
-
-fn discover_sql_files(repo_root: &Path) -> Vec<DiscoveredFile> {
-    let mut sql_files = Vec::new();
-    let mut builder = WalkBuilder::new(repo_root);
-    builder.hidden(true).git_ignore(true).filter_entry(|entry| {
-        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-            if let Some(name) = entry.file_name().to_str() {
-                let lower = name.to_ascii_lowercase();
-                if tarkik_filesystem::DEFAULT_EXCLUSIONS
-                    .iter()
-                    .any(|exc| exc.eq_ignore_ascii_case(&lower))
-                    || lower.ends_with(".egg-info")
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    });
-
-    let walker = builder.build();
-
-    for entry in walker.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let is_sql = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("sql"));
-        if !is_sql {
-            continue;
-        }
-        let Ok(rel) = path.strip_prefix(repo_root) else {
-            continue;
-        };
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if is_ignored_path(&rel_str) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.len() > MAX_SQL_FILE_BYTES {
-            continue;
-        }
-        if let Ok(bytes) = fs::read(path) {
-            let rev = RevisionId::from_blake3(&blake3::hash(&bytes));
-            sql_files.push(DiscoveredFile::new(
-                path.to_path_buf(),
-                rel_str,
-                meta.len(),
-                rev,
-                Some(&bytes),
-            ));
-        }
-    }
-    sql_files
 }
 
 pub(crate) fn is_ignored_path(norm: &str) -> bool {

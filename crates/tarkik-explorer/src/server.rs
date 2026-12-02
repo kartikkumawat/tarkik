@@ -9,14 +9,14 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use crossbeam_channel::unbounded;
+use crossbeam_channel::{bounded, select, Receiver, RecvTimeoutError, Sender};
 use http::{header, HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::Full;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
@@ -96,8 +96,8 @@ impl Body for ExplorerBody {
 /// Live HTTP + SSE explorer server handle.
 pub struct ExplorerServer {
     addr: SocketAddr,
-    shutdown_flag: Arc<AtomicBool>,
     shutdown_tx: watch::Sender<bool>,
+    watcher_shutdown_tx: Option<Sender<()>>,
     runtime: Option<tokio::runtime::Runtime>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -120,7 +120,6 @@ impl ExplorerServer {
             .build()?;
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let shutdown_flag = Arc::new(AtomicBool::new(false));
         let (sse_tx, _) = broadcast::channel::<u64>(64);
         let sse_active = Arc::new(AtomicUsize::new(0));
 
@@ -186,14 +185,33 @@ impl ExplorerServer {
                                         let sse_count = Arc::clone(&req_sse_count);
                                         let sd_rx = conn_sd.clone();
                                         async move {
-                                            Ok::<_, Infallible>(handle_http_request(
-                                                req,
-                                                &eng,
-                                                &sse_tx,
-                                                &sse_count,
-                                                sd_rx,
-                                                is_loopback,
-                                            ))
+                                            let resp =
+                                                match tokio::task::spawn_blocking(move || {
+                                                    handle_http_request(
+                                                        req,
+                                                        &eng,
+                                                        &sse_tx,
+                                                        &sse_count,
+                                                        sd_rx,
+                                                        is_loopback,
+                                                    )
+                                                })
+                                                .await
+                                                {
+                                                    Ok(r) => r,
+                                                    Err(_) => build_bytes_response(
+                                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                                        "text/plain; charset=utf-8",
+                                                        Bytes::from_static(
+                                                            b"Internal Server Error",
+                                                        ),
+                                                        "no-store",
+                                                        None,
+                                                        false,
+                                                        is_loopback,
+                                                    ),
+                                                };
+                                            Ok::<_, Infallible>(resp)
                                         }
                                     });
 
@@ -246,14 +264,16 @@ impl ExplorerServer {
 
         // 2. Real-time repository file watcher thread (pushes SSE revision updates)
         let mut threads = Vec::with_capacity(1);
+        let mut watcher_shutdown_tx = None;
         if engine.enable_watcher() {
             let eng = Arc::clone(&engine);
             let sse = sse_tx;
-            let sd = Arc::clone(&shutdown_flag);
+            let (sd_tx, sd_rx) = bounded::<()>(1);
+            watcher_shutdown_tx = Some(sd_tx);
             let handle = thread::Builder::new()
                 .name("tarkik-watcher".to_string())
                 .spawn(move || {
-                    run_watcher_loop(&eng, &sse, &sd);
+                    run_watcher_loop(&eng, &sse, &sd_rx);
                 })?;
             threads.push(handle);
         }
@@ -262,8 +282,8 @@ impl ExplorerServer {
 
         Ok(Self {
             addr: actual_addr,
-            shutdown_flag,
             shutdown_tx,
+            watcher_shutdown_tx,
             runtime: Some(runtime),
             threads,
         })
@@ -281,7 +301,9 @@ impl ExplorerServer {
 
     /// Signals shutdown and joins background threads cleanly.
     pub fn stop(mut self) {
-        self.shutdown_flag.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.watcher_shutdown_tx.take() {
+            let _ = tx.try_send(());
+        }
         let _ = self.shutdown_tx.send(true);
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(Duration::from_secs(2));
@@ -294,7 +316,9 @@ impl ExplorerServer {
 
 impl Drop for ExplorerServer {
     fn drop(&mut self) {
-        self.shutdown_flag.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.watcher_shutdown_tx.take() {
+            let _ = tx.try_send(());
+        }
         let _ = self.shutdown_tx.send(true);
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(Duration::from_millis(500));
@@ -305,15 +329,41 @@ impl Drop for ExplorerServer {
     }
 }
 
+fn collect_supported_event_paths(
+    evt_res: notify::Result<Event>,
+    batch: &mut Vec<PathBuf>,
+    filter_kind: bool,
+) {
+    if let Ok(event) = evt_res {
+        if !filter_kind
+            || matches!(
+                event.kind,
+                EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+            )
+        {
+            for p in event.paths {
+                let norm = p.to_string_lossy().replace('\\', "/");
+                if !crate::engine::is_ignored_path(&norm)
+                    && crate::engine::is_supported_explorer_file(&p)
+                {
+                    batch.push(p);
+                }
+            }
+        }
+    }
+}
+
 fn run_watcher_loop(
     engine: &ExplorerEngine,
     sse_tx: &broadcast::Sender<u64>,
-    shutdown: &AtomicBool,
+    shutdown_rx: &Receiver<()>,
 ) {
-    let (fs_tx, fs_rx) = unbounded::<notify::Result<Event>>();
+    const DEBOUNCE_WINDOW: Duration = Duration::from_millis(150);
+
+    let (fs_tx, fs_rx) = bounded::<notify::Result<Event>>(1024);
     let mut watcher = match RecommendedWatcher::new(
         move |res| {
-            let _ = fs_tx.send(res);
+            let _ = fs_tx.try_send(res);
         },
         Config::default(),
     ) {
@@ -330,48 +380,56 @@ fn run_watcher_loop(
     }
 
     let mut batch: Vec<PathBuf> = Vec::new();
-    while !shutdown.load(Ordering::Relaxed) {
+    loop {
         batch.clear();
-        while let Ok(evt_res) = fs_rx.try_recv() {
-            if let Ok(event) = evt_res {
-                if matches!(
-                    event.kind,
-                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-                ) {
-                    for p in event.paths {
-                        let norm = p.to_string_lossy().replace('\\', "/");
-                        if !crate::engine::is_ignored_path(&norm)
-                            && crate::engine::is_supported_explorer_file(&p)
-                        {
-                            batch.push(p);
-                        }
-                    }
-                }
+
+        // Park indefinitely until either an FS event arrives or shutdown is signaled (0 idle wakeups).
+        let first_evt = select! {
+            recv(shutdown_rx) -> _ => break,
+            recv(fs_rx) -> res => match res {
+                Ok(evt_res) => evt_res,
+                Err(_) => break,
+            },
+        };
+        collect_supported_event_paths(first_evt, &mut batch, true);
+
+        if batch.is_empty() {
+            while let Ok(evt_res) = fs_rx.try_recv() {
+                collect_supported_event_paths(evt_res, &mut batch, true);
+            }
+            if batch.is_empty() {
+                continue;
             }
         }
 
-        if !batch.is_empty() {
-            thread::sleep(Duration::from_millis(150));
-            while let Ok(evt_res) = fs_rx.try_recv() {
-                if let Ok(event) = evt_res {
-                    for p in event.paths {
-                        let norm = p.to_string_lossy().replace('\\', "/");
-                        if !crate::engine::is_ignored_path(&norm)
-                            && crate::engine::is_supported_explorer_file(&p)
-                        {
-                            batch.push(p);
-                        }
-                    }
-                }
+        // First supported event arrived: switch to recv_timeout(remaining) to flush the debounce window.
+        let deadline = Instant::now() + DEBOUNCE_WINDOW;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
             }
+            let remaining = deadline - now;
+            match fs_rx.recv_timeout(remaining) {
+                Ok(evt_res) => collect_supported_event_paths(evt_res, &mut batch, false),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
 
+        if !matches!(
+            shutdown_rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
+        ) {
+            break;
+        }
+
+        if !batch.is_empty() {
             if let Ok(true) = engine.refresh_paths(&batch) {
                 let rev = engine.current_revision();
                 let _ = sse_tx.send(rev);
             }
         }
-
-        thread::sleep(Duration::from_millis(250));
     }
 }
 
