@@ -52,5 +52,5 @@ jobs:
         run: cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
 
       - name: Run Isolated Idle-CPU Telemetry Test
-        run: cargo test -p tarkik-core --lib test_telemetry_clean_drop_flush_and_idle_cpu -- --exact
+        run: cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact
 

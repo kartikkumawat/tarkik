@@ -16,6 +16,7 @@ smallvec.workspace = true
 blake3.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
+tokio.workspace = true
 libmimalloc-sys.workspace = true
 foldhash.workspace = true
 memmap2.workspace = true

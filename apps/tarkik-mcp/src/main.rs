@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use std::env;
-use std::io::{self, BufReader, BufWriter};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
@@ -188,7 +188,7 @@ fn main() -> Result<()> {
     };
 
     let hw = tarkik_core::HardwareProfile::global();
-    let _adaptive = tarkik_core::AdaptiveConfig::from_tier(hw.resource_tier);
+    let adaptive = tarkik_core::AdaptiveConfig::from_tier(hw.resource_tier);
     let _profiler = tarkik_core::SystemProfiler::new(default_profile_log_path(), hw.clone());
 
     // Direct all diagnostic logging to stderr via non-blocking appender so stdout is reserved for JSON-RPC 2.0 messages.
@@ -238,13 +238,56 @@ fn main() -> Result<()> {
     );
 
     let server = McpServer::new(Arc::new(state));
-    let stdin = io::stdin();
-    let stdout = io::stdout();
+    let runtime =
+        tarkik_core::build_runtime(&adaptive).context("Failed to build Tokio runtime for MCP")?;
 
-    let reader = BufReader::with_capacity(65536, stdin.lock());
-    let writer = BufWriter::with_capacity(65536, stdout.lock());
+    let run_result = runtime.block_on(async {
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let sd = shutdown.clone();
 
-    server.run(reader, writer)?;
+        tokio::spawn(async move {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut sigterm = signal(SignalKind::terminate()).ok();
+                tokio::select! {
+                    res = tokio::signal::ctrl_c() => {
+                        if res.is_ok() {
+                            info!("Received Ctrl+C, shutting down MCP server...");
+                            sd.cancel();
+                        }
+                    }
+                    _ = async {
+                        if let Some(ref mut s) = sigterm {
+                            s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {
+                        info!("Received SIGTERM, shutting down MCP server...");
+                        sd.cancel();
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    info!("Received Ctrl+C, shutting down MCP server...");
+                    sd.cancel();
+                }
+            }
+        });
+
+        let stdin = tokio::io::BufReader::with_capacity(65536, tokio::io::stdin());
+        let stdout = tokio::io::BufWriter::with_capacity(65536, tokio::io::stdout());
+
+        server.run_async(stdin, stdout, shutdown).await
+    });
+
+    // Shutdown runtime in background so an outstanding blocking `tokio::io::stdin()` read
+    // cannot hang process exit after cooperative CancellationToken shutdown.
+    runtime.shutdown_background();
+    run_result?;
 
     Ok(())
 }

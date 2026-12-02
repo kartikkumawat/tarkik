@@ -941,8 +941,10 @@ fn run_pipeline(
     };
 
     if let Some(quota_mb) = storage_quota_mb {
-        let mut quota_cfg = tarkik_storage::StorageQuotaConfig::default();
-        quota_cfg.total_quota_bytes = quota_mb.max(1).saturating_mul(1024 * 1024);
+        let quota_cfg = tarkik_storage::StorageQuotaConfig {
+            total_quota_bytes: quota_mb.max(1).saturating_mul(1024 * 1024),
+            ..tarkik_storage::StorageQuotaConfig::default()
+        };
         storage.set_quota_config(quota_cfg);
     }
 
@@ -1423,7 +1425,11 @@ fn run_ui(
     );
     println!(" Explorer URL:  {}", url);
     println!(" Startup Time:  {:.2?}", started.elapsed());
-    println!(" Live Reload:   Enabled (file edits refresh browser automatically)");
+    if server.is_watcher_active() {
+        println!(" Live Reload:   Enabled (file edits refresh browser automatically)");
+    } else {
+        println!(" Live Reload:   Disabled (constrained hardware tier or TARKIK_ENABLE_WATCHER=0)");
+    }
     println!("------------------------------------------------------------");
     println!(" Press Ctrl+C to stop the Tarkik Explorer server.");
     println!("============================================================");
@@ -1434,10 +1440,52 @@ fn run_ui(
         }
     }
 
-    let _keep_server_alive = server;
-    loop {
-        std::thread::sleep(Duration::from_secs(60));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("failed to build Tokio signal runtime")?;
+    rt.block_on(async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                res = tokio::signal::ctrl_c() => {
+                    if let Err(e) = res {
+                        eprintln!("Warning: Ctrl+C signal listener failed: {e}");
+                    }
+                }
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                eprintln!("Warning: Ctrl+C signal listener failed: {e}");
+            }
+        }
+        println!("\nShutdown signal received. Stopping Tarkik Explorer gracefully...");
+    });
+    server.stop();
+
+    // Flush and checkpoint SQLite WAL if database file exists
+    let db_path = target_dir.join(".tarkik").join("tarkik.db");
+    if db_path.exists() {
+        if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+            let _ = conn.busy_timeout(Duration::from_millis(2000));
+            if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                eprintln!("Warning: WAL checkpoint failed: {e}");
+            }
+        }
     }
+
+    Ok(())
 }
 
 fn format_telemetry_dump(

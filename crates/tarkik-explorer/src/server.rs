@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener as StdTcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
@@ -98,15 +98,31 @@ pub struct ExplorerServer {
     addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
     watcher_shutdown_tx: Option<Sender<()>>,
+    watcher_active: Arc<AtomicBool>,
     runtime: Option<tokio::runtime::Runtime>,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl ExplorerServer {
-    /// Starts the loopback HTTP/1.1 Keep-Alive + SSE explorer server and background file watcher.
+    /// Starts the loopback HTTP/1.1 Keep-Alive + SSE explorer server and, when enabled by
+    /// [`ExplorerEngine::enable_watcher`], the background file watcher.
     ///
     /// Binds strictly to `127.0.0.1:<port>` (pass `0` for an OS-assigned ephemeral port).
     pub fn start(engine: Arc<ExplorerEngine>, port: u16) -> ExplorerResult<Self> {
+        let enable_watcher = engine.enable_watcher();
+        Self::start_with_watcher(engine, port, enable_watcher)
+    }
+
+    /// Starts the loopback HTTP/1.1 Keep-Alive + SSE explorer server with explicit control over
+    /// whether the background file watcher thread is spawned.
+    ///
+    /// Useful when testing live watcher/SSE behavior on constrained (`<= 2` core) hosts where
+    /// [`AdaptiveConfig`](tarkik_core::AdaptiveConfig) disables the watcher by default.
+    pub fn start_with_watcher(
+        engine: Arc<ExplorerEngine>,
+        port: u16,
+        enable_watcher: bool,
+    ) -> ExplorerResult<Self> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
         let std_listener = StdTcpListener::bind(bind_addr)?;
         std_listener.set_nonblocking(true)?;
@@ -265,17 +281,27 @@ impl ExplorerServer {
         // 2. Real-time repository file watcher thread (pushes SSE revision updates)
         let mut threads = Vec::with_capacity(1);
         let mut watcher_shutdown_tx = None;
-        if engine.enable_watcher() {
+        let watcher_active = Arc::new(AtomicBool::new(false));
+        if enable_watcher {
             let eng = Arc::clone(&engine);
             let sse = sse_tx;
+            let active_flag = Arc::clone(&watcher_active);
             let (sd_tx, sd_rx) = bounded::<()>(1);
-            watcher_shutdown_tx = Some(sd_tx);
+            let (ready_tx, ready_rx) = bounded::<bool>(1);
             let handle = thread::Builder::new()
                 .name("tarkik-watcher".to_string())
                 .spawn(move || {
-                    run_watcher_loop(&eng, &sse, &sd_rx);
+                    run_watcher_loop(&eng, &sse, &sd_rx, &active_flag, Some(&ready_tx));
                 })?;
             threads.push(handle);
+            match ready_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(true) | Err(_) => {
+                    watcher_shutdown_tx = Some(sd_tx);
+                }
+                Ok(false) => {
+                    // Watcher failed to initialize or watch; thread already exited.
+                }
+            }
         }
 
         info!("Tarkik Explorer serving at http://{}", actual_addr);
@@ -284,9 +310,15 @@ impl ExplorerServer {
             addr: actual_addr,
             shutdown_tx,
             watcher_shutdown_tx,
+            watcher_active,
             runtime: Some(runtime),
             threads,
         })
+    }
+
+    /// Returns `true` if the background file watcher is actively watching the repository.
+    pub fn is_watcher_active(&self) -> bool {
+        self.watcher_active.load(Ordering::Acquire)
     }
 
     /// Returns the bound loopback socket address (`127.0.0.1:<port>`).
@@ -329,7 +361,15 @@ impl Drop for ExplorerServer {
     }
 }
 
+struct WatcherActiveGuard<'a>(&'a AtomicBool);
+impl Drop for WatcherActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn collect_supported_event_paths(
+    repo_root: &Path,
     evt_res: notify::Result<Event>,
     batch: &mut Vec<PathBuf>,
     filter_kind: bool,
@@ -342,10 +382,11 @@ fn collect_supported_event_paths(
             )
         {
             for p in event.paths {
-                let norm = p.to_string_lossy().replace('\\', "/");
-                if !crate::engine::is_ignored_path(&norm)
-                    && crate::engine::is_supported_explorer_file(&p)
-                {
+                let ignored = match crate::engine::resolve_repo_relative_path(repo_root, &p) {
+                    Some((rel_norm, _)) => crate::engine::is_ignored_path(&rel_norm),
+                    None => continue,
+                };
+                if !ignored && crate::engine::is_supported_explorer_file(&p) {
                     batch.push(p);
                 }
             }
@@ -357,6 +398,26 @@ fn run_watcher_loop(
     engine: &ExplorerEngine,
     sse_tx: &broadcast::Sender<u64>,
     shutdown_rx: &Receiver<()>,
+    watcher_active: &AtomicBool,
+    ready_tx: Option<&Sender<bool>>,
+) {
+    run_watcher_loop_with_root(
+        engine,
+        engine.repo_root(),
+        sse_tx,
+        shutdown_rx,
+        watcher_active,
+        ready_tx,
+    );
+}
+
+fn run_watcher_loop_with_root(
+    engine: &ExplorerEngine,
+    watch_root: &Path,
+    sse_tx: &broadcast::Sender<u64>,
+    shutdown_rx: &Receiver<()>,
+    watcher_active: &AtomicBool,
+    ready_tx: Option<&Sender<bool>>,
 ) {
     const DEBOUNCE_WINDOW: Duration = Duration::from_millis(150);
 
@@ -370,13 +431,27 @@ fn run_watcher_loop(
         Ok(w) => w,
         Err(e) => {
             warn!("Could not initialize live file watcher: {e}");
+            watcher_active.store(false, Ordering::Release);
+            if let Some(tx) = ready_tx {
+                let _ = tx.try_send(false);
+            }
             return;
         }
     };
 
-    if let Err(e) = watcher.watch(engine.repo_root(), RecursiveMode::Recursive) {
+    if let Err(e) = watcher.watch(watch_root, RecursiveMode::Recursive) {
         warn!("Could not watch repository path: {e}");
+        watcher_active.store(false, Ordering::Release);
+        if let Some(tx) = ready_tx {
+            let _ = tx.try_send(false);
+        }
         return;
+    }
+
+    watcher_active.store(true, Ordering::Release);
+    let _active_guard = WatcherActiveGuard(watcher_active);
+    if let Some(tx) = ready_tx {
+        let _ = tx.try_send(true);
     }
 
     let mut batch: Vec<PathBuf> = Vec::new();
@@ -391,11 +466,11 @@ fn run_watcher_loop(
                 Err(_) => break,
             },
         };
-        collect_supported_event_paths(first_evt, &mut batch, true);
+        collect_supported_event_paths(watch_root, first_evt, &mut batch, true);
 
         if batch.is_empty() {
             while let Ok(evt_res) = fs_rx.try_recv() {
-                collect_supported_event_paths(evt_res, &mut batch, true);
+                collect_supported_event_paths(watch_root, evt_res, &mut batch, true);
             }
             if batch.is_empty() {
                 continue;
@@ -411,7 +486,9 @@ fn run_watcher_loop(
             }
             let remaining = deadline - now;
             match fs_rx.recv_timeout(remaining) {
-                Ok(evt_res) => collect_supported_event_paths(evt_res, &mut batch, false),
+                Ok(evt_res) => {
+                    collect_supported_event_paths(watch_root, evt_res, &mut batch, false)
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -1703,5 +1780,153 @@ mod tests {
         drop(sse_reader);
         drop(sse_conn);
         server.stop();
+    }
+
+    #[test]
+    fn test_start_with_watcher_explicit_override() {
+        let tmp = TempDir::new().expect("temp dir");
+        std::fs::write(tmp.path().join("app.py"), "def main():\n    return 1\n").unwrap();
+
+        let engine = ExplorerEngine::open(tmp.path(), Some("app.py")).expect("engine");
+
+        // 1. Explicitly disabling the watcher must not spawn the watcher thread
+        let server_disabled =
+            ExplorerServer::start_with_watcher(Arc::clone(&engine), 0, false).expect("start false");
+        assert!(!server_disabled.is_watcher_active());
+        server_disabled.stop();
+
+        // 2. Explicitly enabling the watcher must spawn it and emit live SSE updates
+        let server_enabled =
+            ExplorerServer::start_with_watcher(engine, 0, true).expect("start true");
+        assert!(server_enabled.is_watcher_active());
+        let addr = server_enabled.local_addr();
+
+        let mut sse_conn = TcpStream::connect(addr).expect("connect sse");
+        sse_conn
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        sse_conn
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write sse");
+        let mut sse_reader = BufReader::new(sse_conn.try_clone().unwrap());
+
+        let mut ready_seen = false;
+        let mut buf = String::new();
+        for _ in 0..16 {
+            let mut line = String::new();
+            sse_reader.read_line(&mut line).expect("read sse ready");
+            buf.push_str(&line);
+            if buf.contains("event: ready") && line == "\n" {
+                ready_seen = true;
+                break;
+            }
+        }
+        assert!(ready_seen, "expected initial ready SSE frame, got: {buf}");
+
+        std::fs::write(tmp.path().join("added.py"), "def added():\n    return 2\n")
+            .expect("write added.py");
+
+        let mut update_seen = false;
+        let mut update_buf = String::new();
+        for _ in 0..32 {
+            let mut line = String::new();
+            if sse_reader.read_line(&mut line).is_err() {
+                break;
+            }
+            update_buf.push_str(&line);
+            if update_buf.contains("event: update") && line == "\n" {
+                update_seen = true;
+                break;
+            }
+        }
+        assert!(
+            update_seen,
+            "expected live update SSE frame from explicit watcher, got: {update_buf}"
+        );
+
+        drop(sse_reader);
+        drop(sse_conn);
+        server_enabled.stop();
+    }
+
+    #[test]
+    fn test_watcher_works_under_ignored_ancestor_dir() {
+        let tmp = TempDir::new().expect("temp dir");
+        let repo = tmp.path().join("build").join("project");
+        std::fs::create_dir_all(&repo).expect("mkdir");
+        std::fs::write(repo.join("app.py"), "def main():\n    return 1\n").expect("write app");
+
+        let engine = ExplorerEngine::open(&repo, Some("app.py")).expect("engine");
+        let server = ExplorerServer::start_with_watcher(engine, 0, true).expect("start true");
+        assert!(server.is_watcher_active());
+
+        let mut sse_conn = TcpStream::connect(server.local_addr()).expect("connect sse");
+        sse_conn
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        sse_conn
+            .write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write sse");
+        let mut sse_reader = BufReader::new(sse_conn.try_clone().unwrap());
+
+        let mut buf = String::new();
+        for _ in 0..16 {
+            let mut line = String::new();
+            sse_reader.read_line(&mut line).expect("read sse ready");
+            buf.push_str(&line);
+            if buf.contains("event: ready") && line == "\n" {
+                break;
+            }
+        }
+        assert!(buf.contains("event: ready"));
+
+        std::fs::write(repo.join("added.py"), "def added():\n    return 2\n").expect("write added");
+
+        let mut update_seen = false;
+        let mut update_buf = String::new();
+        for _ in 0..32 {
+            let mut line = String::new();
+            if sse_reader.read_line(&mut line).is_err() {
+                break;
+            }
+            update_buf.push_str(&line);
+            if update_buf.contains("event: update") && line == "\n" {
+                update_seen = true;
+                break;
+            }
+        }
+        assert!(
+            update_seen,
+            "expected live update SSE frame when repo sits under ancestor 'build/' dir, got: {update_buf}"
+        );
+
+        drop(sse_reader);
+        drop(sse_conn);
+        server.stop();
+    }
+
+    #[test]
+    fn test_watcher_failure_reports_inactive() {
+        let tmp = TempDir::new().expect("temp dir");
+        std::fs::write(tmp.path().join("app.py"), "def main():\n    return 1\n").unwrap();
+        let engine = ExplorerEngine::open(tmp.path(), Some("app.py")).expect("engine");
+        let missing_root = tmp.path().join("does_not_exist");
+
+        let (sse_tx, _) = broadcast::channel::<u64>(4);
+        let (_sd_tx, sd_rx) = bounded::<()>(1);
+        let (ready_tx, ready_rx) = bounded::<bool>(1);
+        let active = AtomicBool::new(true);
+
+        run_watcher_loop_with_root(
+            &engine,
+            &missing_root,
+            &sse_tx,
+            &sd_rx,
+            &active,
+            Some(&ready_tx),
+        );
+
+        assert_eq!(ready_rx.recv_timeout(Duration::from_secs(1)), Ok(false));
+        assert!(!active.load(Ordering::Acquire));
     }
 }

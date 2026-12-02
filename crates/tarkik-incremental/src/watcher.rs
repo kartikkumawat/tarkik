@@ -1,13 +1,16 @@
 //! Filesystem watcher integrating `notify` with the incremental runtime.
 
 use anyhow::Result;
-use crossbeam_channel::{unbounded, Receiver};
+use crossbeam_channel::{bounded, Receiver};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::runtime::IncrementalRuntime;
+
+/// Bounded capacity for incremental watcher event queue.
+const WATCHER_CHANNEL_CAPACITY: usize = 1024;
 
 /// Debounced filesystem watcher that feeds file change events into the incremental runtime.
 pub struct RepoWatcher {
@@ -20,11 +23,11 @@ impl RepoWatcher {
     /// Initializes a recursive watcher on the specified repository directory.
     pub fn new(root_path: impl Into<PathBuf>) -> Result<Self> {
         let root_path = root_path.into();
-        let (tx, rx) = unbounded();
+        let (tx, rx) = bounded(WATCHER_CHANNEL_CAPACITY);
 
         let mut watcher = RecommendedWatcher::new(
             move |res| {
-                let _ = tx.send(res);
+                let _ = tx.try_send(res);
             },
             Config::default().with_poll_interval(Duration::from_millis(50)),
         )?;

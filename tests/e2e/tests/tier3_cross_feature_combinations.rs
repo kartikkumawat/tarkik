@@ -1,3 +1,4 @@
+use flate2::read::GzDecoder;
 use std::fs;
 use std::io::Read;
 use std::net::TcpStream;
@@ -5,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use flate2::read::GzDecoder;
 use tarkik_e2e::cli_client::TarkikCliRunner;
 use tarkik_e2e::fixtures::FixtureRepo;
 use tarkik_e2e::http_client::{TarkikHttpClient, TarkikSseStream};
@@ -20,12 +20,17 @@ use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 fn test_e2e_t3_01_watcher_file_mutation_and_live_sse_broadcast() {
     let fixture = FixtureRepo::minimal_python();
     let engine = ExplorerEngine::open(fixture.path(), None).expect("open engine");
-    let server = ExplorerServer::start(engine, 0).expect("start server");
+    let server = ExplorerServer::start_with_watcher(engine, 0, true).expect("start server");
     let port = server.local_addr().port();
 
     let sse = TarkikSseStream::connect(port).expect("connect sse");
-    let ready_val = sse.expect_event("ready", Duration::from_secs(5)).expect("ready event");
-    assert!(ready_val["revision"].is_number(), "Ready event must include initial revision");
+    let ready_val = sse
+        .expect_event("ready", Duration::from_secs(5))
+        .expect("ready event");
+    assert!(
+        ready_val["revision"].is_number(),
+        "Ready event must include initial revision"
+    );
 
     let initial_rev = ready_val["revision"].as_u64().unwrap();
 
@@ -35,9 +40,14 @@ fn test_e2e_t3_01_watcher_file_mutation_and_live_sse_broadcast() {
         "def shiny_new_symbol():\n    return 'awesome'\n",
     );
 
-    // File watcher has ~250ms polling loop, wait up to 4s for update event
-    let update_val = sse.expect_event("update", Duration::from_secs(4)).expect("update event");
-    assert!(update_val["revision"].as_u64().unwrap_or(0) > initial_rev, "Revision must increase on file change");
+    // File watcher debounces for 150ms, allow ample margin for loaded CI runners
+    let update_val = sse
+        .expect_event("update", Duration::from_secs(8))
+        .expect("update event");
+    assert!(
+        update_val["revision"].as_u64().unwrap_or(0) > initial_rev,
+        "Revision must increase on file change"
+    );
 
     drop(sse);
     server.stop();
@@ -51,10 +61,13 @@ fn test_e2e_t3_02_sse_keepalive_heartbeat() {
     let port = server.local_addr().port();
 
     let sse = TarkikSseStream::connect(port).expect("connect sse");
-    let _ = sse.expect_event("ready", Duration::from_secs(3)).expect("ready");
+    let _ = sse
+        .expect_event("ready", Duration::from_secs(3))
+        .expect("ready");
 
     // Ping is emitted every 10s of idle channel. Wait up to 12s for ping
-    sse.expect_ping(Duration::from_secs(12)).expect("must receive : ping heartbeat");
+    sse.expect_ping(Duration::from_secs(12))
+        .expect("must receive : ping heartbeat");
 
     drop(sse);
     server.stop();
@@ -90,7 +103,9 @@ fn test_e2e_t3_03_concurrent_query_spurt_during_file_modifications() {
         let cl = client.clone();
         query_handles.push(thread::spawn(move || {
             for q in 0..10 {
-                let resp = cl.get(&format!("/api/workflow?depth=2&q={thread_idx}_{q}")).unwrap();
+                let resp = cl
+                    .get(&format!("/api/workflow?depth=2&q={thread_idx}_{q}"))
+                    .unwrap();
                 assert_eq!(resp.status(), 200, "Concurrent query must return 200 OK");
             }
         }));
@@ -109,7 +124,7 @@ fn test_e2e_t3_03_concurrent_query_spurt_during_file_modifications() {
 fn test_e2e_t3_04_abrupt_sse_client_disconnect_and_cleanup() {
     let fixture = FixtureRepo::minimal_python();
     let engine = ExplorerEngine::open(fixture.path(), None).expect("open");
-    let server = ExplorerServer::start(engine, 0).expect("start");
+    let server = ExplorerServer::start_with_watcher(engine, 0, true).expect("start");
     let port = server.local_addr().port();
 
     // Connect 5 raw sockets
@@ -133,7 +148,9 @@ fn test_e2e_t3_04_abrupt_sse_client_disconnect_and_cleanup() {
 
     // Verify a new client can connect and receive ready event cleanly
     let sse_new = TarkikSseStream::connect(port).expect("new client connect");
-    let ready = sse_new.expect_event("ready", Duration::from_secs(3)).expect("ready event");
+    let ready = sse_new
+        .expect_event("ready", Duration::from_secs(3))
+        .expect("ready event");
     assert!(ready["revision"].is_number());
 
     drop(sse_new);
@@ -148,7 +165,9 @@ fn test_e2e_t3_05_dynamic_workflow_root_reprojection() {
     let client = TarkikHttpClient::new(server.local_addr().port());
 
     // Call /api/set-root pointing to service.py
-    let r = client.post("/api/set-root?file=service.py").expect("post set root");
+    let r = client
+        .post("/api/set-root?file=service.py")
+        .expect("post set root");
     assert_eq!(r.status(), 200);
 
     // Verify workflow graph reflects the new root
@@ -258,14 +277,20 @@ fn test_e2e_t3_10_mcp_rapid_stream_burst_and_interleaved_whitespace() {
             "id": 1000 + i,
             "method": "ping"
         });
-        client.send_raw_line(&serde_json::to_string(&req).unwrap()).expect("send req");
+        client
+            .send_raw_line(&serde_json::to_string(&req).unwrap())
+            .expect("send req");
     }
 
     // Read all 20 correlated responses
     for i in 1..=20 {
         let resp_line = client.read_raw_line().expect("read line");
         let val: serde_json::Value = serde_json::from_str(&resp_line).expect("parse response");
-        assert_eq!(val["id"], 1000 + i, "Response ID must correlate in burst order");
+        assert_eq!(
+            val["id"],
+            1000 + i,
+            "Response ID must correlate in burst order"
+        );
         assert!(val["result"].is_object());
     }
 
@@ -298,7 +323,9 @@ fn test_e2e_t3_11_gzip_compression_negotiation() {
     let compressed_bytes = resp.bytes().unwrap();
     let mut decoder = GzDecoder::new(&compressed_bytes[..]);
     let mut decompressed = String::new();
-    decoder.read_to_string(&mut decompressed).expect("gzip decode");
+    decoder
+        .read_to_string(&mut decompressed)
+        .expect("gzip decode");
 
     let val: serde_json::Value = serde_json::from_str(&decompressed).expect("valid json");
     assert!(val["total_files"].is_number());
@@ -317,13 +344,48 @@ fn test_e2e_t3_12_cli_server_spawn_and_ephemeral_port_discovery() {
 
     // Perform HTTP requests against the spawned binary server
     let client = TarkikHttpClient::new(port);
-    let health: serde_json::Value = client.get_json("/health").expect("query health from child server");
+    let health: serde_json::Value = client
+        .get_json("/health")
+        .expect("query health from child server");
     assert_eq!(health["is_alive"], true);
 
-    let overview: serde_json::Value = client.get_json("/api/overview").expect("query overview from child server");
+    let overview: serde_json::Value = client
+        .get_json("/api/overview")
+        .expect("query overview from child server");
     assert!(overview["total_files"].as_u64().unwrap_or(0) >= 2);
 
     // Terminate child process
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn test_e2e_t3_13_cli_ui_env_watcher_override_live_sse() {
+    let fixture = FixtureRepo::minimal_python();
+    let runner = TarkikCliRunner::new();
+
+    // Force watcher enabled via TARKIK_ENABLE_WATCHER=1 (covers <=2-core CI runners too)
+    let (mut child, port) =
+        runner.spawn_ui_with_env(fixture.path(), &[("TARKIK_ENABLE_WATCHER", "1")]);
+    assert!(port > 0, "Discovered port must be non-zero");
+
+    let sse = TarkikSseStream::connect(port).expect("connect sse to cli ui");
+    let ready_val = sse
+        .expect_event("ready", Duration::from_secs(5))
+        .expect("ready event from cli ui");
+    let initial_rev = ready_val["revision"].as_u64().expect("ready revision");
+
+    fixture.add_file("cli_live.py", "def cli_live():\n    return 99\n");
+
+    let update_val = sse
+        .expect_event("update", Duration::from_secs(8))
+        .expect("update event from cli ui");
+    assert!(
+        update_val["revision"].as_u64().unwrap_or(0) > initial_rev,
+        "CLI UI server must emit SSE update when TARKIK_ENABLE_WATCHER=1"
+    );
+
+    drop(sse);
     let _ = child.kill();
     let _ = child.wait();
 }

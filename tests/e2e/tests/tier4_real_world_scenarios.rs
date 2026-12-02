@@ -88,29 +88,41 @@ fn test_e2e_t4_04_ai_assistant_mcp_workload_flow() {
     // Step 1: Handshake
     let init_resp = client.initialize().expect("initialize");
     assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
-    client.notifications_initialized().expect("notify initialized");
+    client
+        .notifications_initialized()
+        .expect("notify initialized");
 
     // Step 2: Tools list
     let list_resp = client.tools_list().expect("tools_list");
     assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 11);
 
     // Step 3: Get project overview (Level 1)
-    let ov_resp = client.tools_call("get_project_overview", serde_json::json!({})).expect("overview");
+    let ov_resp = client
+        .tools_call("get_project_overview", serde_json::json!({}))
+        .expect("overview");
     let ov_text = ov_resp["result"]["content"][0]["text"].as_str().unwrap();
     let ov_json: serde_json::Value = serde_json::from_str(ov_text).unwrap();
     assert!(ov_json["source_files_analyzed"].as_u64().unwrap() >= 3);
 
     // Step 4: Search symbols (Level 3)
     let search_resp = client
-        .tools_call("search_symbols", serde_json::json!({ "query": "save_user" }))
+        .tools_call(
+            "search_symbols",
+            serde_json::json!({ "query": "save_user" }),
+        )
         .expect("search");
-    let search_text = search_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let search_text = search_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     let search_json: serde_json::Value = serde_json::from_str(search_text).unwrap();
     assert!(search_json["total_matches"].as_u64().unwrap() >= 1);
 
     // Step 5: Get function context (Level 3)
     let func_resp = client
-        .tools_call("get_function_context", serde_json::json!({ "symbol_name": "save_user" }))
+        .tools_call(
+            "get_function_context",
+            serde_json::json!({ "symbol_name": "save_user" }),
+        )
         .expect("function context");
     let func_text = func_resp["result"]["content"][0]["text"].as_str().unwrap();
     let func_json: serde_json::Value = serde_json::from_str(func_text).unwrap();
@@ -125,7 +137,12 @@ fn test_e2e_t4_04_ai_assistant_mcp_workload_flow() {
         .expect("build context");
     let ctx_text = ctx_resp["result"]["content"][0]["text"].as_str().unwrap();
     let ctx_json: serde_json::Value = serde_json::from_str(ctx_text).unwrap();
-    assert!(ctx_json["budget"]["estimated_tokens_used"].as_u64().unwrap() <= 2000);
+    assert!(
+        ctx_json["budget"]["estimated_tokens_used"]
+            .as_u64()
+            .unwrap()
+            <= 2000
+    );
 
     // Step 7: Analyze change impact before proposing edit
     let impact_resp = client
@@ -134,7 +151,9 @@ fn test_e2e_t4_04_ai_assistant_mcp_workload_flow() {
             serde_json::json!({ "symbol_name": "save_user" }),
         )
         .expect("impact");
-    let impact_text = impact_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let impact_text = impact_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     let impact_json: serde_json::Value = serde_json::from_str(impact_text).unwrap();
     assert!(impact_json["risk_score"].is_number());
 
@@ -201,8 +220,16 @@ fn test_e2e_t4_05_sustained_concurrency_soak_and_stability() {
     let queries = total_queries.load(Ordering::SeqCst);
     let failures = total_failures.load(Ordering::SeqCst);
 
-    assert_eq!(failures, 0, "Soak test experienced {} failures out of {} queries", failures, queries);
-    assert!(queries > 50, "Soak test executed {} queries (expected > 50)", queries);
+    assert_eq!(
+        failures, 0,
+        "Soak test experienced {} failures out of {} queries",
+        failures, queries
+    );
+    assert!(
+        queries > 50,
+        "Soak test executed {} queries (expected > 50)",
+        queries
+    );
 
     server.stop();
 }

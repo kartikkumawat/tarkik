@@ -101,46 +101,59 @@ function Invoke-BenchmarkRun {
         [string]$WorkDir
     )
 
-    $tempOut = [System.IO.Path]::GetTempFileName()
-    $tempErr = [System.IO.Path]::GetTempFileName()
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = $Arguments
+    $psi.WorkingDirectory = $WorkDir
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
 
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory $WorkDir `
-        -RedirectStandardOutput $tempOut -RedirectStandardError $tempErr `
-        -NoNewWindow -PassThru
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
 
-    $peakWs = 0
-    $lastCpuMs = 0.0
     try {
-        $p.Refresh()
-        $peakWs = $p.WorkingSet64
-        $lastCpuMs = $p.TotalProcessorTime.TotalMilliseconds
-    } catch {}
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $p.Start() | Out-Null
 
-    while (-not $p.HasExited) {
+        $stdOutTask = $p.StandardOutput.ReadToEndAsync()
+        $stdErrTask = $p.StandardError.ReadToEndAsync()
+
+        $peakWs = 0
+        $lastCpuMs = 0.0
         try {
             $p.Refresh()
-            $ws = $p.WorkingSet64
-            if ($ws -gt $peakWs) { $peakWs = $ws }
-            $pws = $p.PeakWorkingSet64
-            if ($pws -gt $peakWs) { $peakWs = $pws }
+            $peakWs = $p.WorkingSet64
             $lastCpuMs = $p.TotalProcessorTime.TotalMilliseconds
         } catch {}
-        [System.Threading.Thread]::Sleep(2)
+
+        while (-not $p.HasExited) {
+            try {
+                $p.Refresh()
+                $ws = $p.WorkingSet64
+                if ($ws -gt $peakWs) { $peakWs = $ws }
+                $pws = $p.PeakWorkingSet64
+                if ($pws -gt $peakWs) { $peakWs = $pws }
+                $lastCpuMs = $p.TotalProcessorTime.TotalMilliseconds
+            } catch {}
+            [System.Threading.Thread]::Sleep(2)
+        }
+        $p.WaitForExit()
+        $sw.Stop()
+
+        $stdout = $stdOutTask.Result
+        $stderr = $stdErrTask.Result
+
+        $cpuMs = try { $p.TotalProcessorTime.TotalMilliseconds } catch { $lastCpuMs }
+        if ($cpuMs -le 0.0 -and $lastCpuMs -gt 0.0) { $cpuMs = $lastCpuMs }
+        $exitCode = $p.ExitCode
+    } finally {
+        $p.Dispose()
     }
-    $cpuMs = try { $p.TotalProcessorTime.TotalMilliseconds } catch { $lastCpuMs }
-    if ($cpuMs -le 0.0 -and $lastCpuMs -gt 0.0) { $cpuMs = $lastCpuMs }
-    $p.WaitForExit()
-    $sw.Stop()
 
-    $stdout = [System.IO.File]::ReadAllText($tempOut)
-    $stderr = [System.IO.File]::ReadAllText($tempErr)
-
-    Remove-Item $tempOut -Force -ErrorAction SilentlyContinue
-    Remove-Item $tempErr -Force -ErrorAction SilentlyContinue
-
-    if ($p.ExitCode -ne 0) {
-        throw "Benchmark process failed with exit code $($p.ExitCode).`nCommand: $Exe $Arguments`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
+    if ($exitCode -ne 0) {
+        throw "Benchmark process failed with exit code $exitCode.`nCommand: $Exe $Arguments`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
     }
 
     $wallClockMs = $sw.Elapsed.TotalMilliseconds
@@ -152,7 +165,7 @@ function Invoke-BenchmarkRun {
         CpuTimeMs   = [math]::Round($cpuMs, 2)
         CpuPercent  = [math]::Round($cpuPct, 1)
         PeakRSS_MB  = $rssMB
-        ExitCode    = $p.ExitCode
+        ExitCode    = $exitCode
         Stdout      = $stdout
         Stderr      = $stderr
     }

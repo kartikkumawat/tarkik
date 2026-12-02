@@ -129,6 +129,12 @@ pub struct TarkikCliRunner {
     bin_path: PathBuf,
 }
 
+impl Default for TarkikCliRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TarkikCliRunner {
     /// Creates a new `TarkikCliRunner` pointing to the built `tarkik` executable.
     pub fn new() -> Self {
@@ -193,16 +199,23 @@ impl TarkikCliRunner {
 
     /// Spawns `tarkik ui <dir> --port 0 --no-open`, reads the URL from stdout, and returns the child handle and port.
     pub fn spawn_ui(&self, target_dir: &Path) -> (Child, u16) {
-        let mut child = Command::new(&self.bin_path)
-            .arg("ui")
+        self.spawn_ui_with_env(target_dir, &[])
+    }
+
+    /// Spawns `tarkik ui <dir> --port 0 --no-open` with extra environment variables, returning the child handle and port.
+    pub fn spawn_ui_with_env(&self, target_dir: &Path, envs: &[(&str, &str)]) -> (Child, u16) {
+        let mut cmd = Command::new(&self.bin_path);
+        cmd.arg("ui")
             .arg(target_dir)
             .arg("--port")
             .arg("0")
             .arg("--no-open")
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("failed to spawn tarkik ui");
+            .stderr(Stdio::piped());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("failed to spawn tarkik ui");
 
         let stdout = child.stdout.take().expect("failed to capture stdout");
         let (tx, rx) = std::sync::mpsc::channel();

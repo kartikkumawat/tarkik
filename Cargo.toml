@@ -112,7 +112,8 @@ flate2 = "1.0"
 lz4_flex = { version = "0.11", default-features = false, features = ["frame", "std"] }
 
 # Async HTTP/1.1 Keep-Alive & SSE Server (Phase 4)
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "io-std", "signal", "macros"] }
+tokio-util = { version = "0.7", features = ["codec"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1", "server"] }
 http-body-util = "0.1"
