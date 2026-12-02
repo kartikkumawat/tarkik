@@ -12,6 +12,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
 
 jobs:
   # 1. Full workspace build (CLI + MCP binaries first) + all unit/integration/E2E tests
@@ -44,6 +45,7 @@ jobs:
             echo "LD_LIBRARY_PATH=${PY_LIBDIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
             echo "DYLD_LIBRARY_PATH=${PY_LIBDIR}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           fi
+          mkdir -p ci-logs
 
       - uses: Swatinem/rust-cache@v2
 
@@ -51,16 +53,33 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy check
-        run: cargo clippy --workspace --message-format=short
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --message-format=short 2>&1 | tee ci-logs/clippy.log
 
       - name: Build CLI and MCP binaries for E2E
         run: cargo build -p tarkik-cli -p tarkik-mcp
 
       - name: Run workspace tests
-        run: cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu 2>&1 | tee ci-logs/workspace-tests.log
 
       - name: Run isolated idle-CPU telemetry test
-        run: cargo test -p tarkik-core --lib test_telemetry_clean_drop_flush_and_idle_cpu -- --exact
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p tarkik-core --lib test_telemetry_clean_drop_flush_and_idle_cpu -- --exact 2>&1 | tee ci-logs/idle-cpu-test.log
+
+      - name: Upload suite logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hard-suite-logs-${{ matrix.os }}
+          path: ci-logs/
+          retention-days: 14
 
   # 2. Release-mode (opt-level=3, LTO=fat) stress tests across core, graph, storage, fs, semantic
   release-stress:
@@ -77,19 +96,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release CLI
-        run: cargo build --release -p tarkik-cli -p tarkik-mcp
+        shell: bash
+        run: |
+          mkdir -p ci-logs
+          cargo build --release -p tarkik-cli -p tarkik-mcp
 
       - name: Run release-mode core/graph/storage/fs/semantic/incremental/explorer tests
-        run: >
-          cargo test --release
-          -p tarkik-core
-          -p tarkik-graph
-          -p tarkik-storage
-          -p tarkik-filesystem
-          -p tarkik-semantic
-          -p tarkik-incremental
-          -p tarkik-explorer
-          -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release \
+            -p tarkik-core \
+            -p tarkik-graph \
+            -p tarkik-storage \
+            -p tarkik-filesystem \
+            -p tarkik-semantic \
+            -p tarkik-incremental \
+            -p tarkik-explorer \
+            -- --skip test_telemetry_clean_drop_flush_and_idle_cpu 2>&1 | tee ci-logs/release-stress.log
+
+      - name: Upload release stress logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-stress-logs-${{ matrix.os }}
+          path: ci-logs/
+          retention-days: 14
 
   # 3. Hard Disk, WAL, Quota, Cascade Deletion & Windows Concurrent File-Locking Torture Test
   disk-lock-and-rss-torture:
@@ -114,25 +146,34 @@ jobs:
       - name: Run 5,000-file disk quota, WAL truncation, cascade deletion, concurrent lock & RSS torture test
         shell: python
         run: |
+          import json
           import mmap
           import os
           import pathlib
           import shutil
           import sqlite3
           import subprocess
-          import sys
           import tempfile
           import time
+
+          ci_logs = pathlib.Path("ci-logs")
+          ci_logs.mkdir(exist_ok=True)
+          report_path = ci_logs / "torture-report.json"
 
           exe_name = "tarkik.exe" if os.name == "nt" else "tarkik"
           tarkik_bin = pathlib.Path("target/release") / exe_name
           assert tarkik_bin.exists(), f"Missing binary: {tarkik_bin}"
 
+          report = {"os": os.name, "assertions": {}, "metrics": {}}
+
+          def write_report():
+              report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
           with tempfile.TemporaryDirectory() as tmp:
               repo = pathlib.Path(tmp) / "stress_repo"
               repo.mkdir()
 
-              # 1. Generate 5,000 synthetic Python + Rust files (~10 MiB total)
+              # 1. Generate 5,000 synthetic Python + Rust files
               for i in range(2500):
                   sub = repo / f"pkg_{i // 100}"
                   sub.mkdir(exist_ok=True)
@@ -146,31 +187,44 @@ jobs:
                   )
 
               # 2. Run persistent scan with 16 MiB quota and NO --profile flag
-              res = subprocess.run(
+              t0 = time.perf_counter()
+              scan1 = subprocess.run(
                   [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
-                  check=True,
               )
+              scan1_s = round(time.perf_counter() - t0, 3)
+              (ci_logs / "scan1.stdout.log").write_text(scan1.stdout, encoding="utf-8")
+              (ci_logs / "scan1.stderr.log").write_text(scan1.stderr, encoding="utf-8")
+              report["metrics"]["initial_scan_s"] = scan1_s
+              write_report()
+              assert scan1.returncode == 0, f"Initial scan failed: {scan1.stderr}"
 
               tarkik_dir = repo / ".tarkik"
               db_path = tarkik_dir / "tarkik.db"
               wal_path = tarkik_dir / "tarkik.db-wal"
+              shm_path = tarkik_dir / "tarkik.db-shm"
               tel_path = tarkik_dir / "telemetry.bin"
               assert db_path.exists(), "tarkik.db was not created"
 
-              # WAL should be truncated on clean exit (absent or <= 4 KiB)
-              if wal_path.exists():
-                  assert wal_path.stat().st_size <= 4096, f"WAL not truncated: {wal_path.stat().st_size}B"
+              db_bytes = db_path.stat().st_size
+              wal_bytes = wal_path.stat().st_size if wal_path.exists() else 0
+              shm_bytes = shm_path.stat().st_size if shm_path.exists() else 0
+              tel_bytes = tel_path.stat().st_size if tel_path.exists() else 0
+              report["metrics"].update({
+                  "db_bytes": db_bytes,
+                  "wal_bytes_after_exit": wal_bytes,
+                  "shm_bytes_after_exit": shm_bytes,
+                  "telemetry_bytes": tel_bytes,
+              })
 
-              # telemetry.bin must stay <= 16 MiB
-              if tel_path.exists():
-                  assert tel_path.stat().st_size <= 16 * 1024 * 1024
+              assert wal_bytes <= 4096, f"WAL not truncated: {wal_bytes}B"
+              assert tel_bytes <= 16 * 1024 * 1024, f"telemetry.bin exceeded 16 MiB: {tel_bytes}B"
 
-              # tarkik-profile.jsonl must NOT be created by default
               local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share")
               prof_file = pathlib.Path(local_app) / "tarkik" / "tarkik-profile.jsonl"
               assert not prof_file.exists(), f"Unexpected profiler file created without --profile: {prof_file}"
+              report["assertions"]["profile_disabled_by_default"] = True
 
               # 3. Cascade deletion check: delete 500 files, re-scan, verify 0 orphaned symbols/edges/FTS
               for i in range(250):
@@ -178,14 +232,20 @@ jobs:
                   (sub / f"mod_{i}.py").unlink()
                   (sub / f"lib_{i}.rs").unlink()
 
-              subprocess.run(
+              scan2 = subprocess.run(
                   [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
-                  check=True,
               )
+              (ci_logs / "scan2.stderr.log").write_text(scan2.stderr, encoding="utf-8")
+              assert scan2.returncode == 0, f"Post-delete scan failed: {scan2.stderr}"
 
               conn = sqlite3.connect(str(db_path))
+              report["sqlite_pragmas"] = {
+                  "auto_vacuum": conn.execute("PRAGMA auto_vacuum").fetchone()[0],
+                  "journal_mode": conn.execute("PRAGMA journal_mode").fetchone()[0],
+                  "freelist_count": conn.execute("PRAGMA freelist_count").fetchone()[0],
+              }
               orphan_syms = conn.execute(
                   "SELECT COUNT(*) FROM symbols WHERE file_id NOT IN (SELECT file_id FROM files)"
               ).fetchone()[0]
@@ -197,19 +257,29 @@ jobs:
                   "SELECT COUNT(*) FROM symbols_fts WHERE symbols_fts MATCH '\"func_0\"'"
               ).fetchone()[0]
               total_files = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+              total_syms = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
               conn.close()
+
+              report["metrics"].update({
+                  "files_after_prune": total_files,
+                  "symbols_after_prune": total_syms,
+                  "orphan_symbols": orphan_syms,
+                  "orphan_edges": orphan_edges,
+                  "stale_fts_hits": fts_match,
+              })
+              write_report()
 
               assert orphan_syms == 0, f"Orphaned symbols remained: {orphan_syms}"
               assert orphan_edges == 0, f"Orphaned edges remained: {orphan_edges}"
               assert fts_match == 0, f"Deleted symbol still in symbols_fts: {fts_match}"
               assert total_files == 4500, f"Expected 4500 files after pruning, got {total_files}"
+              report["assertions"]["cascade_pruning_passed"] = True
 
               # 4. Concurrent lock torture: hold SQLite read-only connection + mapped file open while running 4 scans
               ro_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
               ro_conn.execute("BEGIN")
               ro_conn.execute("SELECT COUNT(*) FROM files").fetchone()
 
-              # Also hold any snap_*.rkyv or cold_*.bin file mapped if present
               dummy_lock_file = tarkik_dir / "snap_1.rkyv"
               dummy_lock_file.write_bytes(b"TKS1" + b"\x00" * 124)
               f_handle = open(dummy_lock_file, "rb")
@@ -218,24 +288,55 @@ jobs:
               try:
                   for run_idx in range(4):
                       (repo / f"churn_{run_idx}.py").write_text(f"def churn_{run_idx}(): pass\n")
-                      subprocess.run(
+                      churn = subprocess.run(
                           [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
                           capture_output=True,
                           text=True,
-                          check=True,
                       )
+                      if churn.returncode != 0:
+                          (ci_logs / f"churn_{run_idx}.stderr.log").write_text(churn.stderr, encoding="utf-8")
+                          raise AssertionError(f"Concurrent scan {run_idx} failed: {churn.stderr}")
               finally:
                   mm.close()
                   f_handle.close()
                   ro_conn.close()
 
-              # 5. Final uncontested scan should sweep old dummy snap_1.rkyv or keep <= 3 snapshots
-              subprocess.run(
-                  [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
+              report["assertions"]["concurrent_lock_torture_passed"] = True
+
+              # 5. Final uncontested scan with --profile enabled to capture telemetry artifact
+              final_scan = subprocess.run(
+                  [str(tarkik_bin), "scan", str(repo), "--persist", "--profile", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
-                  check=True,
               )
+              (ci_logs / "final_profile_scan.stderr.log").write_text(final_scan.stderr, encoding="utf-8")
+              assert final_scan.returncode == 0, f"Final profile scan failed: {final_scan.stderr}"
+
+              if prof_file.exists():
+                  shutil.copy2(prof_file, ci_logs / "tarkik-profile.jsonl")
+                  prof_file.unlink()
+
               snaps = list(tarkik_dir.glob("snap_*.rkyv"))
+              report["metrics"]["retained_snapshots"] = len(snaps)
               assert len(snaps) <= 4, f"Too many snapshots retained: {snaps}"
+              write_report()
+
+              # 6. Write GitHub Actions Step Summary
+              summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_file:
+                  with open(summary_file, "a", encoding="utf-8") as sf:
+                      sf.write(f"### Disk, Lock & RSS Torture (`{os.name}`)\n\n")
+                      sf.write("| Metric | Value |\n|---|---|\n")
+                      for k, v in report["metrics"].items():
+                          sf.write(f"| `{k}` | `{v}` |\n")
+                      sf.write("\n")
+
               print("All disk, WAL, cascade, concurrent-lock, and retention torture assertions passed!")
+
+      - name: Upload torture logs and telemetry artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: torture-logs-${{ matrix.os }}
+          path: ci-logs/
+          retention-days: 14
