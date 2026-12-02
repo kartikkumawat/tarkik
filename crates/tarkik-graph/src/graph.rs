@@ -6,19 +6,77 @@
 //! - Integrated bidirectional `CompactAdjacencyIndex` for sub-microsecond caller/callee lookups.
 //! - Iterative BFS traversals with cycle prevention and depth limits.
 
+use foldhash::HashMap;
 use petgraph::graph::{EdgeIndex, NodeIndex};
 use petgraph::stable_graph::StableGraph;
-use petgraph::visit::{EdgeRef, IntoEdgeReferences};
+use petgraph::visit::{EdgeRef, IntoEdgeReferences, NodeIndexable};
 use petgraph::Directed;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use tarkik_core::{Confidence, FileId, RelationshipKind, SymbolId};
 
-use crate::adjacency::{CompactAdjacencyIndex, NodeIdx, PackedEdgeMeta, SoaCsrGraph};
+use crate::adjacency::{
+    CompactAdjacencyIndex, CompactBitset, NodeIdx, PackedEdgeMeta, SoaCsrGraph,
+};
 use crate::edge::{CompactEdge, GraphEdge, TraversalHop};
 use crate::error::{GraphError, GraphResult};
 use crate::node::GraphNode;
+
+const DENSE_FILE_ID_LIMIT: usize = 262_144;
+
+/// Hybrid `FileId -> SmallVec<[SymbolId; 4]>` index using dense `Vec` indexing for
+/// contiguous `FileId`s and `foldhash::HashMap` for sparse high IDs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct FileNodeIndex {
+    dense: Vec<SmallVec<[SymbolId; 4]>>,
+    sparse: HashMap<FileId, SmallVec<[SymbolId; 4]>>,
+}
+
+impl FileNodeIndex {
+    fn insert(&mut self, file_id: FileId, sym_id: SymbolId) {
+        let idx = file_id.as_u32() as usize;
+        if idx < DENSE_FILE_ID_LIMIT {
+            if idx >= self.dense.len() {
+                self.dense.resize_with(idx + 1, SmallVec::new);
+            }
+            self.dense[idx].push(sym_id);
+        } else {
+            self.sparse.entry(file_id).or_default().push(sym_id);
+        }
+    }
+
+    fn remove_symbol(&mut self, file_id: FileId, sym_id: SymbolId) {
+        let idx = file_id.as_u32() as usize;
+        if idx < DENSE_FILE_ID_LIMIT {
+            if let Some(list) = self.dense.get_mut(idx) {
+                list.retain(|x| *x != sym_id);
+            }
+        } else if let std::collections::hash_map::Entry::Occupied(mut e) =
+            self.sparse.entry(file_id)
+        {
+            e.get_mut().retain(|x| *x != sym_id);
+            if e.get().is_empty() {
+                e.remove_entry();
+            }
+        }
+    }
+
+    fn remove_file(&mut self, file_id: FileId) -> Vec<SymbolId> {
+        let idx = file_id.as_u32() as usize;
+        if idx < DENSE_FILE_ID_LIMIT {
+            self.dense
+                .get_mut(idx)
+                .map(|list| std::mem::take(list).into_vec())
+                .unwrap_or_default()
+        } else {
+            self.sparse
+                .remove(&file_id)
+                .map(|vec| vec.into_vec())
+                .unwrap_or_default()
+        }
+    }
+}
 
 /// The central directed code relationship graph.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,10 +85,10 @@ pub struct TarkikGraph {
     graph: StableGraph<GraphNode, GraphEdge, Directed, u32>,
     /// Fast $O(1)$ index mapping `SymbolId` -> Petgraph `NodeIndex`.
     symbol_to_node: HashMap<SymbolId, NodeIndex<u32>>,
-    /// Reverse mapping `NodeIndex` -> `SymbolId`.
-    node_to_symbol: HashMap<NodeIndex<u32>, SymbolId>,
+    /// Dense reverse mapping `NodeIndex` -> `SymbolId`.
+    node_to_symbol: Vec<Option<SymbolId>>,
     /// Fast index mapping `FileId` -> list of `SymbolId`s declared in that file for O(1) incremental invalidation.
-    file_to_nodes: HashMap<FileId, SmallVec<[SymbolId; 4]>>,
+    file_to_nodes: FileNodeIndex,
     /// Dual compact adjacency index for instantaneous caller/callee traversal.
     adjacency: CompactAdjacencyIndex,
 }
@@ -46,9 +104,9 @@ impl TarkikGraph {
     pub fn new() -> Self {
         Self {
             graph: StableGraph::default(),
-            symbol_to_node: HashMap::new(),
-            node_to_symbol: HashMap::new(),
-            file_to_nodes: HashMap::new(),
+            symbol_to_node: HashMap::default(),
+            node_to_symbol: Vec::new(),
+            file_to_nodes: FileNodeIndex::default(),
             adjacency: CompactAdjacencyIndex::new(),
         }
     }
@@ -57,9 +115,9 @@ impl TarkikGraph {
     pub fn with_capacity(nodes: usize, edges: usize) -> Self {
         Self {
             graph: StableGraph::with_capacity(nodes, edges),
-            symbol_to_node: HashMap::with_capacity(nodes),
-            node_to_symbol: HashMap::with_capacity(nodes),
-            file_to_nodes: HashMap::new(),
+            symbol_to_node: HashMap::with_capacity_and_hasher(nodes, Default::default()),
+            node_to_symbol: Vec::with_capacity(nodes),
+            file_to_nodes: FileNodeIndex::default(),
             adjacency: CompactAdjacencyIndex::with_capacity(nodes),
         }
     }
@@ -73,23 +131,20 @@ impl TarkikGraph {
         if let Some(&existing_idx) = self.symbol_to_node.get(&sym_id) {
             let old_file_id = self.graph[existing_idx].file_id;
             if old_file_id != file_id {
-                if let std::collections::hash_map::Entry::Occupied(mut e) =
-                    self.file_to_nodes.entry(old_file_id)
-                {
-                    e.get_mut().retain(|x| *x != sym_id);
-                    if e.get().is_empty() {
-                        e.remove_entry();
-                    }
-                }
-                self.file_to_nodes.entry(file_id).or_default().push(sym_id);
+                self.file_to_nodes.remove_symbol(old_file_id, sym_id);
+                self.file_to_nodes.insert(file_id, sym_id);
             }
             self.graph[existing_idx] = node;
             existing_idx
         } else {
             let idx = self.graph.add_node(node);
             self.symbol_to_node.insert(sym_id, idx);
-            self.node_to_symbol.insert(idx, sym_id);
-            self.file_to_nodes.entry(file_id).or_default().push(sym_id);
+            let i = idx.index();
+            if i >= self.node_to_symbol.len() {
+                self.node_to_symbol.resize(i + 1, None);
+            }
+            self.node_to_symbol[i] = Some(sym_id);
+            self.file_to_nodes.insert(file_id, sym_id);
             idx
         }
     }
@@ -130,18 +185,13 @@ impl TarkikGraph {
     /// Indices of remaining nodes stay valid thanks to `StableGraph`.
     pub fn remove_node(&mut self, symbol_id: SymbolId) -> Option<GraphNode> {
         let idx = self.symbol_to_node.remove(&symbol_id)?;
-        self.node_to_symbol.remove(&idx);
+        if let Some(slot) = self.node_to_symbol.get_mut(idx.index()) {
+            *slot = None;
+        }
         self.adjacency.remove_all_edges_for_node(symbol_id);
         let removed = self.graph.remove_node(idx);
         if let Some(ref node) = removed {
-            if let std::collections::hash_map::Entry::Occupied(mut e) =
-                self.file_to_nodes.entry(node.file_id)
-            {
-                e.get_mut().retain(|x| *x != symbol_id);
-                if e.get().is_empty() {
-                    e.remove_entry();
-                }
-            }
+            self.file_to_nodes.remove_symbol(node.file_id, symbol_id);
         }
         removed
     }
@@ -150,15 +200,13 @@ impl TarkikGraph {
     ///
     /// Preserves index stability for all other nodes in the graph.
     pub fn remove_file(&mut self, file_id: FileId) -> Vec<SymbolId> {
-        let node_ids_to_remove = self
-            .file_to_nodes
-            .remove(&file_id)
-            .map(|vec| vec.into_vec())
-            .unwrap_or_default();
+        let node_ids_to_remove = self.file_to_nodes.remove_file(file_id);
 
         for &sym_id in &node_ids_to_remove {
             if let Some(idx) = self.symbol_to_node.remove(&sym_id) {
-                self.node_to_symbol.remove(&idx);
+                if let Some(slot) = self.node_to_symbol.get_mut(idx.index()) {
+                    *slot = None;
+                }
                 self.adjacency.remove_all_edges_for_node(sym_id);
                 self.graph.remove_node(idx);
             }
@@ -225,7 +273,7 @@ impl TarkikGraph {
 
     /// Resolves Petgraph `NodeIndex` to `SymbolId`.
     pub fn get_symbol_id(&self, index: NodeIndex<u32>) -> Option<SymbolId> {
-        self.node_to_symbol.get(&index).copied()
+        self.node_to_symbol.get(index.index()).copied().flatten()
     }
 
     /// Resolves `SymbolId` to Petgraph `NodeIndex`.
@@ -249,9 +297,9 @@ impl TarkikGraph {
         F: FnMut(SymbolId, SymbolId, &GraphEdge),
     {
         for edge_ref in self.graph.edge_references() {
-            if let (Some(&src), Some(&tgt)) = (
-                self.node_to_symbol.get(&edge_ref.source()),
-                self.node_to_symbol.get(&edge_ref.target()),
+            if let (Some(src), Some(tgt)) = (
+                self.get_symbol_id(edge_ref.source()),
+                self.get_symbol_id(edge_ref.target()),
             ) {
                 f(src, tgt, edge_ref.weight());
             }
@@ -342,12 +390,15 @@ impl TarkikGraph {
         if max_depth == 0 {
             return Vec::new();
         }
+        let Some(&start_idx) = self.symbol_to_node.get(&start) else {
+            return Vec::new();
+        };
 
         let mut results = Vec::new();
-        let mut visited = HashSet::new();
+        let mut visited = CompactBitset::with_capacity_bits(self.graph.node_bound());
         let mut queue = VecDeque::new();
 
-        visited.insert(start);
+        visited.insert(start_idx.index() as u32);
         queue.push_back((start, 0));
 
         while let Some((curr, depth)) = queue.pop_front() {
@@ -362,15 +413,17 @@ impl TarkikGraph {
             };
 
             for edge in neighbors {
-                if visited.insert(edge.target) {
-                    let hop = TraversalHop::new(
-                        edge.target,
-                        depth + 1,
-                        edge.relationship,
-                        edge.confidence,
-                    );
-                    results.push(hop);
-                    queue.push_back((edge.target, depth + 1));
+                if let Some(&nbr_idx) = self.symbol_to_node.get(&edge.target) {
+                    if visited.insert(nbr_idx.index() as u32) {
+                        let hop = TraversalHop::new(
+                            edge.target,
+                            depth + 1,
+                            edge.relationship,
+                            edge.confidence,
+                        );
+                        results.push(hop);
+                        queue.push_back((edge.target, depth + 1));
+                    }
                 }
             }
         }
@@ -426,7 +479,7 @@ impl TarkikGraph {
     pub fn build_soa_csr(&self) -> SoaCsrGraph {
         let mut symbols = Vec::with_capacity(self.symbol_to_node.len());
         let mut sym_to_idx: HashMap<SymbolId, NodeIdx> =
-            HashMap::with_capacity(self.symbol_to_node.len());
+            HashMap::with_capacity_and_hasher(self.symbol_to_node.len(), Default::default());
         for &sym in self.symbol_to_node.keys() {
             let idx = symbols.len() as NodeIdx;
             symbols.push(sym);

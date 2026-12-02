@@ -267,9 +267,13 @@ use std::cell::UnsafeCell;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::mem::MaybeUninit;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+/// Maximum size of `.tarkik/telemetry.bin` before rotating to `.1` (16 MiB).
+pub const TELEMETRY_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Magic bytes for binary telemetry files (`"TKTF"`).
 pub const TELEMETRY_MAGIC: [u8; 4] = *b"TKTF";
@@ -572,25 +576,35 @@ pub fn read_telemetry_frames(path: &Path) -> io::Result<Vec<TelemetryFrame>> {
     Ok(frames)
 }
 
-/// Non-blocking telemetry recorder with a parked background flusher thread and 100 ms sampler.
+/// Non-blocking telemetry recorder with a Condvar-parked background flusher thread and bounded rotation.
 pub struct TelemetryRecorder {
     queue: Arc<ArrayQueue<TelemetryFrame>>,
     counters: Arc<TelemetryCounters>,
     wake_flag: Arc<AtomicBool>,
+    wake_signal: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
     flusher: Option<JoinHandle<()>>,
 }
 
 impl TelemetryRecorder {
-    /// Starts a new `TelemetryRecorder` writing binary frames to `path`.
+    /// Starts a new `TelemetryRecorder` writing binary frames to `path`, capped at [`TELEMETRY_MAX_BYTES`] (16 MiB).
     pub fn new(path: impl AsRef<Path>, queue_capacity: usize) -> io::Result<Self> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent() {
+        Self::with_max_bytes(path, queue_capacity, TELEMETRY_MAX_BYTES)
+    }
+
+    /// Starts a new `TelemetryRecorder` with an explicit `max_bytes` rotation cap.
+    pub fn with_max_bytes(
+        path: impl AsRef<Path>,
+        queue_capacity: usize,
+        max_bytes: u64,
+    ) -> io::Result<Self> {
+        let path_buf = path.as_ref().to_path_buf();
+        if let Some(parent) = path_buf.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
         }
-        let file = File::create(path)?;
+        let file = File::create(&path_buf)?;
         let mut writer = BufWriter::new(file);
         write_telemetry_header(&mut writer)?;
         writer.flush()?;
@@ -599,19 +613,59 @@ impl TelemetryRecorder {
         let counters = Arc::new(TelemetryCounters::default());
         counters.update_from_process_metrics();
         let wake_flag = Arc::new(AtomicBool::new(false));
+        let wake_signal = Arc::new((Mutex::new(false), Condvar::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let q = Arc::clone(&queue);
         let c = Arc::clone(&counters);
         let wf = Arc::clone(&wake_flag);
+        let ws = Arc::clone(&wake_signal);
         let sd = Arc::clone(&shutdown);
+        let max_bytes = max_bytes.max(8 + 64);
 
         let flusher = thread::Builder::new()
             .name("tarkik-telemetry-flusher".to_string())
             .spawn(move || {
+                let mut writer_opt = Some(writer);
+                let mut bytes_written: u64 = 8;
                 let mut last_sample = Instant::now();
+                let mut backup_os = path_buf.as_os_str().to_os_string();
+                backup_os.push(".1");
+                let backup_path = PathBuf::from(backup_os);
+
+                let write_frame = |writer_opt: &mut Option<BufWriter<File>>,
+                                   bytes_written: &mut u64,
+                                   frame: &TelemetryFrame| {
+                    if *bytes_written + 64 > max_bytes {
+                        if let Some(mut w) = writer_opt.take() {
+                            let _ = w.flush();
+                        }
+                        let _ = fs::remove_file(&backup_path);
+                        let _ = fs::rename(&path_buf, &backup_path);
+                        if let Ok(new_file) = File::create(&path_buf) {
+                            let mut new_writer = BufWriter::new(new_file);
+                            if write_telemetry_header(&mut new_writer).is_ok() {
+                                *bytes_written = 8;
+                                *writer_opt = Some(new_writer);
+                            }
+                        }
+                    }
+                    if let Some(ref mut w) = writer_opt {
+                        if w.write_all(&frame.to_le_bytes()).is_ok() {
+                            *bytes_written += 64;
+                        }
+                    }
+                };
+
                 loop {
-                    thread::park_timeout(Duration::from_millis(50));
+                    {
+                        let (lock, cvar) = &*ws;
+                        let mut notified = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while !*notified && !sd.load(Ordering::Acquire) && q.is_empty() {
+                            notified = cvar.wait(notified).unwrap_or_else(|e| e.into_inner());
+                        }
+                        *notified = false;
+                    }
                     wf.store(false, Ordering::Release);
 
                     if last_sample.elapsed() >= Duration::from_millis(100) {
@@ -621,18 +675,22 @@ impl TelemetryRecorder {
 
                     let mut wrote = false;
                     while let Some(frame) = q.pop() {
-                        let _ = writer.write_all(&frame.to_le_bytes());
+                        write_frame(&mut writer_opt, &mut bytes_written, &frame);
                         wrote = true;
                     }
                     if wrote {
-                        let _ = writer.flush();
+                        if let Some(ref mut w) = writer_opt {
+                            let _ = w.flush();
+                        }
                     }
 
                     if sd.load(Ordering::Acquire) {
                         while let Some(frame) = q.pop() {
-                            let _ = writer.write_all(&frame.to_le_bytes());
+                            write_frame(&mut writer_opt, &mut bytes_written, &frame);
                         }
-                        let _ = writer.flush();
+                        if let Some(ref mut w) = writer_opt {
+                            let _ = w.flush();
+                        }
                         break;
                     }
                 }
@@ -642,6 +700,7 @@ impl TelemetryRecorder {
             queue,
             counters,
             wake_flag,
+            wake_signal,
             shutdown,
             flusher: Some(flusher),
         })
@@ -667,8 +726,10 @@ impl TelemetryRecorder {
         } else if self.queue.len() * 2 >= self.queue.capacity()
             && !self.wake_flag.swap(true, Ordering::AcqRel)
         {
-            if let Some(ref handle) = self.flusher {
-                handle.thread().unpark();
+            let (lock, cvar) = &*self.wake_signal;
+            if let Ok(mut notified) = lock.lock() {
+                *notified = true;
+                cvar.notify_one();
             }
         }
     }
@@ -687,8 +748,14 @@ impl TelemetryRecorder {
 impl Drop for TelemetryRecorder {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        {
+            let (lock, cvar) = &*self.wake_signal;
+            if let Ok(mut notified) = lock.lock() {
+                *notified = true;
+                cvar.notify_one();
+            }
+        }
         if let Some(handle) = self.flusher.take() {
-            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -914,6 +981,36 @@ mod tests {
             rec.dropped_frames() > 0,
             "Expected dropped_frames > 0 on tiny queue burst"
         );
+    }
+
+    #[test]
+    fn test_telemetry_rotation_caps_file_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.bin");
+        let max_bytes = 8 + 64 * 10; // header + 10 frames
+
+        {
+            let rec = TelemetryRecorder::with_max_bytes(&path, 64, max_bytes).unwrap();
+            for i in 0..25u64 {
+                rec.record(TelemetryFrame {
+                    timestamp_ns: 100 + i,
+                    duration_ns: 50,
+                    entity_id: i,
+                    phase_id: 1,
+                    ..Default::default()
+                });
+            }
+        }
+
+        let active_len = fs::metadata(&path).unwrap().len();
+        assert!(
+            active_len <= max_bytes,
+            "telemetry.bin exceeded cap: {active_len} > {max_bytes}"
+        );
+        let backup = dir.path().join("telemetry.bin.1");
+        assert!(backup.exists(), "Expected rotated telemetry.bin.1 backup");
+        let frames = read_telemetry_frames(&path).unwrap();
+        assert!(!frames.is_empty() && frames.len() <= 10);
     }
 
     #[test]

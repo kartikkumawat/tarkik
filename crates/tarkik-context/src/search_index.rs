@@ -8,12 +8,13 @@
 
 use parking_lot::Mutex;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
 use tantivy::schema::Value;
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, Term};
-use tarkik_core::{FileId, SymbolId};
+use tarkik_core::{FileId, ResourceTier, SymbolId};
 
 use crate::error::{ContextError, ContextResult};
 use crate::schema::{ContextSchema, SearchDoc};
@@ -43,44 +44,84 @@ pub struct SearchResult {
     pub revision: String,
 }
 
+/// Returns the Tantivy writer heap budget in bytes for a given [`ResourceTier`] (15–32 MiB).
+#[must_use]
+pub const fn tier_writer_heap_bytes(tier: ResourceTier) -> usize {
+    match tier {
+        ResourceTier::Constrained => 15 * 1024 * 1024,
+        ResourceTier::Standard => 24 * 1024 * 1024,
+        ResourceTier::High => 32 * 1024 * 1024,
+    }
+}
+
 /// Persistent or in-memory Tantivy BM25 search index.
 pub struct SearchIndex {
     schema: ContextSchema,
     index: Index,
     reader: IndexReader,
     writer: Arc<Mutex<IndexWriter>>,
+    is_fresh: AtomicBool,
 }
 
 impl SearchIndex {
     /// Creates an in-memory Tantivy search index (optimal for tests and ephemeral workspaces).
     pub fn create_in_ram() -> ContextResult<Self> {
+        Self::create_in_ram_with_tier(None)
+    }
+
+    /// Creates an in-memory Tantivy search index sized for an optional [`ResourceTier`].
+    pub fn create_in_ram_with_tier(tier: Option<ResourceTier>) -> ContextResult<Self> {
         let schema = ContextSchema::build();
         let index = Index::create_in_ram(schema.schema.clone());
-        Self::from_index_and_schema(index, schema)
+        Self::from_index_and_schema(index, schema, tier, true)
     }
 
     /// Creates a persistent on-disk Tantivy search index in `index_path`.
     pub fn create_in_dir(index_path: &Path) -> ContextResult<Self> {
+        Self::create_in_dir_with_tier(index_path, None)
+    }
+
+    /// Creates a persistent on-disk Tantivy search index in `index_path` sized for an optional [`ResourceTier`].
+    pub fn create_in_dir_with_tier(
+        index_path: &Path,
+        tier: Option<ResourceTier>,
+    ) -> ContextResult<Self> {
         let schema = ContextSchema::build();
         std::fs::create_dir_all(index_path).map_err(|e| ContextError::Internal(e.to_string()))?;
         let index = Index::create_in_dir(index_path, schema.schema.clone())?;
-        Self::from_index_and_schema(index, schema)
+        Self::from_index_and_schema(index, schema, tier, true)
     }
 
     /// Opens an existing index in `index_path` or initializes a new one.
     pub fn open_or_create(index_path: &Path) -> ContextResult<Self> {
-        let schema = ContextSchema::build();
-        std::fs::create_dir_all(index_path).map_err(|e| ContextError::Internal(e.to_string()))?;
-        let index = match Index::open_in_dir(index_path) {
-            Ok(idx) => idx,
-            Err(_) => Index::create_in_dir(index_path, schema.schema.clone())?,
-        };
-        Self::from_index_and_schema(index, schema)
+        Self::open_or_create_with_tier(index_path, None)
     }
 
-    fn from_index_and_schema(index: Index, schema: ContextSchema) -> ContextResult<Self> {
-        // 50 MB default indexing buffer
-        let writer = index.writer(50_000_000)?;
+    /// Opens an existing index in `index_path` or initializes a new one sized for an optional [`ResourceTier`].
+    pub fn open_or_create_with_tier(
+        index_path: &Path,
+        tier: Option<ResourceTier>,
+    ) -> ContextResult<Self> {
+        let schema = ContextSchema::build();
+        std::fs::create_dir_all(index_path).map_err(|e| ContextError::Internal(e.to_string()))?;
+        let (index, is_fresh) = match Index::open_in_dir(index_path) {
+            Ok(idx) => (idx, false),
+            Err(_) => (
+                Index::create_in_dir(index_path, schema.schema.clone())?,
+                true,
+            ),
+        };
+        Self::from_index_and_schema(index, schema, tier, is_fresh)
+    }
+
+    fn from_index_and_schema(
+        index: Index,
+        schema: ContextSchema,
+        tier: Option<ResourceTier>,
+        is_fresh: bool,
+    ) -> ContextResult<Self> {
+        let heap_bytes = tier_writer_heap_bytes(tier.unwrap_or_else(ResourceTier::global));
+        let writer = index.writer_with_num_threads(1, heap_bytes)?;
         let reader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::OnCommitWithDelay)
@@ -91,7 +132,14 @@ impl SearchIndex {
             index,
             reader,
             writer: Arc::new(Mutex::new(writer)),
+            is_fresh: AtomicBool::new(is_fresh),
         })
+    }
+
+    /// Returns `true` if this index has not yet been written to or committed.
+    #[must_use]
+    pub fn is_fresh(&self) -> bool {
+        self.is_fresh.load(Ordering::Acquire)
     }
 
     /// Returns a reference to the active context schema.
@@ -102,6 +150,7 @@ impl SearchIndex {
 
     /// Indexes a single symbol document.
     pub fn index_symbol(&self, doc: &SearchDoc) -> ContextResult<()> {
+        self.is_fresh.store(false, Ordering::Release);
         let tdoc = self.schema.to_document(doc);
         let writer = self.writer.lock();
         // Remove existing symbol document if already present to prevent duplicate hits
@@ -112,11 +161,30 @@ impl SearchIndex {
     }
 
     /// Indexes a batch of symbol documents under a single writer lock.
+    ///
+    /// On a freshly created index, skips `delete_term` on the first batch.
     pub fn index_symbols_batch(&self, docs: &[SearchDoc]) -> ContextResult<()> {
+        let skip_delete = self.is_fresh.swap(false, Ordering::AcqRel);
+        self.index_symbols_batch_inner(docs, skip_delete)
+    }
+
+    /// Indexes a batch of symbol documents on a fresh index without calling `delete_term`.
+    pub fn index_symbols_batch_fresh(&self, docs: &[SearchDoc]) -> ContextResult<()> {
+        self.is_fresh.store(false, Ordering::Release);
+        self.index_symbols_batch_inner(docs, true)
+    }
+
+    fn index_symbols_batch_inner(
+        &self,
+        docs: &[SearchDoc],
+        skip_delete: bool,
+    ) -> ContextResult<()> {
         let writer = self.writer.lock();
         for doc in docs {
-            let term = Term::from_field_u64(self.schema.symbol_id, doc.symbol_id.as_u64());
-            writer.delete_term(term);
+            if !skip_delete {
+                let term = Term::from_field_u64(self.schema.symbol_id, doc.symbol_id.as_u64());
+                writer.delete_term(term);
+            }
             let tdoc = self.schema.to_document(doc);
             writer.add_document(tdoc)?;
         }
@@ -125,6 +193,7 @@ impl SearchIndex {
 
     /// Removes a symbol by its `SymbolId`.
     pub fn remove_symbol(&self, symbol_id: SymbolId) -> ContextResult<()> {
+        self.is_fresh.store(false, Ordering::Release);
         let writer = self.writer.lock();
         let term = Term::from_field_u64(self.schema.symbol_id, symbol_id.as_u64());
         writer.delete_term(term);
@@ -133,6 +202,7 @@ impl SearchIndex {
 
     /// Removes all symbols belonging to a specific file (Principle 3 incremental pruning).
     pub fn remove_file_symbols(&self, file_id: FileId) -> ContextResult<()> {
+        self.is_fresh.store(false, Ordering::Release);
         let writer = self.writer.lock();
         let term = Term::from_field_u64(self.schema.file_id, file_id.as_u32() as u64);
         writer.delete_term(term);
@@ -141,6 +211,7 @@ impl SearchIndex {
 
     /// Commits all pending indexing operations and reloads the searcher.
     pub fn commit(&self) -> ContextResult<()> {
+        self.is_fresh.store(false, Ordering::Release);
         let mut writer = self.writer.lock();
         writer.commit()?;
         self.reader.reload()?;
