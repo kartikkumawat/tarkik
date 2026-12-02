@@ -11,7 +11,7 @@
 //! - **Deduplicated Content-Addressed Storage**: Source blobs are stored once and reference-counted across branches and commits.
 //! - **Safe Multi-Threading**: `StorageEngine` utilizes `Arc<parking_lot::Mutex<Connection>>` conforming to PEP 703 free-threaded execution.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod cas;
@@ -29,6 +29,6 @@ pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
 pub use snapshot::{
-    DerivedSnapshotCache, DerivedSnapshotHeader, SnapshotEngine, SnapshotMetadata,
+    DerivedSnapshotCache, DerivedSnapshotHeader, MappedSnapshot, SnapshotEngine, SnapshotMetadata,
     DERIVED_SCHEMA_HASH,
 };

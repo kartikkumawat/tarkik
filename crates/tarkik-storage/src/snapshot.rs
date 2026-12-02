@@ -1,12 +1,12 @@
-//! Durable graph checkpoint snapshots (Zstandard) and 64-byte aligned derived read-cache (`snap_<rev>.rkyv`).
+//! Durable graph checkpoint snapshots (Zstandard) and 64-byte aligned zero-copy mmap read-cache (`snap_<rev>.rkyv`).
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tarkik_graph::TarkikGraph;
+use tarkik_graph::{SoaCsrGraph, TarkikGraph};
 
 use crate::compression::{compress, decompress, CHECKPOINT_COMPRESSION_LEVEL};
-use crate::error::StorageResult;
+use crate::error::{StorageError, StorageResult};
 
 /// Magic bytes for the 64-byte aligned derived snapshot cache (`"TKS1"`).
 pub const DERIVED_SNAPSHOT_MAGIC: [u8; 4] = *b"TKS1";
@@ -94,8 +94,42 @@ impl DerivedSnapshotHeader {
     }
 }
 
-/// Manages disposable derived `snap_<rev>.rkyv` read-cache files with atomic writes
-/// and cryptographic integrity validation.
+/// Zero-copy memory-mapped derived snapshot (`snap_<rev>.rkyv`).
+///
+/// Normal open validates header metadata, 16-byte payload alignment, and bounds without
+/// hashing the full file body; explicit [`MappedSnapshot::verify_integrity`] performs full-body
+/// BLAKE3 verification for repair/audit paths.
+pub struct MappedSnapshot {
+    mmap: memmap2::Mmap,
+    header: DerivedSnapshotHeader,
+}
+
+impl MappedSnapshot {
+    /// Returns the parsed 64-byte snapshot header.
+    pub fn header(&self) -> &DerivedSnapshotHeader {
+        &self.header
+    }
+
+    /// Returns the 16-byte aligned payload slice following the 64-byte header.
+    pub fn payload(&self) -> &[u8] {
+        &self.mmap[64..]
+    }
+
+    /// Reconstructs a `SoaCsrGraph` from the 16-byte aligned POD slab payload.
+    pub fn to_soa_csr_graph(&self) -> StorageResult<SoaCsrGraph> {
+        SoaCsrGraph::from_pod_slab(self.payload())
+            .map_err(|e| StorageError::CorruptedData(format!("Invalid POD slab: {e}")))
+    }
+
+    /// Performs full-body BLAKE3 verification against the header checksum.
+    pub fn verify_integrity(&self) -> bool {
+        let actual = *blake3::hash(self.payload()).as_bytes();
+        actual == self.header.blake3_checksum
+    }
+}
+
+/// Manages disposable derived `snap_<rev>.rkyv` read-cache files with atomic writes,
+/// zero-copy mmap loads, retention pruning, and cryptographic integrity validation.
 pub struct DerivedSnapshotCache;
 
 impl DerivedSnapshotCache {
@@ -129,7 +163,93 @@ impl DerivedSnapshotCache {
         Ok(target)
     }
 
-    /// Loads and validates `snap_<rev>.rkyv`.
+    /// Exports an uncompressed 16-byte aligned `SoaCsrGraph` POD slab and writes it atomically
+    /// behind a 64-byte aligned `DerivedSnapshotHeader` for zero-copy mmap loading.
+    pub fn write_soa_slab_atomic(
+        cache_dir: &Path,
+        revision_id: u64,
+        schema_hash: u64,
+        graph: &SoaCsrGraph,
+    ) -> StorageResult<PathBuf> {
+        let slab = graph.export_pod_slab();
+        Self::write_atomic(cache_dir, revision_id, schema_hash, slab.as_bytes())
+    }
+
+    /// Opens `snap_<rev>.rkyv` via zero-copy `mmap`, validating header fields, 16-byte payload
+    /// alignment, and bounds WITHOUT hashing the full file body.
+    pub fn open_mmap_fast(
+        cache_dir: &Path,
+        expected_revision_id: u64,
+        expected_schema_hash: u64,
+    ) -> StorageResult<Option<MappedSnapshot>> {
+        let path = Self::snapshot_path(cache_dir, expected_revision_id);
+        if !path.exists() {
+            return Ok(None);
+        }
+
+        let file = std::fs::File::open(&path)?;
+        #[allow(unsafe_code)]
+        // SAFETY: `snap_<rev>.rkyv` files are immutable once atomically renamed into place
+        // via `write_atomic` (temp + sync_all + rename). Header magic, version, schema_hash,
+        // revision_id, alignment, and payload bounds are validated before any read.
+        let mmap = unsafe { memmap2::Mmap::map(&file)? };
+
+        let Some(header) = DerivedSnapshotHeader::from_le_bytes(&mmap) else {
+            return Ok(None);
+        };
+        if header.magic != DERIVED_SNAPSHOT_MAGIC
+            || header.version != DERIVED_SNAPSHOT_VERSION
+            || header.schema_hash != expected_schema_hash
+            || header.revision_id != expected_revision_id
+            || header.reserved != 0
+        {
+            return Ok(None);
+        }
+
+        let payload = &mmap[64..];
+        if (payload.as_ptr() as usize) % 16 != 0 {
+            return Ok(None);
+        }
+
+        Ok(Some(MappedSnapshot { mmap, header }))
+    }
+
+    /// Zero-copy mmap loads and reconstructs a `SoaCsrGraph` from `snap_<rev>.rkyv`.
+    ///
+    /// Returns `Ok(None)` if the file is missing or fails header/alignment/POD bounds validation.
+    /// Does not hash the full file body on normal open; use [`Self::verify_integrity`] for
+    /// explicit full-body BLAKE3 verification.
+    pub fn load_soa_csr_mmap(
+        cache_dir: &Path,
+        expected_revision_id: u64,
+        expected_schema_hash: u64,
+    ) -> StorageResult<Option<SoaCsrGraph>> {
+        let Some(mapped) =
+            Self::open_mmap_fast(cache_dir, expected_revision_id, expected_schema_hash)?
+        else {
+            return Ok(None);
+        };
+        match mapped.to_soa_csr_graph() {
+            Ok(graph) => Ok(Some(graph)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Performs explicit full-body BLAKE3 integrity verification on `snap_<rev>.rkyv`.
+    pub fn verify_integrity(
+        cache_dir: &Path,
+        expected_revision_id: u64,
+        expected_schema_hash: u64,
+    ) -> StorageResult<bool> {
+        let Some(mapped) =
+            Self::open_mmap_fast(cache_dir, expected_revision_id, expected_schema_hash)?
+        else {
+            return Ok(false);
+        };
+        Ok(mapped.verify_integrity())
+    }
+
+    /// Loads and validates `snap_<rev>.rkyv` with full-body BLAKE3 checksum verification.
     ///
     /// Returns `Ok(None)` if the file is missing, has a mismatched `schema_hash` or
     /// `revision_id`, or fails BLAKE3 checksum verification—signaling the caller to fall back
@@ -139,30 +259,125 @@ impl DerivedSnapshotCache {
         expected_revision_id: u64,
         expected_schema_hash: u64,
     ) -> StorageResult<Option<Vec<u8>>> {
-        let path = Self::snapshot_path(cache_dir, expected_revision_id);
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let bytes = std::fs::read(&path)?;
-        let Some(header) = DerivedSnapshotHeader::from_le_bytes(&bytes) else {
+        let Some(mapped) =
+            Self::open_mmap_fast(cache_dir, expected_revision_id, expected_schema_hash)?
+        else {
             return Ok(None);
         };
-        if header.magic != DERIVED_SNAPSHOT_MAGIC
-            || header.version != DERIVED_SNAPSHOT_VERSION
-            || header.schema_hash != expected_schema_hash
-            || header.revision_id != expected_revision_id
-        {
+        if !mapped.verify_integrity() {
             return Ok(None);
         }
+        Ok(Some(mapped.payload().to_vec()))
+    }
 
-        let payload = &bytes[64..];
-        let actual_checksum = *blake3::hash(payload).as_bytes();
-        if actual_checksum != header.blake3_checksum {
-            return Ok(None);
+    /// Best-effort retention pruning: keeps up to `max_revisions` (typically 3) newest
+    /// `snap_<rev>.rkyv` files plus an optional `pinned_revision_id`.
+    ///
+    /// Logs and skips Windows `PermissionDenied` / sharing violations (e.g., active mmap).
+    pub fn prune_old_revisions(
+        cache_dir: &Path,
+        max_revisions: usize,
+        pinned_revision_id: Option<u64>,
+    ) -> StorageResult<usize> {
+        if !cache_dir.exists() {
+            return Ok(0);
         }
 
-        Ok(Some(payload.to_vec()))
+        let mut snapshots: Vec<(u64, PathBuf)> = Vec::new();
+        for entry in std::fs::read_dir(cache_dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(rev_str) = name
+                .strip_prefix("snap_")
+                .and_then(|s| s.strip_suffix(".rkyv"))
+            {
+                if let Ok(rev_id) = rev_str.parse::<u64>() {
+                    snapshots.push((rev_id, path));
+                }
+            }
+        }
+
+        // Sort newest revision_id first
+        snapshots.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut kept = 0usize;
+        let mut removed = 0usize;
+        for (rev_id, path) in snapshots {
+            if pinned_revision_id == Some(rev_id) {
+                continue;
+            }
+            if kept < max_revisions {
+                kept += 1;
+                continue;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    eprintln!(
+                        "tarkik-storage: skipping snapshot prune for {}: {err}",
+                        path.display()
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "tarkik-storage: best-effort snapshot prune error for {}: {err}",
+                        path.display()
+                    );
+                }
+            }
+        }
+
+        Ok(removed)
+    }
+
+    /// Best-effort startup cleanup of stale `.tmp.<pid>` derived snapshot staging files.
+    ///
+    /// Logs and skips Windows `PermissionDenied` / sharing violations.
+    pub fn cleanup_stale_temps(cache_dir: &Path) -> StorageResult<usize> {
+        if !cache_dir.exists() {
+            return Ok(0);
+        }
+
+        let mut removed = 0usize;
+        for entry in std::fs::read_dir(cache_dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.contains(".tmp.") && name.starts_with("snap_") {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => removed += 1,
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                        ) =>
+                    {
+                        eprintln!(
+                            "tarkik-storage: skipping stale temp cleanup for {}: {err}",
+                            path.display()
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "tarkik-storage: best-effort stale temp cleanup error for {}: {err}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(removed)
     }
 }
 
@@ -236,6 +451,8 @@ impl SnapshotEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tarkik_core::{Confidence, RelationshipKind, SymbolId};
+    use tarkik_graph::PackedEdgeMeta;
 
     #[test]
     fn test_derived_snapshot_64b_header_and_fallback() {
@@ -273,5 +490,62 @@ mod tests {
             DerivedSnapshotCache::load_validated(dir.path(), 42, DERIVED_SCHEMA_HASH).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn test_soa_pod_slab_mmap_fast_open_and_verify_integrity() {
+        let dir = tempfile::tempdir().unwrap();
+        let s1 = SymbolId::new(10);
+        let s2 = SymbolId::new(20);
+        let meta = PackedEdgeMeta::new(1, RelationshipKind::Calls, Confidence::Confirmed);
+        let csr = SoaCsrGraph::from_base(&[s1, s2], &[(0, 1, meta)]);
+
+        let path =
+            DerivedSnapshotCache::write_soa_slab_atomic(dir.path(), 7, DERIVED_SCHEMA_HASH, &csr)
+                .unwrap();
+        assert!(path.exists());
+
+        // Fast zero-copy mmap open + SoaCsrGraph reconstruction (no full-body hash on open)
+        let restored = DerivedSnapshotCache::load_soa_csr_mmap(dir.path(), 7, DERIVED_SCHEMA_HASH)
+            .unwrap()
+            .expect("valid mmap slab");
+        assert_eq!(restored.total_node_count(), 2);
+        assert_eq!(restored.outgoing(0).len(), 1);
+        assert!(
+            DerivedSnapshotCache::verify_integrity(dir.path(), 7, DERIVED_SCHEMA_HASH).unwrap()
+        );
+
+        // Corrupt a payload byte inside the slab and verify explicit integrity check catches it
+        let mut raw = std::fs::read(&path).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x01;
+        std::fs::write(&path, &raw).unwrap();
+        assert!(
+            !DerivedSnapshotCache::verify_integrity(dir.path(), 7, DERIVED_SCHEMA_HASH).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_retention_pruning_and_stale_temp_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        for rev in 1..=5u64 {
+            DerivedSnapshotCache::write_atomic(dir.path(), rev, DERIVED_SCHEMA_HASH, b"slab")
+                .unwrap();
+        }
+        let stale_tmp = dir.path().join("snap_99.rkyv.tmp.12345");
+        std::fs::write(&stale_tmp, b"partial").unwrap();
+
+        let cleaned = DerivedSnapshotCache::cleanup_stale_temps(dir.path()).unwrap();
+        assert_eq!(cleaned, 1);
+        assert!(!stale_tmp.exists());
+
+        // Keep max 3 latest (3, 4, 5) + pinned baseline (1) -> removes rev 2
+        let pruned = DerivedSnapshotCache::prune_old_revisions(dir.path(), 3, Some(1)).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 1).exists());
+        assert!(!DerivedSnapshotCache::snapshot_path(dir.path(), 2).exists());
+        assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 3).exists());
+        assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 4).exists());
+        assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 5).exists());
     }
 }

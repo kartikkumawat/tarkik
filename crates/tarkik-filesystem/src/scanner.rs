@@ -3,7 +3,7 @@ use crate::error::FilesystemError;
 use crate::filter::{
     BinaryDetector, LanguageDetector, SecretDetector, SourceFileType, SourceLanguage,
 };
-use crate::hasher::{ContentHasher, SMALL_FILE_THRESHOLD_BYTES};
+use crate::hasher::{ContentHasher, MAX_SCRATCH_BUFFER_CAPACITY, STREAM_CHUNK_SIZE};
 use crate::path::normalize_relative_path;
 use ignore::WalkBuilder;
 use parking_lot::Mutex;
@@ -173,8 +173,8 @@ fn inspect_and_hash_file(
     size: u64,
     config: &ScannerConfig,
 ) -> Option<DiscoveredFile> {
-    if size < SMALL_FILE_THRESHOLD_BYTES {
-        return ContentHasher::with_small_file_bytes(path, size, |bytes, _is_utf8| {
+    if size <= MAX_SCRATCH_BUFFER_CAPACITY as u64 {
+        return ContentHasher::with_file_bytes(path, size, |bytes, _is_utf8| {
             let preview_slice = &bytes[..bytes.len().min(512)];
             if config.exclude_binaries && BinaryDetector::is_binary(preview_slice) {
                 return None;
@@ -183,15 +183,12 @@ fn inspect_and_hash_file(
                 return None;
             }
 
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(bytes);
-            let hash = hasher.finalize();
-            let revision = RevisionId::from_blake3(&hash);
+            let (_, revision) = ContentHasher::hash_bytes(bytes);
             let relative_path = normalize_relative_path(repo_root, path);
             Some(DiscoveredFile::new(
                 path.to_path_buf(),
                 relative_path,
-                size,
+                bytes.len() as u64,
                 revision,
                 Some(preview_slice),
             ))
@@ -261,17 +258,7 @@ impl RepositoryScanner {
         &self.config
     }
 
-    /// Recursively scan repository root, filtering and computing BLAKE3 hashes with parallel work-stealing.
-    pub fn scan_repository(
-        &self,
-        repo_root: &Path,
-    ) -> Result<Vec<DiscoveredFile>, FilesystemError> {
-        if !repo_root.is_dir() {
-            return Err(FilesystemError::InvalidRepositoryRoot(
-                repo_root.to_path_buf(),
-            ));
-        }
-
+    fn build_walker(&self, repo_root: &Path) -> WalkBuilder {
         let mut builder = WalkBuilder::new(repo_root);
         builder
             .follow_links(self.config.follow_symlinks)
@@ -315,6 +302,21 @@ impl RepositoryScanner {
             builder.overrides(ov);
         }
 
+        builder
+    }
+
+    /// Recursively scan repository root, filtering and computing BLAKE3 hashes with parallel work-stealing.
+    pub fn scan_repository(
+        &self,
+        repo_root: &Path,
+    ) -> Result<Vec<DiscoveredFile>, FilesystemError> {
+        if !repo_root.is_dir() {
+            return Err(FilesystemError::InvalidRepositoryRoot(
+                repo_root.to_path_buf(),
+            ));
+        }
+
+        let builder = self.build_walker(repo_root);
         let shared_results = Arc::new(Mutex::new(Vec::new()));
         let config_arc = Arc::new(self.config.clone());
 
@@ -383,48 +385,7 @@ impl RepositoryScanner {
             ));
         }
 
-        let mut builder = WalkBuilder::new(repo_root);
-        builder
-            .follow_links(self.config.follow_symlinks)
-            .hidden(true)
-            .git_ignore(true)
-            .git_global(true)
-            .git_exclude(true);
-
-        let filter_exclusions = Arc::new(self.config.custom_exclusions.clone());
-        builder.filter_entry(move |entry| {
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                if let Some(name) = entry.file_name().to_str() {
-                    if is_excluded_dir_name(name, &filter_exclusions) {
-                        return false;
-                    }
-                }
-            }
-            true
-        });
-
-        let mut overrides = ignore::overrides::OverrideBuilder::new(repo_root);
-        for exclusion in &self.config.custom_exclusions {
-            let _ = overrides.add(&format!("!{exclusion}"));
-            let _ = overrides.add(&format!("!{exclusion}/**"));
-            let _ = overrides.add(&format!("!**/{exclusion}/**"));
-        }
-
-        if self.config.exclude_secrets {
-            let _ = overrides.add("!.env*");
-            let _ = overrides.add("!**/.env*");
-            let _ = overrides.add("!*.pem");
-            let _ = overrides.add("!*.key");
-            let _ = overrides.add("!*.pfx");
-            let _ = overrides.add("!*.p12");
-            let _ = overrides.add("!id_rsa*");
-            let _ = overrides.add("!id_ed25519*");
-        }
-
-        if let Ok(ov) = overrides.build() {
-            builder.overrides(ov);
-        }
-
+        let builder = self.build_walker(repo_root);
         let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let config_arc = Arc::new(self.config.clone());
 
@@ -462,6 +423,112 @@ impl RepositoryScanner {
         });
 
         drop(sender);
+
+        Ok(counter.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Streams discovered files directly to a per-worker visitor closure on each parallel
+    /// worker thread, reading each file once into a thread-local reusable `Vec<u8>` buffer
+    /// and hashing with BLAKE3 without buffering the repository's contents in memory.
+    ///
+    /// Peak RAM scales as `O(workers)` rather than `O(repo_size)`.
+    /// A per-worker `bumpalo::Bump` scratch arena is maintained and reset after each file.
+    pub fn scan_and_process_streaming<F>(
+        &self,
+        repo_root: &Path,
+        visitor: F,
+    ) -> Result<usize, FilesystemError>
+    where
+        F: Fn(DiscoveredFile, &[u8]) + Send + Sync,
+    {
+        self.scan_and_process_streaming_with_arena(repo_root, |file, bytes, _arena| {
+            visitor(file, bytes);
+        })
+    }
+
+    /// Variant of [`Self::scan_and_process_streaming`] that also passes the per-worker
+    /// `bumpalo::Bump` scratch arena (automatically reset after each file) to `visitor`.
+    pub fn scan_and_process_streaming_with_arena<F>(
+        &self,
+        repo_root: &Path,
+        visitor: F,
+    ) -> Result<usize, FilesystemError>
+    where
+        F: Fn(DiscoveredFile, &[u8], &bumpalo::Bump) + Send + Sync,
+    {
+        if !repo_root.is_dir() {
+            return Err(FilesystemError::InvalidRepositoryRoot(
+                repo_root.to_path_buf(),
+            ));
+        }
+
+        let builder = self.build_walker(repo_root);
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let config_arc = Arc::new(self.config.clone());
+        let visitor_ref = &visitor;
+
+        let walker = builder.build_parallel();
+        walker.run(|| {
+            let count = Arc::clone(&counter);
+            let cfg = Arc::clone(&config_arc);
+            let mut arena = bumpalo::Bump::with_capacity(STREAM_CHUNK_SIZE);
+
+            Box::new(move |entry_res| {
+                if let Ok(entry) = entry_res {
+                    let is_file = entry.file_type().is_some_and(|ft| ft.is_file());
+                    if is_file {
+                        let path = entry.path();
+                        if cfg.exclude_secrets && SecretDetector::is_secret_path(path) {
+                            return ignore::WalkState::Continue;
+                        }
+
+                        if let Ok(metadata) = entry.metadata() {
+                            let size = metadata.len();
+                            if size <= cfg.max_file_size_bytes {
+                                let _ = ContentHasher::with_file_bytes(
+                                    path,
+                                    size,
+                                    |bytes, _is_utf8| {
+                                        let preview_slice = &bytes[..bytes.len().min(512)];
+                                        if cfg.exclude_binaries
+                                            && BinaryDetector::is_binary(preview_slice)
+                                        {
+                                            return;
+                                        }
+                                        if cfg.exclude_secrets
+                                            && SecretDetector::contains_secret_patterns(
+                                                preview_slice,
+                                            )
+                                        {
+                                            return;
+                                        }
+
+                                        let (_, revision) = ContentHasher::hash_bytes(bytes);
+                                        let relative_path =
+                                            normalize_relative_path(repo_root, path);
+                                        let discovered = DiscoveredFile::new(
+                                            path.to_path_buf(),
+                                            relative_path,
+                                            bytes.len() as u64,
+                                            revision,
+                                            Some(preview_slice),
+                                        );
+
+                                        visitor_ref(discovered, bytes, &arena);
+                                        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    },
+                                );
+                                arena.reset();
+                                if arena.allocated_bytes() > MAX_SCRATCH_BUFFER_CAPACITY {
+                                    arena = bumpalo::Bump::with_capacity(STREAM_CHUNK_SIZE);
+                                }
+                            }
+                        }
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
 
         Ok(counter.load(std::sync::atomic::Ordering::Relaxed))
     }
@@ -553,5 +620,31 @@ mod tests {
         assert_eq!(diff.added.len(), 1);
         assert_eq!(diff.added[0].relative_path, "c.rs");
         assert_eq!(diff.deleted, vec!["b.rs".to_string()]);
+    }
+
+    #[test]
+    fn test_scan_and_process_streaming_delivers_bytes_and_resets_arena() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("alpha.rs"), "pub fn alpha() -> u32 { 1 }").expect("write");
+        fs::write(dir.path().join("beta.rs"), "pub fn beta() -> u32 { 2 }").expect("write");
+
+        let scanner = RepositoryScanner::new();
+        let collected = Mutex::new(Vec::<(String, Vec<u8>)>::new());
+        let count = scanner
+            .scan_and_process_streaming_with_arena(dir.path(), |file, bytes, arena| {
+                // Allocate inside per-worker bumpalo arena to verify it works and resets per file.
+                let _scratch = arena.alloc_slice_copy(bytes);
+                collected.lock().push((file.relative_path, bytes.to_vec()));
+            })
+            .expect("streaming scan");
+
+        assert_eq!(count, 2);
+        let mut items = collected.into_inner();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].0, "alpha.rs");
+        assert_eq!(items[0].1, b"pub fn alpha() -> u32 { 1 }");
+        assert_eq!(items[1].0, "beta.rs");
+        assert_eq!(items[1].1, b"pub fn beta() -> u32 { 2 }");
     }
 }

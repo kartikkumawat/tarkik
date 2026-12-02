@@ -1,15 +1,31 @@
 use crate::error::FilesystemError;
 use std::cell::RefCell;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use tarkik_core::RevisionId;
 
-/// Files strictly smaller than 256 KiB are read into a thread-local reusable `Vec<u8>`
-/// instead of `mmap` to avoid small-file TLB shootdowns.
+/// Files strictly smaller than 256 KiB are read into a thread-local reusable `Vec<u8>`.
 pub const SMALL_FILE_THRESHOLD_BYTES: u64 = 256 * 1024;
 
+/// Maximum capacity retained in the thread-local scratch buffer after processing a file (2 MiB).
+pub const MAX_SCRATCH_BUFFER_CAPACITY: usize = 2 * 1024 * 1024;
+
+/// Chunk size (64 KiB) used when streaming oversized files for BLAKE3 hashing.
+pub const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+
 thread_local! {
-    static SMALL_FILE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(64 * 1024));
+    static SCRATCH_FILE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(STREAM_CHUNK_SIZE));
+}
+
+struct ScratchBufGuard<'a>(&'a mut Vec<u8>);
+
+impl Drop for ScratchBufGuard<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+        if self.0.capacity() > MAX_SCRATCH_BUFFER_CAPACITY {
+            self.0.shrink_to(STREAM_CHUNK_SIZE);
+        }
+    }
 }
 
 /// High-performance BLAKE3 content hasher for Tarkik Engine.
@@ -30,38 +46,52 @@ impl ContentHasher {
         simdutf8::basic::from_utf8(data)
     }
 
-    /// Read a small file (`< 256 KiB`) into the thread-local reusable buffer and invoke `f`.
-    pub fn with_small_file_bytes<R>(
+    /// Read a file into the thread-local reusable scratch `Vec<u8>` buffer and invoke `f`.
+    ///
+    /// Clears the buffer after `f` returns and shrinks capacity back to 64 KiB if it grew
+    /// beyond 2 MiB. Never uses `mmap` on mutable repository files.
+    pub fn with_file_bytes<R>(
         path: &Path,
         size_hint: u64,
         f: impl FnOnce(&[u8], bool) -> R,
     ) -> Result<R, FilesystemError> {
-        SMALL_FILE_BUF.with(|cell| {
+        SCRATCH_FILE_BUF.with(|cell| {
             let mut buf = cell.borrow_mut();
-            buf.clear();
-            let reserve = (size_hint as usize).min(SMALL_FILE_THRESHOLD_BYTES as usize);
-            if buf.capacity() < reserve {
-                buf.reserve(reserve);
+            let guard = ScratchBufGuard(&mut buf);
+            guard.0.clear();
+
+            let reserve = (size_hint as usize).min(MAX_SCRATCH_BUFFER_CAPACITY);
+            if guard.0.capacity() < reserve {
+                guard.0.reserve(reserve - guard.0.len());
             }
 
             let mut file = std::fs::File::open(path).map_err(|e| FilesystemError::Io {
                 path: path.to_path_buf(),
                 source: e,
             })?;
-            file.read_to_end(&mut buf)
-                .map_err(|e| FilesystemError::Io {
-                    path: path.to_path_buf(),
-                    source: e,
-                })?;
+            file.read_to_end(guard.0).map_err(|e| FilesystemError::Io {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
 
-            let is_utf8 = simdutf8::basic::from_utf8(&buf).is_ok();
-            Ok(f(&buf, is_utf8))
+            let is_utf8 = simdutf8::basic::from_utf8(guard.0).is_ok();
+            Ok(f(guard.0, is_utf8))
         })
     }
 
-    /// Hash a file on disk:
-    /// - `< 256 KiB`: reads into a thread-local reusable `Vec<u8>` + `simdutf8` + `blake3::Hasher::update`
-    /// - `>= 256 KiB`: uses zero-copy `mmap` (`blake3::Hasher::update_mmap`) with `read` fallback.
+    /// Read a small file into the thread-local reusable buffer and invoke `f`.
+    #[inline]
+    pub fn with_small_file_bytes<R>(
+        path: &Path,
+        size_hint: u64,
+        f: impl FnOnce(&[u8], bool) -> R,
+    ) -> Result<R, FilesystemError> {
+        Self::with_file_bytes(path, size_hint, f)
+    }
+
+    /// Hash a file on disk using BLAKE3 without `mmap`:
+    /// - `<= 2 MiB`: reads into a thread-local reusable `Vec<u8>` scratch buffer
+    /// - `> 2 MiB`: streams in 64 KiB chunks into `blake3::Hasher`
     pub fn hash_file(path: &Path) -> Result<(blake3::Hash, RevisionId), FilesystemError> {
         let meta = std::fs::metadata(path).map_err(|e| FilesystemError::Io {
             path: path.to_path_buf(),
@@ -69,33 +99,36 @@ impl ContentHasher {
         })?;
         let size = meta.len();
 
-        if size < SMALL_FILE_THRESHOLD_BYTES {
-            return Self::with_small_file_bytes(path, size, |bytes, _is_utf8| {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(bytes);
-                let hash = hasher.finalize();
-                let rev = RevisionId::from_blake3(&hash);
-                (hash, rev)
-            });
+        if size <= MAX_SCRATCH_BUFFER_CAPACITY as u64 {
+            return Self::with_file_bytes(path, size, |bytes, _is_utf8| Self::hash_bytes(bytes));
         }
 
+        let mut file = std::fs::File::open(path).map_err(|e| FilesystemError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
         let mut hasher = blake3::Hasher::new();
-        match hasher.update_mmap(path) {
-            Ok(_) => {
-                let hash = hasher.finalize();
-                let rev = RevisionId::from_blake3(&hash);
-                Ok((hash, rev))
-            }
-            Err(_) => {
-                let bytes = std::fs::read(path).map_err(|e| FilesystemError::Io {
-                    path: path.to_path_buf(),
-                    source: e,
-                })?;
-                let hash = blake3::hash(&bytes);
-                let rev = RevisionId::from_blake3(&hash);
-                Ok((hash, rev))
+        let mut chunk = [0u8; STREAM_CHUNK_SIZE];
+
+        loop {
+            match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&chunk[..n]);
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(FilesystemError::Io {
+                        path: path.to_path_buf(),
+                        source: e,
+                    });
+                }
             }
         }
+
+        let hash = hasher.finalize();
+        let rev = RevisionId::from_blake3(&hash);
+        Ok((hash, rev))
     }
 }
 
@@ -114,8 +147,8 @@ mod tests {
     }
 
     #[test]
-    fn test_hash_file_small_and_large() {
-        // Small file (< 256 KiB) -> thread-local read() path
+    fn test_hash_file_small_medium_and_oversized() {
+        // Small file (< 256 KiB) -> thread-local scratch buffer
         let mut small = NamedTempFile::new().expect("temp small file");
         let small_bytes = b"fn test_file() {}";
         small.write_all(small_bytes).expect("write small");
@@ -125,9 +158,19 @@ mod tests {
         assert_eq!(hash, mem_hash);
         assert_eq!(rev, mem_rev);
 
-        // Large file (>= 256 KiB) -> mmap path
+        // Medium file (>= 256 KiB, <= 2 MiB) -> thread-local scratch buffer
+        let mut medium = NamedTempFile::new().expect("temp medium file");
+        let medium_bytes = vec![b'a'; (SMALL_FILE_THRESHOLD_BYTES as usize) + 1024];
+        medium.write_all(&medium_bytes).expect("write medium");
+
+        let (m_hash, m_rev) = ContentHasher::hash_file(medium.path()).expect("hash medium file");
+        let (m_mem_hash, m_mem_rev) = ContentHasher::hash_bytes(&medium_bytes);
+        assert_eq!(m_hash, m_mem_hash);
+        assert_eq!(m_rev, m_mem_rev);
+
+        // Oversized file (> 2 MiB) -> 64 KiB chunked streaming path
         let mut large = NamedTempFile::new().expect("temp large file");
-        let large_bytes = vec![b'a'; (SMALL_FILE_THRESHOLD_BYTES as usize) + 1024];
+        let large_bytes = vec![b'z'; MAX_SCRATCH_BUFFER_CAPACITY + 4096];
         large.write_all(&large_bytes).expect("write large");
 
         let (l_hash, l_rev) = ContentHasher::hash_file(large.path()).expect("hash large file");
@@ -138,7 +181,10 @@ mod tests {
 
     #[test]
     fn test_validate_utf8() {
-        assert_eq!(ContentHasher::validate_utf8(b"hello world"), Ok("hello world"));
+        assert_eq!(
+            ContentHasher::validate_utf8(b"hello world"),
+            Ok("hello world")
+        );
         assert!(ContentHasher::validate_utf8(&[0xFF, 0xFE]).is_err());
     }
 }

@@ -56,8 +56,17 @@ impl GraphDelta {
 
     /// Serializes and compresses this delta using Zstandard.
     pub fn to_compressed_bytes(&self) -> StorageResult<Vec<u8>> {
+        let (compressed, _) = self.to_compressed_bytes_with_uncompressed_len()?;
+        Ok(compressed)
+    }
+
+    /// Serializes and compresses this delta using Zstandard, returning `(compressed, uncompressed_len)`
+    /// in a single serialization pass.
+    pub fn to_compressed_bytes_with_uncompressed_len(&self) -> StorageResult<(Vec<u8>, usize)> {
         let json_bytes = serde_json::to_vec(self)?;
-        compress(&json_bytes, DEFAULT_COMPRESSION_LEVEL)
+        let uncompressed_len = json_bytes.len();
+        let compressed = compress(&json_bytes, DEFAULT_COMPRESSION_LEVEL)?;
+        Ok((compressed, uncompressed_len))
     }
 
     /// Decompresses and deserializes a `GraphDelta` from Zstandard-compressed bytes.

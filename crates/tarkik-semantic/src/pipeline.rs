@@ -4,17 +4,16 @@
 //! Phase 2 multi-core Tree-sitter parsing & declaration extraction, and
 //! Phase 3 lexical scope trees, symbol table indexing, and reference resolution.
 
-use std::fs;
+use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::bounded;
 use parking_lot::Mutex;
 use rayon::prelude::*;
-use tarkik_core::{Confidence, FileId, RevisionId, StringInterner};
-use tarkik_filesystem::{DiscoveredFile, RepositoryScanner, ScannerConfig};
+use tarkik_core::{ColdStringTable, Confidence, FileId, RevisionId, StringInterner};
+use tarkik_filesystem::{ContentHasher, RepositoryScanner, ScannerConfig};
 use tarkik_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
 use tarkik_parser::{count_source_lines, ParserPool};
 
@@ -181,12 +180,52 @@ impl SemanticPipeline {
         FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// Freezes all interned strings into a versioned `cold_<rev>.bin` table in `cold_dir`,
+    /// memory-maps it, remaps `SymbolTable` string IDs to the cold tier, swaps the new
+    /// `ColdStringTable` into `StringInterner` (marking any prior generation superseded),
+    /// and evicts cold symbol metadata (`signature`, `docstring`, full `Span`).
+    pub fn freeze_and_evict_cold(
+        &mut self,
+        cold_dir: &Path,
+        revision: impl fmt::Display,
+    ) -> std::io::Result<Arc<ColdStringTable>> {
+        let cold_bytes = self.interner.freeze_cold_bytes();
+        let cold_path = ColdStringTable::write_versioned_file(cold_dir, revision, &cold_bytes)?;
+        let cold_table = Arc::new(ColdStringTable::from_file(&cold_path)?);
+        let new_interner = Arc::new(StringInterner::with_cold_table(Arc::clone(&cold_table)));
+
+        // Remap hot/old StringIds in SymbolTable to the new lexicographical ColdStringTable IDs
+        // before dropping/swapping the old interner.
+        self.symbol_table.remap_string_ids(|old_id| {
+            let s = self.interner.resolve_cow(old_id)?;
+            new_interner.lookup(s.as_ref())
+        });
+
+        // Swap the cold table into the active interner, marking any prior generation superseded.
+        if let Some(old_cold) = self.interner.cold_table() {
+            old_cold.mark_superseded();
+        }
+        if let Some(interner_mut) = Arc::get_mut(&mut self.interner) {
+            interner_mut.swap_cold_table(Arc::clone(&cold_table));
+        } else {
+            self.interner = Arc::clone(&new_interner);
+            self.analyzer = Arc::new(SemanticAnalyzer::new(
+                Arc::clone(&self.symbol_table),
+                new_interner,
+            ));
+        }
+
+        self.symbol_table.evict_cold_metadata();
+        Ok(cold_table)
+    }
+
     /// Executes end-to-end multi-phase ingestion on a target repository root path.
     ///
     /// Pipeline Flow:
-    /// 1. Phase 1 background file scanner streams discovered files into a bounded channel.
-    /// 2. Phase 2 & 3.1: Rayon workers concurrently parse ASTs and register symbols in `SymbolTable`.
-    /// 3. Phase 3.2: Parallel Rayon workers resolve all cross-file references across the repository.
+    /// 1. Phase 1 + Phase 2 + Phase 3.1: `scan_and_process_streaming_with_arena` reads each file
+    ///    once into a thread-local `Vec<u8>`, hashes with BLAKE3, and streams `(DiscoveredFile, &[u8], &Bump)`
+    ///    directly to Tree-sitter parsing and `SymbolTable` registration (peak RAM `O(workers)`).
+    /// 2. Phase 3.2: Parallel Rayon workers resolve all cross-file references across the repository.
     pub fn ingest_repository(&self, repo_root: &Path) -> SemanticResult<SemanticIngestionSummary> {
         if !repo_root.is_dir() {
             return Err(SemanticError::ResolutionError(format!(
@@ -196,83 +235,43 @@ impl SemanticPipeline {
         }
 
         let total_start = Instant::now();
-        let (tx, rx) = bounded::<DiscoveredFile>(512);
-
-        let scanner = self.scanner.clone();
-        let root_buf = repo_root.to_path_buf();
-
-        // Phase 1: Background streaming scanner
-        let scan_start = Instant::now();
-        let scan_handle =
-            std::thread::spawn(move || scanner.scan_repository_streaming(&root_buf, tx));
-
-        // Phase 2 + Phase 3.1: Concurrent Streaming Parse & Symbol Registration
         let parse_start = Instant::now();
         let shared_results = Mutex::new(Vec::new());
-        let num_workers = rayon::current_num_threads().max(1);
 
-        rayon::scope(|s| {
-            for _ in 0..num_workers {
-                let rx = rx.clone();
-                let shared_results = &shared_results;
-                let registry = &self.registry;
-                let pool = &self.pool;
-                let analyzer = &self.analyzer;
+        let total_scanned = self
+            .scanner
+            .scan_and_process_streaming_with_arena(repo_root, |discovered, bytes, _arena| {
+                let Some(adapter) = self.registry.get_for_path(&discovered.absolute_path) else {
+                    return;
+                };
+                let lang = adapter.language();
+                let Ok(source) = ContentHasher::validate_utf8(bytes) else {
+                    return;
+                };
+                let Ok(parsed) = self.pool.parse_source(lang, source) else {
+                    return;
+                };
 
-                s.spawn(move |_| {
-                    let mut local_batch = Vec::with_capacity(64);
+                let line_count = count_source_lines(source);
+                let file_id = self.next_file_id();
 
-                    while let Ok(discovered) = rx.recv() {
-                        let full_path = repo_root.join(&discovered.relative_path);
-                        if let Some(adapter) = registry.get_for_path(&full_path) {
-                            let lang = adapter.language();
-
-                            // Read source with pre-allocated capacity
-                            if let Ok(source) = fs::read_to_string(&full_path) {
-                                if let Ok(parsed) = pool.parse_source(lang, &source) {
-                                    let line_count = count_source_lines(&source);
-                                    let file_id = self.next_file_id();
-
-                                    // Build scope tree, register symbols, and extract AST references
-                                    if let Ok(semantic) =
-                                        analyzer.analyze_file(file_id, &parsed, source.as_bytes())
-                                    {
-                                        let report = ProcessedFileReport {
-                                            relative_path: discovered.relative_path,
-                                            revision: discovered.revision,
-                                            language: lang,
-                                            size_bytes: discovered.size_bytes,
-                                            line_count,
-                                            semantic,
-                                            imports: parsed.imports,
-                                            syntax_errors_count: parsed.syntax_errors.len(),
-                                        };
-
-                                        local_batch.push(report);
-                                        if local_batch.len() >= 64 {
-                                            let mut guard = shared_results.lock();
-                                            guard.append(&mut local_batch);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !local_batch.is_empty() {
-                        let mut guard = shared_results.lock();
-                        guard.append(&mut local_batch);
-                    }
-                });
-            }
-        });
-
-        let total_scanned = scan_handle
-            .join()
-            .map_err(|_| SemanticError::ResolutionError("Scanner thread panicked".to_string()))?
+                if let Ok(semantic) = self.analyzer.analyze_file(file_id, &parsed, bytes) {
+                    let report = ProcessedFileReport {
+                        relative_path: discovered.relative_path,
+                        revision: discovered.revision,
+                        language: lang,
+                        size_bytes: discovered.size_bytes,
+                        line_count,
+                        semantic,
+                        imports: parsed.imports,
+                        syntax_errors_count: parsed.syntax_errors.len(),
+                    };
+                    shared_results.lock().push(report);
+                }
+            })
             .map_err(|e| SemanticError::ResolutionError(e.to_string()))?;
 
-        let scan_duration = scan_start.elapsed();
+        let scan_duration = parse_start.elapsed();
         let parse_duration = parse_start.elapsed();
         let mut processed_files = shared_results.into_inner();
 
@@ -359,5 +358,53 @@ impl SemanticPipeline {
             resolution_duration,
             total_duration: total_start.elapsed(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_pipeline_streaming_ingest_and_cold_freeze_evict() {
+        let dir = tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "/// Computes sum.\npub fn compute_sum(a: i32, b: i32) -> i32 { a + b }\n",
+        )
+        .expect("write");
+
+        let registry = Arc::new(LanguageRegistry::new());
+        let mut pipeline = SemanticPipeline::new(registry);
+        let summary = pipeline.ingest_repository(dir.path()).expect("ingest");
+        assert_eq!(summary.source_files_analyzed, 1);
+        assert!(pipeline.symbol_table().len() >= 1);
+        assert!(pipeline.symbol_table().cold_extras_len() >= 1);
+
+        let cold_dir = dir.path().join(".tarkik");
+        let cold_v1 = pipeline
+            .freeze_and_evict_cold(&cold_dir, 1)
+            .expect("freeze v1");
+        assert!(cold_dir.join("cold_1.bin").exists());
+        assert_eq!(pipeline.symbol_table().cold_extras_len(), 0);
+
+        // Verify SymbolHotRecord string IDs were remapped to the cold table
+        let mut found = false;
+        pipeline.symbol_table().for_each_hot(|hot| {
+            assert!(hot.name_id().is_cold());
+            if pipeline.interner().resolve_cow(hot.name_id()).as_deref() == Some("compute_sum") {
+                found = true;
+            }
+        });
+        assert!(found);
+        assert!(cold_v1.binary_search("compute_sum").is_some());
+
+        // Freeze a second generation and verify the first is marked superseded
+        let _cold_v2 = pipeline
+            .freeze_and_evict_cold(&cold_dir, 2)
+            .expect("freeze v2");
+        assert!(cold_v1.is_superseded());
+        assert!(cold_dir.join("cold_2.bin").exists());
     }
 }

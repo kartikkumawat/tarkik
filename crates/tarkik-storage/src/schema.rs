@@ -80,10 +80,10 @@ CREATE TABLE IF NOT EXISTS edges (
 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id, source_id, relationship);
 CREATE INDEX IF NOT EXISTS idx_edges_revision ON edges(revision_id);
 
--- Compressed full graph checkpoints (Zstandard)
+-- Snapshot metadata & disk path pointers (payloads stored out-of-line, not as SQLite BLOBs)
 CREATE TABLE IF NOT EXISTS snapshots (
     revision_id TEXT PRIMARY KEY REFERENCES revisions(revision_id) ON DELETE CASCADE,
-    compressed_graph BLOB NOT NULL,
+    snapshot_path TEXT NOT NULL DEFAULT '',
     uncompressed_size INTEGER NOT NULL,
     compressed_size INTEGER NOT NULL,
     node_count INTEGER NOT NULL,
@@ -146,30 +146,36 @@ CREATE TRIGGER IF NOT EXISTS symbols_au AFTER UPDATE ON symbols BEGIN
 END;
 "#;
 
-/// Configures SQLite writer connection pragmas (<= 2 MB writer cache, WAL, NORMAL sync).
+/// Configures SQLite writer connection pragmas (tier-scaled cache, WAL, NORMAL sync, incremental auto-vacuum).
 pub fn configure_sqlite_pragmas(conn: &Connection) -> StorageResult<()> {
-    conn.execute_batch(
-        r#"
+    let cache_kib = tarkik_core::AdaptiveConfig::from_tier(tarkik_core::ResourceTier::global())
+        .sqlite_cache_kib;
+    let cache_kib = if cache_kib == 0 { 16384 } else { cache_kib };
+    let pragmas = format!(
+        "
+        PRAGMA auto_vacuum = INCREMENTAL;
         PRAGMA page_size = 8192;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 5000;
         PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -2000;
+        PRAGMA cache_size = -{cache_kib};
         PRAGMA wal_autocheckpoint = 1000;
-        PRAGMA journal_size_limit = 67108864;
-        "#,
-    )?;
+        PRAGMA journal_size_limit = 16777216;
+        "
+    );
+    conn.execute_batch(&pragmas)?;
     Ok(())
 }
 
-/// Configures pooled `SQLITE_OPEN_READ_ONLY` reader connection pragmas (<= 1 MB each).
+/// Configures pooled `SQLITE_OPEN_READ_ONLY` reader connection pragmas (4 MiB cache, query_only, FK on).
 pub fn configure_sqlite_reader_pragmas(conn: &Connection) -> StorageResult<()> {
     conn.execute_batch(
         r#"
         PRAGMA query_only = ON;
-        PRAGMA cache_size = -1000;
+        PRAGMA foreign_keys = ON;
+        PRAGMA cache_size = -4096;
         PRAGMA busy_timeout = 5000;
         "#,
     )?;

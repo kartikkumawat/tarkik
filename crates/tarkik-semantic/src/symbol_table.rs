@@ -371,6 +371,31 @@ impl SymbolTable {
         inner.cold_extras.shrink_to_fit();
     }
 
+    /// Returns the number of entries currently held in `cold_extras`.
+    pub fn cold_extras_len(&self) -> usize {
+        self.inner.read().cold_extras.len()
+    }
+
+    /// Remaps `name` and `qualified_name` `StringId`s across all live `SymbolHotRecord`s,
+    /// keeping hot records consistent when freezing/swapping a versioned `ColdStringTable`.
+    pub fn remap_string_ids<F>(&self, mut remap: F)
+    where
+        F: FnMut(StringId) -> Option<StringId>,
+    {
+        let mut inner = self.inner.write();
+        for hot in &mut inner.records {
+            if hot.is_deleted() {
+                continue;
+            }
+            if let Some(new_name) = remap(hot.name_id()) {
+                hot.name = new_name.as_u32();
+            }
+            if let Some(new_qname) = remap(hot.qualified_name_id()) {
+                hot.qualified_name = new_qname.as_u32();
+            }
+        }
+    }
+
     /// Retrieves a copy of the 32-byte `SymbolHotRecord` by its `SymbolId`.
     pub fn get_hot(&self, id: SymbolId) -> Option<SymbolHotRecord> {
         let inner = self.inner.read();

@@ -1,10 +1,14 @@
 //! Primary SQLite storage engine managing persistent graphs, snapshots, and deltas.
 
+use foldhash::{HashMap, HashSet};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use tarkik_core::{FileId, SymbolId};
 use tarkik_graph::TarkikGraph;
@@ -25,6 +29,19 @@ use crate::snapshot::{SnapshotEngine, SnapshotMetadata};
 
 /// Number of pooled `SQLITE_OPEN_READ_ONLY` reader connections for on-disk WAL databases.
 const READ_POOL_SIZE: usize = 2;
+
+/// Bounded capacity of the dedicated SQLite writer command channel.
+const WRITER_CHANNEL_CAPACITY: usize = 64;
+
+/// Commands dispatched to the dedicated SQLite writer thread.
+enum WriteCmd {
+    /// Execute a write closure on the single writer connection.
+    Exec(Box<dyn FnOnce(&mut Connection) + Send>),
+    /// Flush barrier: acknowledges once all prior queued writes have completed.
+    Flush(SyncSender<()>),
+    /// Shutdown signal: runs `PRAGMA wal_checkpoint(TRUNCATE)` (ignoring `SQLITE_BUSY`) and exits.
+    ShutdownAndCheckpoint,
+}
 
 /// Search result returned by SQLite FTS5 / `COLLATE NOCASE` prefix search.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,19 +82,160 @@ pub fn nocase_upper_bound(prefix: &str) -> Option<String> {
     None
 }
 
-/// Thread-safe persistence engine managing SQLite WAL transactions, pooled readers, snapshots, and deltas.
+/// Best-effort free disk space check for `auto_vacuum` migration safety.
+fn available_disk_bytes(path: &Path) -> Option<u64> {
+    let target_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(path);
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("df")
+            .arg("-Pk")
+            .arg(target_dir)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let data_line = stdout.lines().nth(1)?;
+        let avail_kib: u64 = data_line.split_whitespace().nth(3)?.parse().ok()?;
+        return Some(avail_kib.saturating_mul(1024));
+    }
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "dir", "/-C"])
+            .arg(target_dir)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines().rev() {
+            if line.contains("bytes free") {
+                let digits: String = line.chars().take_while(|c| !c.is_alphabetic()).collect();
+                let cleaned: String = digits.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(bytes) = cleaned.parse::<u64>() {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = target_dir;
+        None
+    }
+}
+
+/// Runs one-time non-fatal `auto_vacuum = INCREMENTAL; VACUUM;` on existing legacy DBs
+/// when `auto_vacuum == 0` and `page_count > 0`, provided free disk >= 2.5x `db_size`.
+fn maybe_migrate_auto_vacuum(conn: &Connection, db_path: &Path) {
+    let auto_vacuum: i64 = conn
+        .query_row("PRAGMA auto_vacuum;", [], |r| r.get(0))
+        .unwrap_or(-1);
+    let page_count: i64 = conn
+        .query_row("PRAGMA page_count;", [], |r| r.get(0))
+        .unwrap_or(0);
+
+    if auto_vacuum != 0 || page_count <= 0 {
+        return;
+    }
+
+    let db_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let required_free = db_size.saturating_mul(5) / 2; // 2.5x db_size
+
+    match available_disk_bytes(db_path) {
+        Some(free) if free >= required_free => {
+            if let Err(err) = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;") {
+                eprintln!(
+                    "tarkik-storage: deferring auto_vacuum migration for {}: {err}",
+                    db_path.display()
+                );
+            }
+        }
+        Some(free) => {
+            eprintln!(
+                "tarkik-storage: deferring auto_vacuum migration for {} (free {} < required {})",
+                db_path.display(),
+                free,
+                required_free
+            );
+        }
+        None => {
+            eprintln!(
+                "tarkik-storage: deferring auto_vacuum migration for {} (free disk unknown)",
+                db_path.display()
+            );
+        }
+    }
+}
+
+/// Inner state of [`StorageEngine`], owned via `Arc` so [`Drop`] runs only on final reference drop.
+struct StorageEngineInner {
+    writer_tx: Mutex<Option<SyncSender<WriteCmd>>>,
+    writer_handle: Mutex<Option<JoinHandle<()>>>,
+    readers: Mutex<Vec<Mutex<Connection>>>,
+    reader_cursor: AtomicUsize,
+    db_path: Option<PathBuf>,
+    quota_config: Mutex<StorageQuotaConfig>,
+    in_memory_snapshots: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl Drop for StorageEngineInner {
+    fn drop(&mut self) {
+        // 1) Clear/drop pooled reader connections first so no reader holds WAL locks.
+        self.readers.lock().clear();
+
+        // 2) Send ShutdownAndCheckpoint so the writer executes PRAGMA wal_checkpoint(TRUNCATE)
+        //    on its open writer connection (ignoring SQLITE_BUSY) and exits.
+        if let Some(tx) = self.writer_tx.lock().take() {
+            let _ = tx.send(WriteCmd::ShutdownAndCheckpoint);
+        }
+
+        // 3) Join the dedicated writer thread.
+        if let Some(handle) = self.writer_handle.lock().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Thread-safe persistence engine managing a dedicated SQLite WAL writer thread,
+/// pooled `SQLITE_OPEN_READ_ONLY` readers, out-of-line snapshots, and deltas.
 #[derive(Clone)]
 pub struct StorageEngine {
-    conn: Arc<Mutex<Connection>>,
-    readers: Arc<Vec<Mutex<Connection>>>,
-    reader_cursor: Arc<AtomicUsize>,
-    db_path: Option<PathBuf>,
-    quota_config: StorageQuotaConfig,
+    inner: Arc<StorageEngineInner>,
 }
 
 impl StorageEngine {
-    /// Opens an on-disk SQLite database configured in WAL mode.
-    /// Opens an on-disk SQLite database configured in WAL mode with pooled `SQLITE_OPEN_READ_ONLY` readers.
+    fn spawn_writer_thread(mut conn: Connection) -> (SyncSender<WriteCmd>, JoinHandle<()>) {
+        let (tx, rx) = sync_channel::<WriteCmd>(WRITER_CHANNEL_CAPACITY);
+        let handle = std::thread::Builder::new()
+            .name("tarkik-sqlite-writer".to_string())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        WriteCmd::Exec(task) => task(&mut conn),
+                        WriteCmd::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                        WriteCmd::ShutdownAndCheckpoint => {
+                            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                            break;
+                        }
+                    }
+                }
+            })
+            .expect("failed to spawn tarkik-sqlite-writer thread");
+        (tx, handle)
+    }
+
+    /// Opens an on-disk SQLite database configured in WAL mode with pooled `SQLITE_OPEN_READ_ONLY` readers
+    /// and a dedicated writer thread.
     pub fn open<P: AsRef<Path>>(path: P) -> StorageResult<Self> {
         let p = path.as_ref();
         if let Some(parent) = p.parent() {
@@ -85,6 +243,8 @@ impl StorageEngine {
         }
 
         let conn = Connection::open(p)?;
+        // Check auto_vacuum & page_count on the single writer connection BEFORE opening readers or spawning writer thread.
+        maybe_migrate_auto_vacuum(&conn, p);
         initialize_schema(&conn)?;
 
         let mut readers = Vec::with_capacity(READ_POOL_SIZE);
@@ -97,12 +257,18 @@ impl StorageEngine {
             readers.push(Mutex::new(r));
         }
 
+        let (writer_tx, writer_handle) = Self::spawn_writer_thread(conn);
+
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-            readers: Arc::new(readers),
-            reader_cursor: Arc::new(AtomicUsize::new(0)),
-            db_path: Some(p.to_path_buf()),
-            quota_config: StorageQuotaConfig::default(),
+            inner: Arc::new(StorageEngineInner {
+                writer_tx: Mutex::new(Some(writer_tx)),
+                writer_handle: Mutex::new(Some(writer_handle)),
+                readers: Mutex::new(readers),
+                reader_cursor: AtomicUsize::new(0),
+                db_path: Some(p.to_path_buf()),
+                quota_config: Mutex::new(StorageQuotaConfig::default()),
+                in_memory_snapshots: Mutex::new(HashMap::default()),
+            }),
         })
     }
 
@@ -111,33 +277,87 @@ impl StorageEngine {
         let conn = Connection::open_in_memory()?;
         initialize_schema(&conn)?;
 
+        let (writer_tx, writer_handle) = Self::spawn_writer_thread(conn);
+
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-            readers: Arc::new(Vec::new()),
-            reader_cursor: Arc::new(AtomicUsize::new(0)),
-            db_path: None,
-            quota_config: StorageQuotaConfig::default(),
+            inner: Arc::new(StorageEngineInner {
+                writer_tx: Mutex::new(Some(writer_tx)),
+                writer_handle: Mutex::new(Some(writer_handle)),
+                readers: Mutex::new(Vec::new()),
+                reader_cursor: AtomicUsize::new(0),
+                db_path: None,
+                quota_config: Mutex::new(StorageQuotaConfig::default()),
+                in_memory_snapshots: Mutex::new(HashMap::default()),
+            }),
         })
+    }
+
+    /// Executes a write closure synchronously on the dedicated writer thread,
+    /// waiting on a bounded(1) ack channel for read-your-writes consistency.
+    ///
+    /// # Lock-Order Invariant
+    /// Never hold an external `RwLock` (or `Mutex`) across a write/flush wait, as the
+    /// writer thread or concurrent readers may contend on shared locks.
+    fn exec_write<F, T>(&self, f: F) -> StorageResult<T>
+    where
+        F: FnOnce(&mut Connection) -> StorageResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (ack_tx, ack_rx) = sync_channel::<StorageResult<T>>(1);
+        let cmd = WriteCmd::Exec(Box::new(move |conn| {
+            let res = f(conn);
+            let _ = ack_tx.send(res);
+        }));
+
+        let tx_opt = self.inner.writer_tx.lock().clone();
+        let tx = tx_opt.ok_or_else(|| {
+            StorageError::InvalidState("SQLite writer thread is shut down".to_string())
+        })?;
+        tx.send(cmd)
+            .map_err(|_| StorageError::InvalidState("SQLite writer channel closed".to_string()))?;
+
+        ack_rx.recv().map_err(|_| {
+            StorageError::InvalidState("SQLite writer ack channel closed".to_string())
+        })?
+    }
+
+    /// Blocks until all previously queued write commands have completed on the writer thread.
+    ///
+    /// # Lock-Order Invariant
+    /// Never hold an external `RwLock` (or `Mutex`) across a `flush()` wait.
+    pub fn flush(&self) -> StorageResult<()> {
+        let (ack_tx, ack_rx) = sync_channel::<()>(1);
+        let tx_opt = self.inner.writer_tx.lock().clone();
+        let tx = tx_opt.ok_or_else(|| {
+            StorageError::InvalidState("SQLite writer thread is shut down".to_string())
+        })?;
+        tx.send(WriteCmd::Flush(ack_tx))
+            .map_err(|_| StorageError::InvalidState("SQLite writer channel closed".to_string()))?;
+        ack_rx
+            .recv()
+            .map_err(|_| StorageError::InvalidState("SQLite writer flush ack closed".to_string()))
     }
 
     /// Executes a read-only closure against a pooled reader connection (or the writer for in-memory DBs).
     fn with_reader<F, T>(&self, f: F) -> StorageResult<T>
     where
-        F: FnOnce(&Connection) -> StorageResult<T>,
+        F: FnOnce(&Connection) -> StorageResult<T> + Send + 'static,
+        T: Send + 'static,
     {
-        if self.readers.is_empty() {
-            let conn = self.conn.lock();
-            f(&conn)
+        let readers = self.inner.readers.lock();
+        if readers.is_empty() {
+            drop(readers);
+            self.exec_write(|conn| f(conn))
         } else {
-            let idx = self.reader_cursor.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-            let conn = self.readers[idx].lock();
+            let idx = self.inner.reader_cursor.fetch_add(1, Ordering::Relaxed) % readers.len();
+            let conn = readers[idx].lock();
             f(&conn)
         }
     }
 
     /// Updates the storage quota configuration.
     pub fn set_quota_config(&mut self, config: StorageQuotaConfig) {
-        self.quota_config = config;
+        *self.inner.quota_config.lock() = config;
     }
 
     // --- Revision Management ---
@@ -151,87 +371,134 @@ impl StorageEngine {
         message: Option<&str>,
         is_checkpoint: bool,
     ) -> StorageResult<()> {
-        let conn = self.conn.lock();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let revision_id = revision_id.to_string();
+        let parent_id = parent_id.map(str::to_string);
+        let commit_hash = commit_hash.map(str::to_string);
+        let message = message.map(str::to_string);
 
-        conn.execute(
-            r#"
-            INSERT INTO revisions (revision_id, parent_revision_id, commit_hash, timestamp, message, is_checkpoint)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            ON CONFLICT(revision_id) DO UPDATE SET
-                parent_revision_id = excluded.parent_revision_id,
-                commit_hash = excluded.commit_hash,
-                message = excluded.message,
-                is_checkpoint = excluded.is_checkpoint
-            "#,
-            params![revision_id, parent_id, commit_hash, now, message, is_checkpoint as i32],
-        )?;
+        self.exec_write(move |conn| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
 
-        Ok(())
+            conn.execute(
+                r#"
+                INSERT INTO revisions (revision_id, parent_revision_id, commit_hash, timestamp, message, is_checkpoint)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT(revision_id) DO UPDATE SET
+                    parent_revision_id = excluded.parent_revision_id,
+                    commit_hash = excluded.commit_hash,
+                    message = excluded.message,
+                    is_checkpoint = excluded.is_checkpoint
+                "#,
+                params![revision_id, parent_id, commit_hash, now, message, is_checkpoint as i32],
+            )?;
+
+            Ok(())
+        })
     }
 
     // --- Snapshot Management ---
 
-    /// Persists a full compressed checkpoint snapshot of the specified `TarkikGraph`.
+    /// Persists a full compressed checkpoint snapshot out-of-line (disk file or in-memory store),
+    /// storing only lightweight revision metadata and the path pointer in SQLite.
     pub fn save_snapshot(
         &self,
         revision_id: &str,
         graph: &TarkikGraph,
     ) -> StorageResult<SnapshotMetadata> {
         let (compressed, meta) = SnapshotEngine::create_snapshot(revision_id, graph)?;
-        let conn = self.conn.lock();
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let snapshot_path = if let Some(db_path) = &self.inner.db_path {
+            let snap_dir = db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .join("snapshots");
+            std::fs::create_dir_all(&snap_dir)?;
+            let rev_hash = blake3::hash(meta.revision_id.as_bytes()).to_hex();
+            let target = snap_dir.join(format!("snap_{rev_hash}.zst"));
+            let tmp = snap_dir.join(format!("snap_{rev_hash}.zst.tmp.{}", std::process::id()));
+            {
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(&compressed)?;
+                f.sync_all()?;
+            }
+            std::fs::rename(&tmp, &target)?;
+            target.to_string_lossy().into_owned()
+        } else {
+            self.inner
+                .in_memory_snapshots
+                .lock()
+                .insert(meta.revision_id.clone(), compressed);
+            "memory://".to_string()
+        };
 
-        conn.execute(
-            "INSERT OR IGNORE INTO revisions (revision_id, timestamp, is_checkpoint) VALUES (?1, ?2, 1)",
-            params![meta.revision_id, now as i64],
-        )?;
+        let meta_clone = meta.clone();
+        self.exec_write(move |conn| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
 
-        conn.execute(
-            r#"
-            INSERT INTO snapshots (revision_id, compressed_graph, uncompressed_size, compressed_size, node_count, edge_count, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            ON CONFLICT(revision_id) DO UPDATE SET
-                compressed_graph = excluded.compressed_graph,
-                uncompressed_size = excluded.uncompressed_size,
-                compressed_size = excluded.compressed_size,
-                node_count = excluded.node_count,
-                edge_count = excluded.edge_count,
-                created_at = excluded.created_at
-            "#,
-            params![
-                meta.revision_id,
-                compressed,
-                meta.uncompressed_size as i64,
-                meta.compressed_size as i64,
-                meta.node_count as i64,
-                meta.edge_count as i64,
-                meta.created_at as i64,
-            ],
-        )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO revisions (revision_id, timestamp, is_checkpoint) VALUES (?1, ?2, 1)",
+                params![meta_clone.revision_id, now as i64],
+            )?;
+
+            conn.execute(
+                r#"
+                INSERT INTO snapshots (revision_id, snapshot_path, uncompressed_size, compressed_size, node_count, edge_count, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ON CONFLICT(revision_id) DO UPDATE SET
+                    snapshot_path = excluded.snapshot_path,
+                    uncompressed_size = excluded.uncompressed_size,
+                    compressed_size = excluded.compressed_size,
+                    node_count = excluded.node_count,
+                    edge_count = excluded.edge_count,
+                    created_at = excluded.created_at
+                "#,
+                params![
+                    meta_clone.revision_id,
+                    snapshot_path,
+                    meta_clone.uncompressed_size as i64,
+                    meta_clone.compressed_size as i64,
+                    meta_clone.node_count as i64,
+                    meta_clone.edge_count as i64,
+                    meta_clone.created_at as i64,
+                ],
+            )?;
+
+            Ok(())
+        })?;
 
         Ok(meta)
     }
 
-    /// Loads and restores a complete `TarkikGraph` from a compressed checkpoint snapshot.
+    /// Loads and restores a complete `TarkikGraph` from an out-of-line checkpoint snapshot.
     pub fn load_snapshot(&self, revision_id: &str) -> StorageResult<TarkikGraph> {
-        let conn = self.conn.lock();
-        let mut stmt =
-            conn.prepare("SELECT compressed_graph FROM snapshots WHERE revision_id = ?1")?;
-        let compressed: Option<Vec<u8>> = stmt
-            .query_row(params![revision_id], |r| r.get(0))
-            .optional()?;
+        let rev = revision_id.to_string();
+        let snap_path: Option<String> = self.with_reader(move |conn| {
+            let mut stmt =
+                conn.prepare("SELECT snapshot_path FROM snapshots WHERE revision_id = ?1")?;
+            let path = stmt.query_row(params![rev], |r| r.get(0)).optional()?;
+            Ok(path)
+        })?;
 
-        match compressed {
-            Some(bytes) => SnapshotEngine::restore_snapshot(&bytes),
-            None => Err(StorageError::SnapshotNotFound(revision_id.to_string())),
+        let Some(path) = snap_path else {
+            return Err(StorageError::SnapshotNotFound(revision_id.to_string()));
+        };
+
+        if path == "memory://" {
+            let map = self.inner.in_memory_snapshots.lock();
+            let bytes = map
+                .get(revision_id)
+                .ok_or_else(|| StorageError::SnapshotNotFound(revision_id.to_string()))?;
+            SnapshotEngine::restore_snapshot(bytes)
+        } else {
+            let bytes = std::fs::read(&path)?;
+            SnapshotEngine::restore_snapshot(&bytes)
         }
     }
 
@@ -239,38 +506,40 @@ impl StorageEngine {
 
     /// Persists a compressed incremental `GraphDelta`.
     pub fn save_delta(&self, delta: &GraphDelta) -> StorageResult<i64> {
-        let compressed = delta.to_compressed_bytes()?;
-        let uncompressed_size = serde_json::to_vec(delta)?.len() as i64;
+        let (compressed, uncompressed_len) = delta.to_compressed_bytes_with_uncompressed_len()?;
+        let uncompressed_size = uncompressed_len as i64;
         let compressed_size = compressed.len() as i64;
+        let from_revision = delta.from_revision.clone();
+        let to_revision = delta.to_revision.clone();
+        let timestamp = delta.timestamp as i64;
 
-        let conn = self.conn.lock();
+        self.exec_write(move |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
+                params![from_revision, timestamp],
+            )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
+                params![to_revision, timestamp],
+            )?;
 
-        conn.execute(
-            "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
-            params![delta.from_revision, delta.timestamp as i64],
-        )?;
-        conn.execute(
-            "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
-            params![delta.to_revision, delta.timestamp as i64],
-        )?;
+            conn.execute(
+                r#"
+                INSERT INTO deltas (from_revision, to_revision, compressed_delta, uncompressed_size, compressed_size, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+                params![
+                    from_revision,
+                    to_revision,
+                    compressed,
+                    uncompressed_size,
+                    compressed_size,
+                    timestamp,
+                ],
+            )?;
 
-        conn.execute(
-            r#"
-            INSERT INTO deltas (from_revision, to_revision, compressed_delta, uncompressed_size, compressed_size, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-            "#,
-            params![
-                delta.from_revision,
-                delta.to_revision,
-                compressed,
-                uncompressed_size,
-                compressed_size,
-                delta.timestamp as i64,
-            ],
-        )?;
-
-        let delta_id = conn.last_insert_rowid();
-        Ok(delta_id)
+            Ok(conn.last_insert_rowid())
+        })
     }
 
     /// Loads and restores an incremental `GraphDelta` connecting two revisions.
@@ -279,14 +548,18 @@ impl StorageEngine {
         from_revision: &str,
         to_revision: &str,
     ) -> StorageResult<Option<GraphDelta>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT compressed_delta FROM deltas WHERE from_revision = ?1 AND to_revision = ?2 ORDER BY delta_id DESC LIMIT 1"
-        )?;
+        let from_rev = from_revision.to_string();
+        let to_rev = to_revision.to_string();
+        let compressed: Option<Vec<u8>> = self.with_reader(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT compressed_delta FROM deltas WHERE from_revision = ?1 AND to_revision = ?2 ORDER BY delta_id DESC LIMIT 1",
+            )?;
+            let row = stmt
+                .query_row(params![from_rev, to_rev], |r| r.get(0))
+                .optional()?;
+            Ok(row)
+        })?;
 
-        let compressed: Option<Vec<u8>> = stmt
-            .query_row(params![from_revision, to_revision], |r| r.get(0))
-            .optional()?;
         match compressed {
             Some(bytes) => Ok(Some(GraphDelta::from_compressed_bytes(&bytes)?)),
             None => Ok(None),
@@ -297,28 +570,33 @@ impl StorageEngine {
 
     /// Deduplicates and stores raw source code content, returning its BLAKE3 hash.
     pub fn store_source_blob(&self, content: &[u8]) -> StorageResult<String> {
-        let conn = self.conn.lock();
-        ContentAddressedStore::store_content(&conn, content)
+        let owned = content.to_vec();
+        self.exec_write(move |conn| ContentAddressedStore::store_content(conn, &owned))
     }
 
     /// Retrieves deduplicated source code content by its BLAKE3 hash.
     pub fn get_source_blob(&self, hash: &str) -> StorageResult<Option<Vec<u8>>> {
-        let conn = self.conn.lock();
-        ContentAddressedStore::get_content(&conn, hash)
+        let hash = hash.to_string();
+        self.with_reader(move |conn| ContentAddressedStore::get_content(conn, &hash))
     }
 
     // --- Quota & Accounting ---
 
     /// Measures storage volume consumed across all subsystems.
     pub fn get_storage_accounting(&self) -> StorageResult<StorageAccounting> {
-        let conn = self.conn.lock();
-        StorageQuotaManager::calculate_accounting(&conn, self.db_path.as_deref())
+        let db_path = self.inner.db_path.clone();
+        self.with_reader(move |conn| {
+            StorageQuotaManager::calculate_accounting(conn, db_path.as_deref())
+        })
     }
 
-    /// Enforces storage quotas, pruning oldest deltas when exceeding thresholds.
+    /// Enforces storage quotas, pruning old snapshots, oldest deltas, and unreferenced blobs.
     pub fn enforce_quota(&self) -> StorageResult<EvictionReport> {
-        let conn = self.conn.lock();
-        StorageQuotaManager::enforce_quota(&conn, self.db_path.as_deref(), &self.quota_config)
+        let db_path = self.inner.db_path.clone();
+        let quota_config = self.inner.quota_config.lock().clone();
+        self.exec_write(move |conn| {
+            StorageQuotaManager::enforce_quota(conn, db_path.as_deref(), &quota_config)
+        })
     }
 
     // --- Relational File, Symbol & Edge Synchronization ---
@@ -333,21 +611,26 @@ impl StorageEngine {
         line_count: usize,
         language: &str,
     ) -> StorageResult<()> {
-        let conn = self.conn.lock();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let path = path.to_string();
+        let content_hash = content_hash.to_string();
+        let language = language.to_string();
 
-        conn.execute(
-            r#"
-            INSERT OR REPLACE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            "#,
-            params![file_id.as_u32(), path, content_hash, size_bytes as i64, line_count as i64, language, now as i64],
-        )?;
+        self.exec_write(move |conn| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
 
-        Ok(())
+            conn.execute(
+                r#"
+                INSERT OR REPLACE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+                params![file_id.as_u32(), path, content_hash, size_bytes as i64, line_count as i64, language, now as i64],
+            )?;
+
+            Ok(())
+        })
     }
 
     /// Inserts or updates multiple file records in a single transaction.
@@ -355,129 +638,235 @@ impl StorageEngine {
     where
         I: IntoIterator<Item = (FileId, &'a str, &'a str, usize, usize, &'a str)>,
     {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let owned_files: Vec<(FileId, String, String, usize, usize, String)> = files
+            .into_iter()
+            .map(|(fid, path, hash, sz, lc, lang)| {
+                (
+                    fid,
+                    path.to_string(),
+                    hash.to_string(),
+                    sz,
+                    lc,
+                    lang.to_string(),
+                )
+            })
+            .collect();
 
-        let mut count = 0;
-        {
-            let mut stmt = tx.prepare_cached(
-                r#"
-                INSERT OR REPLACE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                "#,
+        self.exec_write(move |conn| {
+            let tx = conn.transaction()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+
+            let mut count = 0;
+            {
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT OR REPLACE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "#,
+                )?;
+
+                for (file_id, path, content_hash, size_bytes, line_count, language) in &owned_files
+                {
+                    stmt.execute(params![
+                        file_id.as_u32(),
+                        path,
+                        content_hash,
+                        *size_bytes as i64,
+                        *line_count as i64,
+                        language,
+                        now as i64,
+                    ])?;
+                    count += 1;
+                }
+            }
+
+            tx.commit()?;
+            Ok(count)
+        })
+    }
+
+    /// Prunes stale file records not present in `active_paths` using a `TEMP TABLE _active_paths`
+    /// inside a transaction (handles >40,000 paths without hitting `SQLITE_MAX_VARIABLE_NUMBER`).
+    ///
+    /// Ensures `PRAGMA foreign_keys = ON` and `CREATE_FTS_TRIGGERS_SQL` are active so cascading
+    /// deletes remove stale `symbols`, `edges`, and `symbols_fts` entries automatically.
+    pub fn prune_stale_files(&self, active_paths: &[&str]) -> StorageResult<usize> {
+        let owned_paths: Vec<String> = active_paths.iter().map(|s| (*s).to_string()).collect();
+
+        self.exec_write(move |conn| {
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
+
+            let tx = conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS _active_paths (path TEXT PRIMARY KEY) WITHOUT ROWID;
+                 DELETE FROM _active_paths;",
             )?;
 
-            for (file_id, path, content_hash, size_bytes, line_count, language) in files {
-                stmt.execute(params![
-                    file_id.as_u32(),
-                    path,
-                    content_hash,
-                    size_bytes as i64,
-                    line_count as i64,
-                    language,
-                    now as i64,
-                ])?;
-                count += 1;
+            {
+                let mut ins =
+                    tx.prepare_cached("INSERT OR IGNORE INTO _active_paths (path) VALUES (?1)")?;
+                for path in &owned_paths {
+                    ins.execute(params![path])?;
+                }
             }
-        }
 
-        tx.commit()?;
-        Ok(count)
+            let deleted = tx.execute(
+                "DELETE FROM files WHERE NOT EXISTS (SELECT 1 FROM _active_paths a WHERE a.path = files.path)",
+                [],
+            )?;
+            tx.commit()?;
+            Ok(deleted)
+        })
     }
 
     /// Synchronizes a `SymbolTable` to SQLite in a single transaction.
-    /// Synchronizes a `SymbolTable` to SQLite in a single transaction, deferring FTS5
-    /// triggers until after bulk load + `rebuild` + `PRAGMA optimize(0x10002)`.
+    ///
+    /// On an empty `symbols` table (initial cold bulk load), defers FTS5 triggers until after
+    /// bulk load + `rebuild` + `PRAGMA optimize(0x10002)`. On incremental syncs when `symbols`
+    /// is already populated, keeps FTS5 triggers active instead of running an unconditional
+    /// `symbols_fts` full rebuild.
     pub fn sync_symbols(
         &self,
         symbol_table: &SymbolTable,
         interner: &tarkik_core::StringInterner,
     ) -> StorageResult<usize> {
-        let mut conn = self.conn.lock();
-        conn.execute_batch(DROP_FTS_TRIGGERS_SQL)?;
-        let tx = conn.transaction()?;
-
-        let mut count = 0;
-        {
-            let mut file_stmt = tx.prepare_cached(
-                "INSERT OR IGNORE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at) VALUES (?1, printf('__placeholder_%d__', ?1), '', 0, 0, '', 0)"
-            )?;
-            let mut stmt = tx.prepare_cached(
-                r#"
-                INSERT INTO symbols (
-                    symbol_id, name, qualified_name, kind, visibility, file_id,
-                    start_line, start_col, start_byte, end_line, end_col, end_byte,
-                    confidence, is_async, signature, docstring
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-                ON CONFLICT(symbol_id) DO UPDATE SET
-                    name = excluded.name,
-                    qualified_name = excluded.qualified_name,
-                    kind = excluded.kind,
-                    visibility = excluded.visibility,
-                    file_id = excluded.file_id,
-                    start_line = excluded.start_line,
-                    start_col = excluded.start_col,
-                    start_byte = excluded.start_byte,
-                    end_line = excluded.end_line,
-                    end_col = excluded.end_col,
-                    end_byte = excluded.end_byte,
-                    confidence = excluded.confidence,
-                    is_async = excluded.is_async,
-                    signature = excluded.signature,
-                    docstring = excluded.docstring
-                "#,
-            )?;
-
-            let mut seen_files = std::collections::HashSet::new();
-
-            symbol_table.try_for_each_record(|record| -> StorageResult<()> {
-                if seen_files.insert(record.file_id) {
-                    let _ = file_stmt.execute([record.file_id.as_u32()]);
-                }
-                let name_str = interner.resolve_cow(record.name).unwrap_or_default();
-                let qname_str = interner
-                    .resolve_cow(record.qualified_name)
-                    .unwrap_or_default();
-                let kind_u8 = symbol_kind_to_u8(record.kind) as i32;
-                let vis_u8 = visibility_to_u8(record.visibility) as i32;
-                let conf_u8 = confidence_to_u8(record.confidence) as i32;
-
-                stmt.execute(params![
-                    record.id.as_u64() as i64,
-                    &*name_str,
-                    &*qname_str,
-                    kind_u8,
-                    vis_u8,
-                    record.file_id.as_u32(),
-                    record.span.start.line,
-                    record.span.start.column,
-                    record.span.start.byte_offset,
-                    record.span.end.line,
-                    record.span.end.column,
-                    record.span.end.byte_offset,
-                    conf_u8,
-                    record.is_async as i32,
-                    record.signature.as_deref(),
-                    record.docstring.as_deref(),
-                ])?;
-                count += 1;
-                Ok(())
-            })?;
+        struct OwnedSymbolRow {
+            id: i64,
+            name: String,
+            qname: String,
+            kind: i32,
+            vis: i32,
+            file_id: u32,
+            start_line: u32,
+            start_col: u32,
+            start_byte: usize,
+            end_line: u32,
+            end_col: u32,
+            end_byte: usize,
+            conf: i32,
+            is_async: i32,
+            signature: Option<String>,
+            docstring: Option<String>,
         }
 
-        tx.commit()?;
-        conn.execute_batch(
-            r#"
-            INSERT INTO symbols_fts(symbols_fts) VALUES('rebuild');
-            PRAGMA optimize(0x10002);
-            "#,
-        )?;
-        conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
-        Ok(count)
+        let mut rows = Vec::new();
+        symbol_table.try_for_each_record(|record| -> StorageResult<()> {
+            let name_str = interner
+                .resolve_cow(record.name)
+                .unwrap_or_default()
+                .into_owned();
+            let qname_str = interner
+                .resolve_cow(record.qualified_name)
+                .unwrap_or_default()
+                .into_owned();
+            rows.push(OwnedSymbolRow {
+                id: record.id.as_u64() as i64,
+                name: name_str,
+                qname: qname_str,
+                kind: symbol_kind_to_u8(record.kind) as i32,
+                vis: visibility_to_u8(record.visibility) as i32,
+                file_id: record.file_id.as_u32(),
+                start_line: record.span.start.line,
+                start_col: record.span.start.column,
+                start_byte: record.span.start.byte_offset,
+                end_line: record.span.end.line,
+                end_col: record.span.end.column,
+                end_byte: record.span.end.byte_offset,
+                conf: confidence_to_u8(record.confidence) as i32,
+                is_async: record.is_async as i32,
+                signature: record.signature.clone(),
+                docstring: record.docstring.clone(),
+            });
+            Ok(())
+        })?;
+
+        self.exec_write(move |conn| {
+            let existing_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get(0))?;
+            let use_bulk_rebuild = existing_count == 0 && !rows.is_empty();
+
+            if use_bulk_rebuild {
+                conn.execute_batch(DROP_FTS_TRIGGERS_SQL)?;
+            } else {
+                conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
+            }
+
+            let tx = conn.transaction()?;
+            let mut count = 0;
+            {
+                let mut file_stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at) VALUES (?1, printf('__placeholder_%d__', ?1), '', 0, 0, '', 0)"
+                )?;
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO symbols (
+                        symbol_id, name, qualified_name, kind, visibility, file_id,
+                        start_line, start_col, start_byte, end_line, end_col, end_byte,
+                        confidence, is_async, signature, docstring
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                    ON CONFLICT(symbol_id) DO UPDATE SET
+                        name = excluded.name,
+                        qualified_name = excluded.qualified_name,
+                        kind = excluded.kind,
+                        visibility = excluded.visibility,
+                        file_id = excluded.file_id,
+                        start_line = excluded.start_line,
+                        start_col = excluded.start_col,
+                        start_byte = excluded.start_byte,
+                        end_line = excluded.end_line,
+                        end_col = excluded.end_col,
+                        end_byte = excluded.end_byte,
+                        confidence = excluded.confidence,
+                        is_async = excluded.is_async,
+                        signature = excluded.signature,
+                        docstring = excluded.docstring
+                    "#,
+                )?;
+
+                let mut seen_files: HashSet<u32> = HashSet::default();
+
+                for row in &rows {
+                    if seen_files.insert(row.file_id) {
+                        let _ = file_stmt.execute([row.file_id]);
+                    }
+                    stmt.execute(params![
+                        row.id,
+                        row.name,
+                        row.qname,
+                        row.kind,
+                        row.vis,
+                        row.file_id,
+                        row.start_line,
+                        row.start_col,
+                        row.start_byte as i64,
+                        row.end_line,
+                        row.end_col,
+                        row.end_byte as i64,
+                        row.conf,
+                        row.is_async,
+                        row.signature.as_deref(),
+                        row.docstring.as_deref(),
+                    ])?;
+                    count += 1;
+                }
+            }
+
+            tx.commit()?;
+            if use_bulk_rebuild {
+                conn.execute_batch(
+                    r#"
+                    INSERT INTO symbols_fts(symbols_fts) VALUES('rebuild');
+                    PRAGMA optimize(0x10002);
+                    "#,
+                )?;
+                conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
+            }
+            Ok(count)
+        })
     }
 
     /// Synchronizes a `TarkikGraph`'s edges to SQLite in a single transaction.
@@ -486,35 +875,11 @@ impl StorageEngine {
         graph: &TarkikGraph,
         revision_id: Option<&str>,
     ) -> StorageResult<usize> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-
-        if let Some(rev) = revision_id {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            tx.execute(
-                "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
-                params![rev, now as i64],
-            )?;
-        }
-
-        let mut count = 0;
-        {
-            let mut stmt = tx.prepare_cached(
-                r#"
-                INSERT INTO edges (source_id, target_id, relationship, confidence, call_site_start_byte, call_site_end_byte, revision_id)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                ON CONFLICT(source_id, target_id, relationship) DO UPDATE SET
-                    confidence = excluded.confidence,
-                    call_site_start_byte = excluded.call_site_start_byte,
-                    call_site_end_byte = excluded.call_site_end_byte,
-                    revision_id = excluded.revision_id
-                "#
-            )?;
-
-            for (src, tgt, edge) in graph.all_edges() {
+        let rev_owned = revision_id.map(str::to_string);
+        let owned_edges: Vec<(i64, i64, i32, i32, Option<i64>, Option<i64>)> = graph
+            .all_edges()
+            .into_iter()
+            .map(|(src, tgt, edge)| {
                 let (cs_start, cs_end) = edge
                     .call_site_span
                     .map(|s| {
@@ -524,33 +889,74 @@ impl StorageEngine {
                         )
                     })
                     .unwrap_or((None, None));
-                stmt.execute(params![
+                (
                     src.as_u64() as i64,
                     tgt.as_u64() as i64,
                     edge.relationship as u8 as i32,
                     confidence_to_u8(edge.confidence) as i32,
                     cs_start,
                     cs_end,
-                    revision_id,
-                ])?;
-                count += 1;
-            }
-        }
+                )
+            })
+            .collect();
 
-        tx.commit()?;
-        Ok(count)
+        self.exec_write(move |conn| {
+            let tx = conn.transaction()?;
+
+            if let Some(ref rev) = rev_owned {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                tx.execute(
+                    "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
+                    params![rev, now as i64],
+                )?;
+            }
+
+            let mut count = 0;
+            {
+                let mut stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO edges (source_id, target_id, relationship, confidence, call_site_start_byte, call_site_end_byte, revision_id)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    ON CONFLICT(source_id, target_id, relationship) DO UPDATE SET
+                        confidence = excluded.confidence,
+                        call_site_start_byte = excluded.call_site_start_byte,
+                        call_site_end_byte = excluded.call_site_end_byte,
+                        revision_id = excluded.revision_id
+                    "#,
+                )?;
+
+                for (src, tgt, rel, conf, cs_start, cs_end) in &owned_edges {
+                    stmt.execute(params![
+                        src,
+                        tgt,
+                        rel,
+                        conf,
+                        cs_start,
+                        cs_end,
+                        rev_owned.as_deref(),
+                    ])?;
+                    count += 1;
+                }
+            }
+
+            tx.commit()?;
+            Ok(count)
+        })
     }
 
     /// Queries symbols matching a name pattern.
     /// Searches symbols using `COLLATE NOCASE` range bounds for `< 3`-char queries and
     /// external-content FTS5 `trigram` `MATCH` for `>= 3`-char queries.
     pub fn search_symbols(&self, query: &str, limit: usize) -> StorageResult<Vec<FtsSymbolHit>> {
-        let trimmed = query.trim();
+        let trimmed = query.trim().to_string();
         if trimmed.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
 
-        self.with_reader(|conn| {
+        self.with_reader(move |conn| {
             let mut hits = Vec::new();
             if trimmed.chars().count() < 3 {
                 let lower = trimmed.to_ascii_lowercase();
@@ -637,7 +1043,7 @@ impl StorageEngine {
         &self,
         target_id: SymbolId,
     ) -> StorageResult<Vec<(SymbolId, u8, u8)>> {
-        self.with_reader(|conn| {
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT source_id, relationship, confidence FROM edges WHERE target_id = ?1",
             )?;
@@ -660,7 +1066,8 @@ impl StorageEngine {
         &self,
         pattern: &str,
     ) -> StorageResult<Vec<(SymbolId, String, String, String)>> {
-        self.with_reader(|conn| {
+        let pattern = pattern.to_string();
+        self.with_reader(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT symbol_id, name, qualified_name, kind FROM symbols WHERE name LIKE ?1 ORDER BY name ASC LIMIT 100",
             )?;
@@ -786,30 +1193,34 @@ mod tests {
         assert_eq!(fts_hits[0].name, "alpha_compute");
 
         // EXPLAIN QUERY PLAN: assert ZERO full-table SCANs on all hot queries
-        let conn = engine.conn.lock();
-        let queries = [
-            "SELECT symbol_id, name, qualified_name, kind, file_id FROM symbols WHERE name >= '@' AND name < '[' ORDER BY name COLLATE NOCASE ASC LIMIT 50",
-            "SELECT s.symbol_id, s.name, s.qualified_name, s.kind, s.file_id FROM symbols_fts f JOIN symbols s ON s.symbol_id = f.rowid WHERE symbols_fts MATCH '\"compute\"' ORDER BY bm25(symbols_fts) LIMIT 50",
-            "SELECT source_id, relationship, confidence FROM edges WHERE target_id = 1",
-            "SELECT symbol_id, name FROM symbols WHERE file_id = 1",
-        ];
+        engine
+            .with_reader(|conn| {
+                let queries = [
+                    "SELECT symbol_id, name, qualified_name, kind, file_id FROM symbols WHERE name >= '@' AND name < '[' ORDER BY name COLLATE NOCASE ASC LIMIT 50",
+                    "SELECT s.symbol_id, s.name, s.qualified_name, s.kind, s.file_id FROM symbols_fts f JOIN symbols s ON s.symbol_id = f.rowid WHERE symbols_fts MATCH '\"compute\"' ORDER BY bm25(symbols_fts) LIMIT 50",
+                    "SELECT source_id, relationship, confidence FROM edges WHERE target_id = 1",
+                    "SELECT symbol_id, name FROM symbols WHERE file_id = 1",
+                ];
 
-        for sql in queries {
-            let eqp_sql = format!("EXPLAIN QUERY PLAN {sql}");
-            let mut stmt = conn.prepare(&eqp_sql).unwrap();
-            let details: Vec<String> = stmt
-                .query_map([], |row| row.get::<_, String>(3))
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect();
-            for d in &details {
-                let is_fts_vtab = d.contains("VIRTUAL TABLE INDEX");
-                assert!(
-                    is_fts_vtab || (!d.starts_with("SCAN ") && !d.contains(" SCAN ")),
-                    "Unexpected SCAN in query plan for `{sql}`: {d}"
-                );
-            }
-        }
+                for sql in queries {
+                    let eqp_sql = format!("EXPLAIN QUERY PLAN {sql}");
+                    let mut stmt = conn.prepare(&eqp_sql).unwrap();
+                    let details: Vec<String> = stmt
+                        .query_map([], |row| row.get::<_, String>(3))
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect();
+                    for d in &details {
+                        let is_fts_vtab = d.contains("VIRTUAL TABLE INDEX");
+                        assert!(
+                            is_fts_vtab || (!d.starts_with("SCAN ") && !d.contains(" SCAN ")),
+                            "Unexpected SCAN in query plan for `{sql}`: {d}"
+                        );
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -841,35 +1252,145 @@ mod tests {
         // Pooled reader sees bulk-indexed FTS5 symbol
         assert_eq!(engine.search_symbols("initial_bulk", 10).unwrap().len(), 1);
 
-        // Watch-mode single-row INSERT / UPDATE / DELETE via triggers
-        {
-            let conn = engine.conn.lock();
-            conn.execute(
-                "INSERT INTO symbols (symbol_id, name, qualified_name, kind, visibility, file_id, start_line, start_col, start_byte, end_line, end_col, end_byte, confidence, is_async) \
-                 VALUES (2, 'watch_added_fn', 'mod::watch_added_fn', 0, 0, 1, 1, 1, 0, 1, 5, 5, 0, 0)",
-                [],
-            )
+        // Watch-mode single-row INSERT / UPDATE / DELETE via triggers on writer thread
+        engine
+            .exec_write(|conn| {
+                conn.execute(
+                    "INSERT INTO symbols (symbol_id, name, qualified_name, kind, visibility, file_id, start_line, start_col, start_byte, end_line, end_col, end_byte, confidence, is_async) \
+                     VALUES (2, 'watch_added_fn', 'mod::watch_added_fn', 0, 0, 1, 1, 1, 0, 1, 5, 5, 0, 0)",
+                    [],
+                )?;
+                Ok(())
+            })
             .unwrap();
-        }
         assert_eq!(engine.search_symbols("watch_added", 10).unwrap().len(), 1);
 
-        {
-            let conn = engine.conn.lock();
-            conn.execute(
-                "UPDATE symbols SET name = 'watch_renamed_fn', qualified_name = 'mod::watch_renamed_fn' WHERE symbol_id = 2",
-                [],
-            )
+        engine
+            .exec_write(|conn| {
+                conn.execute(
+                    "UPDATE symbols SET name = 'watch_renamed_fn', qualified_name = 'mod::watch_renamed_fn' WHERE symbol_id = 2",
+                    [],
+                )?;
+                Ok(())
+            })
             .unwrap();
-        }
         assert_eq!(engine.search_symbols("watch_added", 10).unwrap().len(), 0);
         assert_eq!(engine.search_symbols("watch_renamed", 10).unwrap().len(), 1);
 
-        {
-            let conn = engine.conn.lock();
-            conn.execute("DELETE FROM symbols WHERE symbol_id = 2", [])
-                .unwrap();
-        }
+        engine
+            .exec_write(|conn| {
+                conn.execute("DELETE FROM symbols WHERE symbol_id = 2", [])?;
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(engine.search_symbols("watch_renamed", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_prune_stale_files_over_40k_paths_and_cascade() {
+        let engine = StorageEngine::open_in_memory().unwrap();
+
+        const ACTIVE_COUNT: usize = 40_500;
+        let owned_paths: Vec<String> = (0..ACTIVE_COUNT)
+            .map(|i| format!("src/mod_{}/file_{i}.rs", i / 100))
+            .collect();
+
+        // Upsert >40,000 active files + 1 stale file
+        let mut batch: Vec<(FileId, &str, &str, usize, usize, &str)> =
+            Vec::with_capacity(ACTIVE_COUNT + 1);
+        for (i, path) in owned_paths.iter().enumerate() {
+            batch.push((
+                FileId::new((i + 1) as u32),
+                path.as_str(),
+                "hash",
+                128,
+                10,
+                "Rust",
+            ));
+        }
+        let stale_file_id = FileId::new((ACTIVE_COUNT + 1) as u32);
+        batch.push((
+            stale_file_id,
+            "src/stale_removed_file.rs",
+            "stale_hash",
+            64,
+            5,
+            "Rust",
+        ));
+        engine.upsert_files_batch(batch).unwrap();
+
+        // Attach symbols and edges to the stale file
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let span = Span::new(Position::new(1, 1, 0), Position::new(1, 10, 10));
+        let n1 = interner.intern("stale_caller_fn");
+        let n2 = interner.intern("stale_callee_fn");
+        table.insert(SymbolRecord {
+            id: SymbolId::new(100_001),
+            name: n1,
+            qualified_name: n1,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: stale_file_id,
+            scope_id: ScopeId::new(0),
+            span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        table.insert(SymbolRecord {
+            id: SymbolId::new(100_002),
+            name: n2,
+            qualified_name: n2,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: stale_file_id,
+            scope_id: ScopeId::new(0),
+            span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        engine.sync_symbols(&table, &interner).unwrap();
+
+        engine
+            .exec_write(|conn| {
+                conn.execute(
+                    "INSERT INTO edges (source_id, target_id, relationship, confidence) VALUES (100001, 100002, 0, 0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(engine.symbol_count().unwrap(), 2);
+        assert_eq!(engine.edge_count().unwrap(), 1);
+        assert_eq!(engine.search_symbols("stale_caller", 10).unwrap().len(), 1);
+
+        // Prune with >40,000 active paths (excluding src/stale_removed_file.rs)
+        let active_refs: Vec<&str> = owned_paths.iter().map(String::as_str).collect();
+        let pruned = engine.prune_stale_files(&active_refs).unwrap();
+        assert_eq!(pruned, 1);
+        assert_eq!(engine.file_count().unwrap(), ACTIVE_COUNT);
+
+        // Cascade assertions: symbols, edges, and symbols_fts must all be 0
+        assert_eq!(engine.symbol_count().unwrap(), 0);
+        assert_eq!(engine.edge_count().unwrap(), 0);
+        assert!(engine
+            .search_symbols("stale_caller", 10)
+            .unwrap()
+            .is_empty());
+
+        let fts_doc_count: i64 = engine
+            .with_reader(|conn| {
+                let c: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM symbols_fts_docsize", [], |r| r.get(0))?;
+                Ok(c)
+            })
+            .unwrap();
+        assert_eq!(fts_doc_count, 0);
     }
 
     #[test]
