@@ -21,6 +21,7 @@ thiserror.workspace = true
 tracing.workspace = true
 serde.workspace = true
 simdutf8.workspace = true
+bumpalo.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
