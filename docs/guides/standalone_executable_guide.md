@@ -1,22 +1,24 @@
 # Tarkik Standalone Executable & Zero-Dependency Guide
 
-**Standalone Binaries:** `tarkik` (CLI & Browser Explorer) & `tarkik-mcp` (Model Context Protocol Server)  
+**Standalone Core Binary:** `tarkik` (CLI, embedded sync `tarkik mcp`, offline analysis engine)  
+**Optional On-Demand Add-Ons:** `tarkik-explorer` (`tarkik ui`), `scip`, `trace`, and dynamic Tree-sitter grammars (`go`, `java`, `typescript`, `javascript`, `cpp`, `csharp`)  
 **Supported Platforms:** Linux (`x86_64`, `aarch64`), macOS (`Apple Silicon`, `Intel`), Windows (`x86_64` CRT-static)  
 **Prerequisites:** **NONE** (No Cargo, No Rust toolchain, No Python, No Node.js, No external C/C++ runtimes)
 
 ---
 
-## 1. Overview: Zero-Dependency Architecture
+## 1. Overview: Self-Contained Core + Signed Optional Add-Ons
 
-**Tarkik** is engineered from the ground up to be distributed as self-contained, standalone native executables. You **do not** need Cargo, Rust, or any build toolchain to use Tarkik on developer workstations, team laptops, or CI/CD pipelines.
+**Tarkik** is engineered as a single self-contained core binary (`tarkik`) that runs **100% offline with zero network calls**. You **do not** need Cargo, Rust, or any build toolchain to use Tarkik on developer workstations, team laptops, or CI/CD pipelines.
 
-The single `tarkik` binary (~11 MB stripped) bundles every engine subsystem internally:
-- **Multi-Language AST Parsing Engine:** Embedded Tree-sitter parsers and grammars for Rust, Python, and SQL.
-- **Cryptographic Content Hashing:** Embedded BLAKE3 multi-core hashing.
-- **Full-Text Lexical Search Engine:** Embedded Tantivy BM25 search index with token-bounded context estimators.
-- **Durable Relational Storage:** Embedded SQLite WAL persistence and Zstandard L7 compression engine.
-- **Workflow & Database Explorer UI:** Embedded HTTP/1.1 server, SSE live updater, and single-page web app (no Node.js or npm required).
-- **12-Rule Static Code & Memory Analyzer:** Embedded compiler-grade static analysis engine.
+### What Is Core (Always Installed) vs. Optional
+- **Core Binary (`tarkik` — Required):**
+  - **Embedded Tree-sitter Parsers:** Statically linked Rust and Python grammars.
+  - **Embedded MCP Server (`tarkik mcp`):** Synchronous stdio JSON-RPC server (zero Tokio/HTTP runtime overhead).
+  - **Cryptographic Hashing & Search:** BLAKE3 hasher, Tantivy BM25 search, SQLite WAL + Zstandard L7 snapshots, and 12 static audit rules.
+- **Optional Add-Ons (Downloaded On-Demand, Ed25519-Verified):**
+  - **Explorer Web UI (`tarkik-explorer` via `tarkik ui` or `tarkik plugin install ui`):** Opens existing `.tarkik/tarkik.db` read-only (`PRAGMA query_only = ON`) by default or in-memory on unscanned repos (`--persist` opts into SQLite writes).
+  - **Extra Grammars (`tarkik lang install <lang>`):** Lazy-loaded per extension only when needed, and SHA-256 verified against locally cached Minisign-signed manifests (`manifests/v{ver}/`).
 
 ```
                       +------------------------------------------+
@@ -116,6 +118,27 @@ Saves relational entities, symbols, and compressed Zstandard L7 graph checkpoint
 ```bash
 tarkik /path/to/my-repo --persist
 ```
+
+### 3.4 Self-Updating & Managing Optional Add-Ons (`update`, `plugin`, `lang`)
+
+```bash
+# Check for a newer release (read-only; writes nothing to disk)
+tarkik update --check
+
+# Update core binary and pre-stage matching versions of installed add-ons before swapping
+tarkik update --yes
+
+# Override downgrade/package-manager guards explicitly when needed
+tarkik update --version 0.1.0 --allow-downgrade --force --yes
+
+# Install or list optional plugins and dynamic language grammars
+tarkik plugin install ui --yes
+tarkik plugin list
+tarkik lang install go --yes
+tarkik lang list
+```
+
+> **Security & Safety Guards:** Every downloaded manifest (`SHA256SUMS.txt` + `.sig`) is verified with Ed25519 (`minisign` with exact `tarkik:v{ver}` trusted comment binding), streamed with bounded `Content-Length` + `Read::take(MAX + 1)` limits, checked against `inner/{target_triple}/{filename}` hashes, and reconciled between ZIP Local File Headers and Central Directory Headers. `tarkik update` also checks write permissions and package-manager paths (Homebrew `Cellar`, Scoop `apps/tarkik`, `/usr/bin`, `/nix/store`) before downloading.
 
 ### 3.3 Static Code & Memory Audit (`tarkik audit`)
 Runs the 12-rule compiler optimization audit across the repository. Evaluates buffer allocations in loops, excessive cloning, dynamic dispatch, and synchronization bottlenecks, returning a Code Health Score ($0.0 \dots 100.0$):

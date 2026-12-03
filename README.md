@@ -2,7 +2,7 @@
 
 **High-Performance Code Intelligence, Knowledge Graph & Change Impact Engine**
 
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange.svg)](https://www.rust-lang.org/)
 [![Python](https://img.shields.io/badge/Python-3.10--3.14%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-green.svg)](https://modelcontextprotocol.io/)
 [![Tests](https://img.shields.io/badge/Tests-166%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
@@ -24,7 +24,7 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 - **Sub-Millisecond Incremental Updates:** Salsa-inspired dependency tracking and Tree-sitter dirty-subtree re-parsing with **early-cutoff** (< 0.5 ms) prevents cascading invalidations during active editor typing.
 - **Tantivy BM25 Full-Text Search:** Sub-millisecond (< 1.0 ms) symbol and natural language docstring concept search with weighted field boosting (`name^4.0`, `signature^2.0`, `docstring^1.0`).
 - **Transitive Change Impact & Test Linkage:** Analyzes reverse call graphs in **7.5 ms** across 20,000+ lines of code, computing blast severity (`Local`, `Subsystem`, `Breaking`), calibrated risk scores ($0.0 \dots 100.0$), and the minimal set of tests to run.
-- **Python 3.10–3.14 Free-Threaded (PEP 703):** True multi-core parallel execution with cooperative GIL release (`py.allow_threads`) and zero data races across Python 3.11, 3.13, and 3.14.
+- **Python 3.10–3.14 Free-Threaded (PEP 703):** True multi-core parallel execution with cooperative GIL release (`py.detach`) and zero data races across Python 3.11, 3.13, and 3.14.
 - **Storage & History:** SQLite WAL mode with Zstandard L7 checkpoint snapshots achieving **88% to 90% storage savings** (compressed 708 KB graph to 85 KB).
 
 ---
@@ -33,9 +33,37 @@ Instead of forcing AI coding assistants (such as Cursor, Claude Code, and autono
 
 End users, QA engineers, and AI coding assistants run **Tarkik** directly via standalone native binaries and Python wheels with **zero Rust or build toolchain dependencies**:
 
+### Core Binary vs. Optional Add-Ons & Updates
+
+**Only the single `tarkik` executable is required.** All core analysis and AI agent workflows run **100% offline** with zero network calls:
+
+| Component | Delivery | What Is Included / Required |
+| :--- | :--- | :--- |
+| **Core Binary (`tarkik` / `tarkik.exe`)** | **Required (Always Bundled, Offline)** | Repository scan (`tarkik .`), `audit`, `impact`, `tarkik mcp` (sync stdio MCP server), SQLite WAL + Zstandard, Tantivy BM25 search, and bundled **Rust & Python** grammars. |
+| **Optional Plugins (`ui`, `scip`, `trace`)** | **Optional (On-Demand, Minisign-Verified)** | `tarkik-explorer` browser UI (`tarkik ui` or `tarkik plugin install ui --yes`), `scip`, and `trace`. Downloaded only when invoked and verified against Ed25519-signed `SHA256SUMS.txt`. |
+| **Extra Language Grammars** | **Optional (On-Demand, Lazy-Loaded)** | Dynamic Tree-sitter grammars (`go`, `java`, `typescript`, `javascript`, `cpp`, `csharp`) via `tarkik lang install <lang>`. Never loaded until a matching file extension is scanned. |
+
+#### Managing Add-Ons & Self-Updating (`tarkik update`)
+```bash
+# Check for a newer Tarkik release (strictly read-only, no disk writes)
+tarkik update --check
+
+# Upgrade core binary and any installed plugins/grammars atomically
+tarkik update --yes
+
+# Install optional explorer UI or extra language grammars explicitly
+tarkik plugin install ui --yes
+tarkik plugin list
+tarkik lang install go --yes
+tarkik lang list
+
+# Start the embedded synchronous MCP server directly from the core binary
+tarkik mcp . --persist
+```
+
 ### 1. Linux & macOS (`x86_64`, `aarch64` / Apple Silicon)
 
-Run the one-step installer to place `tarkik` and `tarkik-mcp` into `~/.local/bin`:
+Run the release or local installer to place `tarkik` into `~/.local/bin`:
 ```bash
 ./scripts/install_local.sh
 ```
@@ -51,11 +79,11 @@ Or execute the standalone binary directly:
 # Change impact analysis & test blast radius
 ./tarkik impact save_snapshot .
 
-# Launch interactive browser workflow & schema explorer
-./tarkik ui . --root-file src/main.rs
+# Start embedded MCP server for AI coding assistants (zero extra binary needed)
+./tarkik mcp . --persist
 
-# Start MCP server for AI coding assistants
-./tarkik-mcp . --persist
+# Launch interactive browser workflow & schema explorer (downloads verified plugin on first use if absent)
+./tarkik ui . --root-file src/main.rs
 ```
 
 ### 2. Windows (`x86_64`, Statically Linked CRT)
@@ -157,7 +185,7 @@ tarkik/
 │   ├── tarkik-impact/      # Change impact analysis, transitive blast radius, polyglot test linkage
 │   ├── tarkik-analyzer/    # 12 static analysis rules (allocations, cloning, boxing, locks, cycles)
 │   ├── tarkik-explorer/    # Real-time web explorer with interactive DAG visualizer & SSE updates
-│   └── tarkik-python/      # Native PyO3 0.22+ SDK, PEP 703 Free-Threaded Python bindings
+│   └── tarkik-python/      # Native PyO3 0.29+ SDK, PEP 703 Free-Threaded Python bindings
 └── python/
     └── tarkik/             # Python package with PEP 561 / PEP 695 type stubs (tarkik.pyi)
 ```

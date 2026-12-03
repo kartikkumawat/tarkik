@@ -69,7 +69,7 @@ Download `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases. The Wi
 
 ### 2.3 Building from Source (Tarkik Engine Contributors Only)
 If you are developing or contributing to the Tarkik Engine itself:
-**Prerequisites:** Rust 1.80+ (stable), LLVM/Clang.
+**Prerequisites:** Rust 1.89+ (stable), LLVM/Clang.
 
 ```bash
 # Build optimized release binary
@@ -86,9 +86,13 @@ cargo run -p tarkik-cli -- [OPTIONS] [TARGET_PATH]
 ```text
 Usage:
   tarkik [TARGET_DIRECTORY] [--persist]
+  tarkik mcp [TARGET_DIRECTORY] [--persist]
   tarkik audit [TARGET_DIRECTORY] [--json] [--no-tests] [--min-severity <suggestion|warning|error>]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
-  tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--export-html <PATH>]
+  tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--persist] [--export-html <PATH>]
+  tarkik plugin <install <NAME> [--version <VER>] [--yes] | list>
+  tarkik lang <install <LANG> [--version <VER>] [--yes] | list>
+  tarkik update [--check] [--yes] [--version <VER> --allow-downgrade] [--force]
   tarkik --help | -h
   tarkik --version | -V
 ```
@@ -110,6 +114,10 @@ Usage:
 | `--depth <N>` | Option (`ui`) | `8` | Initial / `--export-html` call-graph traversal depth (must be $\ge 1$). |
 | `--no-open` | Flag (`ui`) | Disabled | Starts the loopback explorer server without automatically opening a browser tab. |
 | `--export-html <PATH>` | Option (`ui`) | Disabled | Writes a standalone, self-contained HTML workflow snapshot and exits without starting the server. |
+| `mcp [DIR]` | Subcommand | `.` (Current Directory) | Starts the synchronous stdio MCP server directly from the core binary (zero Tokio/network overhead). |
+| `plugin <install\|list>` | Subcommand | N/A | Installs (Ed25519-verified) or lists optional plugins (`ui` / `tarkik-explorer`, `scip`, `trace`). |
+| `lang <install\|list>` | Subcommand | N/A | Installs (Ed25519-verified) or lists optional lazy-loaded Tree-sitter grammars (`go`, `java`, `typescript`, `javascript`, `cpp`, `csharp`). |
+| `update` | Subcommand | N/A | Self-updates `tarkik` and installed add-ons (`--check` read-only, `--yes`, `--version <VER> --allow-downgrade`, `--force`). |
 | `-h`, `--help` | Flag | N/A | Displays CLI usage instructions and parameter flags. |
 | `-V`, `--version` | Flag | N/A | Displays the CLI binary version (`tarkik 0.1.0`). |
 
