@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,21 +26,29 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive: zip
             ext: .exe
+            shlib_prefix: ""
+            shlib_ext: .dll
             rustflags: "-C target-feature=+crt-static"
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
             ext: ""
+            shlib_prefix: lib
+            shlib_ext: .so
             rustflags: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             ext: ""
+            shlib_prefix: lib
+            shlib_ext: .dylib
             rustflags: ""
           - os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
             ext: ""
+            shlib_prefix: lib
+            shlib_ext: .dylib
             rustflags: ""
 
     steps:
@@ -50,29 +60,85 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build release CLI & MCP binaries
+      - name: Build release CLI, MCP, optional Explorer, and optional Grammar shared libraries
         shell: bash
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           cargo build --release --target ${{ matrix.target }} -p tarkik-cli -p tarkik-mcp
 
-      - name: Package release archive
+          if [ -f "crates/tarkik-explorer/src/bin/tarkik-explorer.rs" ] || grep -q 'name = "tarkik-explorer"' crates/tarkik-explorer/Cargo.toml; then
+            cargo build --release --target ${{ matrix.target }} -p tarkik-explorer --bin tarkik-explorer
+          fi
+
+          for crate_dir in crates/tarkik-grammar-*; do
+            if [ -d "$crate_dir" ] && [ -f "$crate_dir/Cargo.toml" ]; then
+              pkg_name=$(grep -m1 '^name' "$crate_dir/Cargo.toml" | sed -E 's/name[[:space:]]*=[[:space:]]*"([^"]+)"/\1/')
+              if [ -n "$pkg_name" ]; then
+                cargo build --release --target ${{ matrix.target }} -p "$pkg_name"
+              fi
+            fi
+          done
+
+      - name: Package release archives and stage inner payloads
         shell: bash
         run: |
           TAG_NAME="${GITHUB_REF_NAME:-v0.1.0}"
+          REL_DIR="target/${{ matrix.target }}/release"
+          INNER_DIR="release-inner/inner/${{ matrix.target }}"
+          mkdir -p "release-assets" "${INNER_DIR}"
+
+          package_dir() {
+            local dir_name="$1"
+            if [ "${{ matrix.archive }}" = "zip" ]; then
+              powershell -Command "Compress-Archive -Path 'release-assets/${dir_name}/*' -DestinationPath 'release-assets/${dir_name}.zip' -CompressionLevel Optimal"
+            else
+              tar -C release-assets -czf "release-assets/${dir_name}.tar.gz" "${dir_name}"
+            fi
+            rm -rf "release-assets/${dir_name}"
+          }
+
+          # 1. Core package: tarkik-{tag}-{target}
           PKG_DIR="tarkik-${TAG_NAME}-${{ matrix.target }}"
           mkdir -p "release-assets/${PKG_DIR}"
-          cp "target/${{ matrix.target }}/release/tarkik${{ matrix.ext }}" "release-assets/${PKG_DIR}/"
-          cp "target/${{ matrix.target }}/release/tarkik-mcp${{ matrix.ext }}" "release-assets/${PKG_DIR}/"
+          cp "${REL_DIR}/tarkik${{ matrix.ext }}" "release-assets/${PKG_DIR}/"
+          cp "${REL_DIR}/tarkik-mcp${{ matrix.ext }}" "release-assets/${PKG_DIR}/"
+          cp "${REL_DIR}/tarkik${{ matrix.ext }}" "${INNER_DIR}/"
+          cp "${REL_DIR}/tarkik-mcp${{ matrix.ext }}" "${INNER_DIR}/"
           cp LICENSE NOTICE README.md "release-assets/${PKG_DIR}/"
+          package_dir "${PKG_DIR}"
 
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            powershell -Command "Compress-Archive -Path 'release-assets/${PKG_DIR}/*' -DestinationPath 'release-assets/${PKG_DIR}.zip' -CompressionLevel Optimal"
-          else
-            tar -C release-assets -czf "release-assets/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          # 2. Optional Explorer package: tarkik-explorer-{tag}-{target}
+          EXPLORER_BIN="${REL_DIR}/tarkik-explorer${{ matrix.ext }}"
+          if [ -f "${EXPLORER_BIN}" ]; then
+            EXP_DIR="tarkik-explorer-${TAG_NAME}-${{ matrix.target }}"
+            mkdir -p "release-assets/${EXP_DIR}"
+            cp "${EXPLORER_BIN}" "release-assets/${EXP_DIR}/"
+            cp "${EXPLORER_BIN}" "${INNER_DIR}/"
+            cp LICENSE NOTICE README.md "release-assets/${EXP_DIR}/"
+            package_dir "${EXP_DIR}"
           fi
-          rm -rf "release-assets/${PKG_DIR}"
+
+          # 3. Optional Grammar shared libraries: tarkik-grammar-{lang}-{tag}-{target}
+          shopt -s nullglob
+          SHLIB_PREFIX="${{ matrix.shlib_prefix }}"
+          SHLIB_EXT="${{ matrix.shlib_ext }}"
+          for shlib in "${REL_DIR}/${SHLIB_PREFIX}tree_sitter_"*"${SHLIB_EXT}" "${REL_DIR}/${SHLIB_PREFIX}tarkik_grammar_"*"${SHLIB_EXT}"; do
+            [ -f "$shlib" ] || continue
+            base=$(basename "$shlib")
+            lang="${base#${SHLIB_PREFIX}tree_sitter_}"
+            lang="${lang#${SHLIB_PREFIX}tarkik_grammar_}"
+            lang="${lang%${SHLIB_EXT}}"
+            lang="${lang//_/-}"
+
+            GRAM_DIR="tarkik-grammar-${lang}-${TAG_NAME}-${{ matrix.target }}"
+            mkdir -p "release-assets/${GRAM_DIR}"
+            cp "$shlib" "release-assets/${GRAM_DIR}/"
+            cp "$shlib" "${INNER_DIR}/"
+            cp LICENSE NOTICE "release-assets/${GRAM_DIR}/"
+            package_dir "${GRAM_DIR}"
+          done
+          shopt -u nullglob
 
       - uses: actions/upload-artifact@v7
         with:
@@ -80,6 +146,12 @@ jobs:
           path: |
             release-assets/*.zip
             release-assets/*.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: inner-payloads-${{ matrix.target }}
+          path: release-inner/inner
+          retention-days: 1
 
   build-python-wheels:
     name: Build Python Wheels (${{ matrix.os }} / ${{ matrix.arch }})
@@ -210,17 +282,110 @@ jobs:
     runs-on: ubuntu-22.04
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v6
+
       - uses: actions/download-artifact@v8
         with:
+          pattern: "binaries-*"
           path: artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "wheels-*"
+          path: artifacts
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-sdist
+          path: artifacts
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "inner-payloads-*"
+          path: inner-staging/inner
+          merge-multiple: true
+
+      - name: Stage installer scripts
         shell: bash
         run: |
-          cd artifacts
-          sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          for installer in tarkik-installer.ps1 tarkik-installer.sh; do
+            if [ -f "$installer" ]; then
+              cp "$installer" "artifacts/$installer"
+            elif [ -f "scripts/$installer" ]; then
+              cp "scripts/$installer" "artifacts/$installer"
+            else
+              echo "::warning::Installer $installer not found in repo root or scripts/"
+            fi
+          done
+
+      - name: Generate SHA256SUMS.txt (archives + inner payloads)
+        shell: bash
+        run: |
+          (
+            cd artifacts
+            LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt*' -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+          )
+          if [ -d inner-staging/inner ]; then
+            (
+              cd inner-staging
+              LC_ALL=C find inner -type f | LC_ALL=C sort | xargs sha256sum >> ../artifacts/SHA256SUMS.txt
+            )
+          fi
+          cat artifacts/SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt with Minisign and run CI self-check
+        shell: bash
+        env:
+          TARKIK_MINISIGN_SECRET_KEY: ${{ secrets.TARKIK_MINISIGN_SECRET_KEY }}
+          TARKIK_MINISIGN_KEY_PASSWORD: ${{ secrets.TARKIK_MINISIGN_KEY_PASSWORD }}
+          RELEASE_PUBKEY: ${{ vars.TARKIK_MINISIGN_PUBLIC_KEY }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TRUSTED_COMMENT="tarkik:v${TAG#v}"
+
+          if ! command -v minisign >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq minisign
+          fi
+
+          if [ -z "${TARKIK_MINISIGN_SECRET_KEY:-}" ]; then
+            echo "ERROR: TARKIK_MINISIGN_SECRET_KEY secret is not set" >&2
+            exit 1
+          fi
+
+          KEY_FILE="${RUNNER_TEMP}/tarkik-minisign.key"
+          umask 077
+          printf '%s\n' "$TARKIK_MINISIGN_SECRET_KEY" > "$KEY_FILE"
+          trap 'rm -f "$KEY_FILE"' EXIT
+
+          printf '%s\n' "${TARKIK_MINISIGN_KEY_PASSWORD:-}" | \
+            minisign -S -s "$KEY_FILE" -m artifacts/SHA256SUMS.txt -t "$TRUSTED_COMMENT" -x artifacts/SHA256SUMS.txt.sig
+          rm -f "$KEY_FILE"
+
+          PUBKEY="${RELEASE_PUBKEY:-}"
+          if [ -z "$PUBKEY" ] && [ -f crates/tarkik-core/src/verify.rs ]; then
+            PUBKEY=$(grep -E 'pub const RELEASE_PUBKEY' crates/tarkik-core/src/verify.rs | sed -E 's/.*"([^"]+)".*/\1/' | head -n1 || true)
+          fi
+          if [ -z "$PUBKEY" ]; then
+            echo "ERROR: RELEASE_PUBKEY not configured in vars.TARKIK_MINISIGN_PUBLIC_KEY or crates/tarkik-core/src/verify.rs" >&2
+            exit 1
+          fi
+
+          minisign -Vm artifacts/SHA256SUMS.txt -x artifacts/SHA256SUMS.txt.sig -P "$PUBKEY"
+
+          if ! grep -qF "$TRUSTED_COMMENT" artifacts/SHA256SUMS.txt.sig || grep -qF "tarkik:vv" artifacts/SHA256SUMS.txt.sig; then
+            echo "ERROR: Malformed trusted comment in SHA256SUMS.txt.sig (expected $TRUSTED_COMMENT)" >&2
+            cat artifacts/SHA256SUMS.txt.sig >&2
+            exit 1
+          fi
+          echo "Minisign signature and trusted comment ($TRUSTED_COMMENT) verified successfully."
+
+      - name: Attest release artifacts
+        uses: actions/attest@v4
+        with:
+          subject-path: "artifacts/*"
 
       - uses: softprops/action-gh-release@v3
         with:
