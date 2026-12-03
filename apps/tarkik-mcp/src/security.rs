@@ -192,10 +192,8 @@ fn check_denylist(rel_lower: &str, mode: AccessMode) -> Result<()> {
     // Match exact safe .env templates BEFORE .env / .env.* denylist
     let is_safe_env_template =
         matches!(file_name, ".env.example" | ".env.template" | ".env.sample");
-    if !is_safe_env_template {
-        if file_name == ".env" || file_name.starts_with(".env.") {
-            bail!("Access to secret environment file '{file_name}' is denied");
-        }
+    if !is_safe_env_template && (file_name == ".env" || file_name.starts_with(".env.")) {
+        bail!("Access to secret environment file '{file_name}' is denied");
     }
 
     if file_name.ends_with(".pem") || file_name.ends_with(".key") || file_name.starts_with("id_rsa")

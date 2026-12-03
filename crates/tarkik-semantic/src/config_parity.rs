@@ -274,7 +274,12 @@ impl ConfigParityIndex {
                     let (key, val) = entry
                         .split_once(':')
                         .or_else(|| entry.split_once('='))
-                        .map(|(k, v)| (k.trim().trim_matches('"').trim_matches('\''), Some(v.trim())))
+                        .map(|(k, v)| {
+                            (
+                                k.trim().trim_matches('"').trim_matches('\''),
+                                Some(v.trim()),
+                            )
+                        })
                         .unwrap_or(("", None));
                     if is_valid_env_key(key) {
                         self.record_declared_env(&norm, line_no, key, val);
@@ -303,9 +308,10 @@ impl ConfigParityIndex {
                 && !cleaned.starts_with('<')
                 && !cleaned.starts_with("{{")
             {
-                if let (Some(expected), Some(detected)) =
-                    (expected_provider_for_key(key), detect_credential_provider(cleaned))
-                {
+                if let (Some(expected), Some(detected)) = (
+                    expected_provider_for_key(key),
+                    detect_credential_provider(cleaned),
+                ) {
                     if expected != detected {
                         self.credential_mismatches.push((
                             file_path.to_string(),
@@ -375,11 +381,12 @@ impl ConfigParityIndex {
         }
         let dst = &args[args.len() - 1];
         let src = &args[args.len() - 2];
-        let target_candidate = if dst.ends_with('/') || dst.ends_with('\\') || dst == "." || dst == "./" {
-            extract_path_basename(src)
-        } else {
-            extract_path_basename(dst)
-        };
+        let target_candidate =
+            if dst.ends_with('/') || dst.ends_with('\\') || dst == "." || dst == "./" {
+                extract_path_basename(src)
+            } else {
+                extract_path_basename(dst)
+            };
         if let Some(bin) = target_candidate {
             if !matches!(bin.as_str(), "." | ".." | "*") {
                 self.declared_binaries
@@ -575,7 +582,7 @@ impl ConfigParityIndex {
 pub fn extract_systemd_exec_basename(raw_exec: &str) -> Option<String> {
     let stripped = raw_exec
         .trim_start()
-        .trim_start_matches(|c| matches!(c, '-' | '@' | '+' | '!'))
+        .trim_start_matches(['-', '@', '+', '!'])
         .trim_start();
     let first_tok = split_first_shell_token(stripped)?;
     extract_path_basename(&first_tok)
@@ -870,7 +877,11 @@ AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=test
         );
 
         let findings = idx.evaluate(None);
-        assert_eq!(findings.len(), 4, "Expected 4 mismatches, got: {findings:?}");
+        assert_eq!(
+            findings.len(),
+            4,
+            "Expected 4 mismatches, got: {findings:?}"
+        );
         for f in &findings {
             assert_eq!(f.rule_id, "PARITY-CRED-01");
             assert_eq!(f.severity, ParitySeverity::Error);
