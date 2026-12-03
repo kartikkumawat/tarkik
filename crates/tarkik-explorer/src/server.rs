@@ -1929,4 +1929,82 @@ mod tests {
         assert_eq!(ready_rx.recv_timeout(Duration::from_secs(1)), Ok(false));
         assert!(!active.load(Ordering::Acquire));
     }
+
+    #[test]
+    fn test_embedded_ui_and_export_include_wire_tracing_hooks() {
+        let tmp = TempDir::new().expect("temp dir");
+        std::fs::write(
+            tmp.path().join("app.py"),
+            "def main():\n    return helper()\n\ndef helper():\n    return 1\n",
+        )
+        .expect("write app.py");
+
+        let engine = ExplorerEngine::open(tmp.path(), Some("app.py")).expect("engine");
+        let server = ExplorerServer::start(engine, 0).expect("server start");
+        let addr = server.local_addr();
+        let mut conn = TcpStream::connect(addr).expect("connect");
+
+        let (html_head, html_body) = send_http_request(
+            &mut conn,
+            "GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(html_head.contains("200 OK"));
+        let html_str = String::from_utf8_lossy(&html_body);
+        assert!(
+            html_str.contains("activeEdgesGroup"),
+            "/index.html missing activeEdgesGroup"
+        );
+
+        let (css_head, css_body) = send_http_request(
+            &mut conn,
+            "GET /styles.css HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(css_head.contains("200 OK"));
+        let css_str = String::from_utf8_lossy(&css_body);
+        assert!(
+            css_str.contains("wf-edge-hit"),
+            "/styles.css missing wf-edge-hit"
+        );
+
+        let (js_head, js_body) = send_http_request(
+            &mut conn,
+            "GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(js_head.contains("200 OK"));
+        let js_str = String::from_utf8_lossy(&js_body);
+        for hook in [
+            "activeEdgesGroup",
+            "wf-edge-hit",
+            "onEdgeClicked",
+            "computeConnectedTrace",
+            "hitTestCanvasEdge",
+            "computeEdgeBezier",
+        ] {
+            assert!(js_str.contains(hook), "/app.js missing {hook}");
+        }
+
+        let (export_head, export_body) = send_http_request(
+            &mut conn,
+            "GET /api/export?root_file=app.py&scope=project HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(export_head.contains("200 OK"));
+        assert!(export_head.to_ascii_lowercase().contains("text/html"));
+        let export_str = String::from_utf8_lossy(&export_body);
+        assert!(export_str.contains("__TARKIK_SNAPSHOT__"));
+        for hook in [
+            "activeEdgesGroup",
+            "wf-edge-hit",
+            "onEdgeClicked",
+            "computeConnectedTrace",
+            "hitTestCanvasEdge",
+            "computeEdgeBezier",
+        ] {
+            assert!(
+                export_str.contains(hook),
+                "standalone HTML export missing {hook}"
+            );
+        }
+
+        server.stop();
+    }
 }
