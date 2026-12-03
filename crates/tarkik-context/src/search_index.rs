@@ -262,7 +262,7 @@ impl SearchIndex {
             query_parser.parse_query(&sanitized)
         })?;
 
-        let top_docs = searcher.search(&query, &TopDocs::with_limit(limit))?;
+        let top_docs = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
         let mut results = Vec::with_capacity(top_docs.len());
 
         for (score, doc_address) in top_docs {
@@ -353,7 +353,7 @@ impl SearchIndex {
         );
         let query = query_parser.parse_query(trimmed)?;
 
-        let top_docs = searcher.search(&query, &TopDocs::with_limit(limit))?;
+        let top_docs = searcher.search(&query, &TopDocs::with_limit(limit).order_by_score())?;
         let mut results = Vec::with_capacity(top_docs.len());
 
         for (score, doc_address) in top_docs {
