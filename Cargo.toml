@@ -22,7 +22,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 authors = ["Kartik Kumawat <kartikkumawat6931@gmail.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/kartikkumawat/tarkik"
@@ -132,7 +132,7 @@ semver = "1"
 self-replace = "1.5"
 libloading = "0.8"
 tar = "0.4"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 # --- Fast Dev Build Configuration ---
 [profile.dev]

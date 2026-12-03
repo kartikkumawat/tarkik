@@ -572,6 +572,33 @@ pub fn validate_archive_entry_path(raw_path: &str) -> Result<String> {
 }
 
 #[cfg(windows)]
+fn reconcile_zip_local_header(
+    raw_reader: &mut File,
+    header_start: u64,
+    cdh_name_raw: &[u8],
+) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    raw_reader.seek(SeekFrom::Start(header_start))?;
+    let mut lfh = [0u8; 30];
+    raw_reader.read_exact(&mut lfh)?;
+    if lfh[0..4] != [0x50, 0x4b, 0x03, 0x04] {
+        bail!("Invalid ZIP Local File Header signature at offset {header_start}");
+    }
+    let lfh_name_len = u16::from_le_bytes([lfh[26], lfh[27]]) as usize;
+    let mut lfh_name_raw = vec![0u8; lfh_name_len];
+    raw_reader.read_exact(&mut lfh_name_raw)?;
+    if lfh_name_raw != cdh_name_raw {
+        bail!(
+            "Zip Cloaking detected: Local File Header name '{}' mismatches Central Directory name '{}'",
+            String::from_utf8_lossy(&lfh_name_raw),
+            String::from_utf8_lossy(cdh_name_raw)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn extract_safe_archive_entry(
     archive_path: &Path,
     expected_inner_key: &str,
@@ -579,22 +606,29 @@ fn extract_safe_archive_entry(
     staged_dest: &Path,
 ) -> Result<[u8; 32]> {
     let file = File::open(archive_path)?;
+    let mut raw_reader = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file).context("Invalid zip archive")?;
+    let mut matched_digest: Option<[u8; 32]> = None;
 
     for idx in 0..archive.len() {
         let entry = archive.by_index(idx)?;
         if entry.is_dir() {
             continue;
         }
+        let entry_name = entry.name().context("Invalid zip entry name")?;
         if entry.is_symlink() {
-            bail!("Refusing symlink entry '{}' in zip archive", entry.name());
+            bail!("Refusing symlink entry '{entry_name}' in zip archive");
         }
-        let normalized = validate_archive_entry_path(entry.name())?;
+        reconcile_zip_local_header(&mut raw_reader, entry.header_start(), entry.name_raw())?;
+        let normalized = validate_archive_entry_path(&entry_name)?;
         let matches_target = normalized == expected_inner_key
             || normalized == target_filename
             || normalized.ends_with(&format!("/{target_filename}"));
         if !matches_target {
             continue;
+        }
+        if matched_digest.is_some() {
+            bail!("Duplicate target artifact '{target_filename}' in zip archive");
         }
 
         let mut out = OpenOptions::new()
@@ -604,10 +638,11 @@ fn extract_safe_archive_entry(
             .open(staged_dest)?;
         let (_, digest) = copy_and_hash_limited(entry, &mut out, MAX_EXTRACTED_BYTES)?;
         out.sync_all()?;
-        return Ok(digest);
+        matched_digest = Some(digest);
     }
 
-    bail!("Archive did not contain expected artifact '{target_filename}'")
+    matched_digest
+        .ok_or_else(|| anyhow!("Archive did not contain expected artifact '{target_filename}'"))
 }
 
 #[cfg(unix)]
@@ -1359,6 +1394,39 @@ mod tests {
                 tarkik_core::verify::VerifyError::PayloadTooLarge { max_bytes: 1024 }
             ),
             "expected PayloadTooLarge, got: {err:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_zip_cloaking_dual_header_mismatch_rejected() {
+        use std::io::Write as _;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let zip_path = tmp.path().join("cloaked.zip");
+        {
+            let f = File::create(&zip_path).expect("create zip");
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("safe.bin", opts).expect("start_file");
+            zw.write_all(b"payload").expect("write");
+            zw.finish().expect("finish");
+        }
+        // Mutate the Local File Header filename (offset 30..38) while leaving Central Directory as "safe.bin"
+        let mut bytes = fs::read(&zip_path).expect("read zip");
+        assert_eq!(&bytes[30..38], b"safe.bin");
+        bytes[30..38].copy_from_slice(b"evil.exe");
+        fs::write(&zip_path, &bytes).expect("write cloaked zip");
+
+        let dest = tmp.path().join("out.bin");
+        let err =
+            extract_safe_archive_entry(&zip_path, "inner/safe.bin", "safe.bin", &dest).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("Zip Cloaking")
+                || msg.contains("mismatches")
+                || msg.contains("Invalid zip"),
+            "unexpected error: {msg}"
         );
     }
 
