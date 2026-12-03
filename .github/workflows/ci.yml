@@ -56,6 +56,17 @@ jobs:
             exit 1
           fi
 
+      - name: Assert tarkik-mcp normal dependencies exclude outbound HTTP/socket crates
+        shell: bash
+        run: |
+          TREE=$(cargo tree -p tarkik-mcp -e normal)
+          echo "$TREE"
+          if echo "$TREE" | grep -qE '(^|[[:space:]])(reqwest|hyper|ureq|tungstenite)([[:space:]]|$)'; then
+            echo "ERROR: tarkik-mcp normal dependencies must not contain reqwest, hyper, ureq, or tungstenite!"
+            echo "$TREE" | grep -E '(^|[[:space:]])(reqwest|hyper|ureq|tungstenite)([[:space:]]|$)'
+            exit 1
+          fi
+
       - name: Build CLI (with bundled-explorer) and MCP binaries for E2E
         shell: bash
         run: |
