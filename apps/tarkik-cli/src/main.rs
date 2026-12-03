@@ -1,13 +1,16 @@
+mod installer;
+
 use anyhow::{bail, Context, Result};
 use std::env;
 use std::fs;
-use std::io::BufRead;
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tarkik_analyzer::{AnalysisReport, DiagnosticSeverity, StaticAnalyzer};
 use tarkik_core::SymbolId;
+#[cfg(feature = "bundled-explorer")]
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::{build_review_pack, ControlPlanePolicy, ImpactAnalyzer};
@@ -54,6 +57,30 @@ enum CliAction {
         export_md: Option<PathBuf>,
         full_project: bool,
     },
+    PluginDispatch {
+        plugin: String,
+        args: Vec<String>,
+        yes: bool,
+    },
+    Mcp {
+        target_dir: Option<PathBuf>,
+        persist: bool,
+        storage_quota_mb: Option<u64>,
+        allow_writes: bool,
+    },
+    PluginInstall {
+        name: String,
+        version: Option<String>,
+        yes: bool,
+    },
+    PluginList,
+    LangInstall {
+        lang: String,
+        version: Option<String>,
+        yes: bool,
+    },
+    LangList,
+    Update(installer::UpdateOptions),
 }
 
 fn parse_severity(s: &str) -> Result<DiagnosticSeverity> {
@@ -86,6 +113,221 @@ where
 {
     let mut iter = args.into_iter().peekable();
     let _program = iter.next();
+
+    if matches!(iter.peek().map(String::as_str), Some("scip" | "trace")) {
+        let plugin = iter.next().expect("peeked plugin name");
+        let mut yes = false;
+        let mut forwarded = Vec::new();
+        for arg in iter {
+            if arg == "--yes" || arg == "-y" {
+                yes = true;
+            } else {
+                forwarded.push(arg);
+            }
+        }
+        return Ok(CliAction::PluginDispatch {
+            plugin,
+            args: forwarded,
+            yes,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("mcp") {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut persist = false;
+        let mut storage_quota_mb: Option<u64> = None;
+        let mut allow_writes = false;
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(CliAction::Help),
+                "-V" | "--version" => return Ok(CliAction::Version),
+                "--persist" => persist = true,
+                "--allow-writes" => allow_writes = true,
+                "--profile" => {}
+                "--storage-quota-mb" => {
+                    let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
+                    let mb = raw.parse::<u64>().with_context(|| {
+                        format!("Invalid --storage-quota-mb '{raw}'. Expected positive integer")
+                    })?;
+                    if mb == 0 {
+                        bail!("--storage-quota-mb must be at least 1.");
+                    }
+                    storage_quota_mb = Some(mb);
+                }
+                _ if arg.starts_with("--storage-quota-mb=") => {
+                    let val = arg.strip_prefix("--storage-quota-mb=").unwrap_or("");
+                    let raw = take_flag_value("--storage-quota-mb", Some(val), &mut iter)?;
+                    let mb = raw.parse::<u64>().with_context(|| {
+                        format!("Invalid --storage-quota-mb '{raw}'. Expected positive integer")
+                    })?;
+                    if mb == 0 {
+                        bail!("--storage-quota-mb must be at least 1.");
+                    }
+                    storage_quota_mb = Some(mb);
+                }
+                _ if arg.starts_with('-') => {
+                    bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                }
+                _ => {
+                    if target_dir.is_some() {
+                        bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage.");
+                    }
+                    target_dir = Some(PathBuf::from(arg));
+                }
+            }
+        }
+        return Ok(CliAction::Mcp {
+            target_dir,
+            persist,
+            storage_quota_mb,
+            allow_writes,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("plugin") {
+        let _ = iter.next();
+        match iter.next().as_deref() {
+            Some("list") => {
+                if let Some(arg) = iter.next() {
+                    if matches!(arg.as_str(), "-h" | "--help") {
+                        return Ok(CliAction::Help);
+                    }
+                    bail!("Unexpected argument '{arg}' after 'tarkik plugin list'.");
+                }
+                return Ok(CliAction::PluginList);
+            }
+            Some("install") => {
+                let mut name: Option<String> = None;
+                let mut version: Option<String> = None;
+                let mut yes = false;
+                while let Some(arg) = iter.next() {
+                    match arg.as_str() {
+                        "-h" | "--help" => return Ok(CliAction::Help),
+                        "-V" | "--version" => return Ok(CliAction::Version),
+                        "--yes" | "-y" => yes = true,
+                        "--version" => {
+                            version = Some(take_flag_value("--version", None, &mut iter)?);
+                        }
+                        _ if arg.starts_with("--version=") => {
+                            let val = arg.strip_prefix("--version=").unwrap_or("");
+                            version = Some(take_flag_value("--version", Some(val), &mut iter)?);
+                        }
+                        _ if arg.starts_with('-') => {
+                            bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                        }
+                        _ => {
+                            if name.is_some() {
+                                bail!(
+                                    "Unexpected argument '{arg}'. Run 'tarkik --help' for usage."
+                                );
+                            }
+                            name = Some(arg);
+                        }
+                    }
+                }
+                let name = name.ok_or_else(|| {
+                    anyhow::anyhow!("Missing plugin name. Usage: tarkik plugin install <NAME>")
+                })?;
+                return Ok(CliAction::PluginInstall { name, version, yes });
+            }
+            Some("-h" | "--help") => return Ok(CliAction::Help),
+            Some(other) => {
+                bail!("Unknown plugin subcommand '{other}'. Expected 'install' or 'list'.")
+            }
+            None => bail!("Missing plugin subcommand. Expected 'install' or 'list'."),
+        }
+    }
+
+    if iter.peek().map(String::as_str) == Some("lang") {
+        let _ = iter.next();
+        match iter.next().as_deref() {
+            Some("list") => {
+                if let Some(arg) = iter.next() {
+                    if matches!(arg.as_str(), "-h" | "--help") {
+                        return Ok(CliAction::Help);
+                    }
+                    bail!("Unexpected argument '{arg}' after 'tarkik lang list'.");
+                }
+                return Ok(CliAction::LangList);
+            }
+            Some("install") => {
+                let mut lang: Option<String> = None;
+                let mut version: Option<String> = None;
+                let mut yes = false;
+                while let Some(arg) = iter.next() {
+                    match arg.as_str() {
+                        "-h" | "--help" => return Ok(CliAction::Help),
+                        "-V" | "--version" => return Ok(CliAction::Version),
+                        "--yes" | "-y" => yes = true,
+                        "--version" => {
+                            version = Some(take_flag_value("--version", None, &mut iter)?);
+                        }
+                        _ if arg.starts_with("--version=") => {
+                            let val = arg.strip_prefix("--version=").unwrap_or("");
+                            version = Some(take_flag_value("--version", Some(val), &mut iter)?);
+                        }
+                        _ if arg.starts_with('-') => {
+                            bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                        }
+                        _ => {
+                            if lang.is_some() {
+                                bail!(
+                                    "Unexpected argument '{arg}'. Run 'tarkik --help' for usage."
+                                );
+                            }
+                            lang = Some(arg);
+                        }
+                    }
+                }
+                let lang = lang.ok_or_else(|| {
+                    anyhow::anyhow!("Missing language name. Usage: tarkik lang install <LANG>")
+                })?;
+                return Ok(CliAction::LangInstall { lang, version, yes });
+            }
+            Some("-h" | "--help") => return Ok(CliAction::Help),
+            Some(other) => {
+                bail!("Unknown lang subcommand '{other}'. Expected 'install' or 'list'.")
+            }
+            None => bail!("Missing lang subcommand. Expected 'install' or 'list'."),
+        }
+    }
+
+    if iter.peek().map(String::as_str) == Some("update") {
+        let _ = iter.next();
+        let mut check = false;
+        let mut yes = false;
+        let mut version: Option<String> = None;
+        let mut allow_downgrade = false;
+        let mut force = false;
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(CliAction::Help),
+                "-V" => return Ok(CliAction::Version),
+                "--check" => check = true,
+                "--yes" | "-y" => yes = true,
+                "--allow-downgrade" => allow_downgrade = true,
+                "--force" => force = true,
+                "--version" => {
+                    version = Some(take_flag_value("--version", None, &mut iter)?);
+                }
+                _ if arg.starts_with("--version=") => {
+                    let val = arg.strip_prefix("--version=").unwrap_or("");
+                    version = Some(take_flag_value("--version", Some(val), &mut iter)?);
+                }
+                _ => bail!(
+                    "Unknown option '{arg}' for 'tarkik update'. Run 'tarkik --help' for usage."
+                ),
+            }
+        }
+        return Ok(CliAction::Update(installer::UpdateOptions {
+            check,
+            yes,
+            version,
+            allow_downgrade,
+            force,
+        }));
+    }
 
     if iter.peek().map(String::as_str) == Some("ui") {
         let _ = iter.next();
@@ -469,6 +711,11 @@ USAGE:
   tarkik audit [TARGET_DIRECTORY] [--json] [--no-tests] [--min-severity <suggestion|warning|error>]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--project] [--export-html <PATH>] [--export-md <PATH>]
+  tarkik mcp [TARGET_DIRECTORY] [--persist] [--storage-quota-mb <MB>] [--allow-writes]
+  tarkik scip|trace [ARGS...]
+  tarkik plugin <install <NAME> [--version <VER>] [--yes] | list>
+  tarkik lang <install <LANG> [--version <VER>] [--yes] | list>
+  tarkik update [--check] [--yes] [--version <VER> [--allow-downgrade]] [--force]
   tarkik profile-report [--log <PATH>]
   tarkik telemetry dump [--top-slow] [--top-mem] [--file <PATH>]
   tarkik --help | -h
@@ -965,9 +1212,191 @@ fn reclaim_mimalloc_pages() {
     unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
+fn dispatch_plugin(plugin: &str, forwarded_args: &[String], auto_yes: bool) -> Result<()> {
+    let tarkik_home = installer::resolve_tarkik_home();
+    let version = env!("CARGO_PKG_VERSION");
+
+    let bin_path = match installer::verify_cached_plugin(&tarkik_home, version, plugin) {
+        Ok(path) => path,
+        Err(verify_err) => {
+            let expected_path = installer::plugin_install_path(&tarkik_home, version, plugin);
+            if expected_path.exists() {
+                return Err(verify_err);
+            }
+            if !auto_yes {
+                print!(
+                    "Plugin '{}' (v{}) is not installed. Download and install now? [y/N]: ",
+                    plugin, version
+                );
+                io::stdout().flush()?;
+                let mut answer = String::new();
+                io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    bail!("Plugin '{}' is not installed. Run 'tarkik plugin install {}' to install it.", plugin, plugin);
+                }
+            }
+            let opts = installer::InstallOptions {
+                tarkik_home: tarkik_home.clone(),
+                ..installer::InstallOptions::default()
+            };
+            installer::install_plugin(&opts, plugin, version)?;
+            installer::verify_cached_plugin(&tarkik_home, version, plugin)?
+        }
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = Command::new(&bin_path).args(forwarded_args).exec();
+        bail!(
+            "Failed to exec plugin '{}' at {}: {err}",
+            plugin,
+            bin_path.display()
+        );
+    }
+
+    #[cfg(not(unix))]
+    {
+        let status = Command::new(&bin_path)
+            .args(forwarded_args)
+            .status()
+            .with_context(|| {
+                format!(
+                    "Failed to spawn plugin '{}' at {}",
+                    plugin,
+                    bin_path.display()
+                )
+            })?;
+        if !status.success() {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        Ok(())
+    }
+}
+
+fn run_mcp(
+    target_dir_opt: Option<PathBuf>,
+    persist_flag: bool,
+    storage_quota_mb: Option<u64>,
+    allow_writes: bool,
+) -> Result<()> {
+    let target_dir = resolve_target_dir(target_dir_opt)?;
+    let persist_path = if persist_flag {
+        Some(target_dir.join(".tarkik").join("tarkik.db"))
+    } else {
+        None
+    };
+    let state = tarkik_mcp::McpState::initialize_with_options(
+        &target_dir,
+        persist_path.as_deref(),
+        storage_quota_mb,
+        allow_writes,
+    )
+    .context("Failed to initialize Tarkik MCP state")?;
+    reclaim_mimalloc_pages();
+
+    let server = tarkik_mcp::McpServer::new(Arc::new(state));
+    server.run_stdio().context("MCP stdio server error")?;
+    Ok(())
+}
+
+fn run_plugin_install(name: &str, version_opt: Option<&str>, yes: bool) -> Result<()> {
+    let version = version_opt.unwrap_or(env!("CARGO_PKG_VERSION"));
+    if !yes {
+        print!("Install plugin '{}' (v{})? [y/N]: ", name, version);
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("Cancelled.");
+            return Ok(());
+        }
+    }
+    let opts = installer::InstallOptions::default();
+    let installed = installer::install_plugin(&opts, name, version)?;
+    println!(
+        "Installed plugin '{}' v{} at {}",
+        name,
+        version,
+        installed.display()
+    );
+    Ok(())
+}
+
+fn run_plugin_list() -> Result<()> {
+    let tarkik_home = installer::resolve_tarkik_home();
+    let plugins = installer::list_installed_plugins(&tarkik_home)?;
+    if plugins.is_empty() {
+        println!("No plugins installed in {}.", tarkik_home.display());
+    } else {
+        for (ver, name, path) in plugins {
+            println!("{ver}\t{name}\t{}", path.display());
+        }
+    }
+    Ok(())
+}
+
+fn run_lang_install(lang: &str, version_opt: Option<&str>, yes: bool) -> Result<()> {
+    let version = version_opt.unwrap_or(env!("CARGO_PKG_VERSION"));
+    if !yes {
+        print!("Install grammar '{}' (v{})? [y/N]: ", lang, version);
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("Cancelled.");
+            return Ok(());
+        }
+    }
+    let opts = installer::InstallOptions::default();
+    let installed = installer::install_grammar(&opts, lang, version)?;
+    println!(
+        "Installed grammar '{}' v{} at {}",
+        lang,
+        version,
+        installed.display()
+    );
+    Ok(())
+}
+
+fn run_lang_list() -> Result<()> {
+    let tarkik_home = installer::resolve_tarkik_home();
+    let grammars = installer::list_installed_grammars(&tarkik_home)?;
+    if grammars.is_empty() {
+        println!(
+            "No dynamic grammars installed in {}.",
+            tarkik_home.display()
+        );
+    } else {
+        for (ver, lang, path) in grammars {
+            println!("{ver}\t{lang}\t{}", path.display());
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     init_allocator();
-    let action = parse_args(env::args())?;
+    let raw_args: Vec<String> = env::args().collect();
+    let action = parse_args(raw_args.iter().cloned())?;
+
+    // Line-1 Plugin Dispatch right after parse_args (before SQLite/sysinfo/LanguageRegistry/telemetry).
+    match &action {
+        CliAction::PluginDispatch { plugin, args, yes } => {
+            return dispatch_plugin(plugin, args, *yes);
+        }
+        #[cfg(not(feature = "bundled-explorer"))]
+        CliAction::Ui { .. } => {
+            let forwarded: Vec<String> = raw_args.iter().skip(2).cloned().collect();
+            let yes = forwarded.iter().any(|a| a == "--yes" || a == "-y");
+            let clean_args: Vec<String> = forwarded
+                .into_iter()
+                .filter(|a| a != "--yes" && a != "-y")
+                .collect();
+            return dispatch_plugin("ui", &clean_args, yes);
+        }
+        _ => {}
+    }
 
     match action {
         CliAction::Help => {
@@ -978,6 +1407,22 @@ fn main() -> Result<()> {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        CliAction::PluginDispatch { .. } => unreachable!("handled in Line-1 Plugin Dispatch"),
+        CliAction::Mcp {
+            target_dir,
+            persist,
+            storage_quota_mb,
+            allow_writes,
+        } => run_mcp(target_dir, persist, storage_quota_mb, allow_writes),
+        CliAction::PluginInstall { name, version, yes } => {
+            run_plugin_install(&name, version.as_deref(), yes)
+        }
+        CliAction::PluginList => run_plugin_list(),
+        CliAction::LangInstall { lang, version, yes } => {
+            run_lang_install(&lang, version.as_deref(), yes)
+        }
+        CliAction::LangList => run_lang_list(),
+        CliAction::Update(opts) => installer::run_update(opts),
         CliAction::ProfileReport { log_path } => run_profile_report(log_path),
         CliAction::TelemetryDump {
             file_path,
@@ -995,6 +1440,7 @@ fn main() -> Result<()> {
             diff_range,
             json,
         } => run_review_pack(target_dir, diff_range, json),
+        #[cfg(feature = "bundled-explorer")]
         CliAction::Ui {
             target_dir,
             root_file,
@@ -1014,6 +1460,8 @@ fn main() -> Result<()> {
             export_md,
             full_project,
         ),
+        #[cfg(not(feature = "bundled-explorer"))]
+        CliAction::Ui { .. } => unreachable!("handled in Line-1 Plugin Dispatch"),
         CliAction::Run {
             target_dir,
             impact_target,
@@ -1412,6 +1860,7 @@ fn validate_loopback_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "bundled-explorer")]
 fn open_in_browser(url: &str) -> Result<()> {
     validate_loopback_url(url)?;
 
@@ -1439,6 +1888,7 @@ fn open_in_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "bundled-explorer")]
 fn write_export_file(export_path: &Path, content: &str, label: &str) -> Result<()> {
     if let Some(parent) = export_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1454,6 +1904,7 @@ fn write_export_file(export_path: &Path, content: &str, label: &str) -> Result<(
         .with_context(|| format!("failed to write {label} to {}", export_path.display()))
 }
 
+#[cfg(feature = "bundled-explorer")]
 #[allow(clippy::too_many_arguments)]
 fn run_ui(
     target_dir_opt: Option<PathBuf>,
@@ -2072,5 +2523,97 @@ mod tests {
 
         assert!(run_telemetry_dump(Some(bin_path.clone()), true, false).is_ok());
         let _ = std::fs::remove_file(bin_path);
+    }
+
+    #[test]
+    fn test_cli_new_subcommands_parse() {
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "mcp",
+                ".",
+                "--persist",
+                "--storage-quota-mb=128",
+                "--allow-writes"
+            ]))
+            .unwrap(),
+            CliAction::Mcp {
+                target_dir: Some(PathBuf::from(".")),
+                persist: true,
+                storage_quota_mb: Some(128),
+                allow_writes: true,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "scip", "--yes", "--out", "index.scip"])).unwrap(),
+            CliAction::PluginDispatch {
+                plugin: "scip".to_string(),
+                args: vec!["--out".to_string(), "index.scip".to_string()],
+                yes: true,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "trace", "--depth=4"])).unwrap(),
+            CliAction::PluginDispatch {
+                plugin: "trace".to_string(),
+                args: vec!["--depth=4".to_string()],
+                yes: false,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "plugin",
+                "install",
+                "ui",
+                "--version=0.2.0",
+                "-y"
+            ]))
+            .unwrap(),
+            CliAction::PluginInstall {
+                name: "ui".to_string(),
+                version: Some("0.2.0".to_string()),
+                yes: true,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "plugin", "list"])).unwrap(),
+            CliAction::PluginList
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "lang", "install", "go", "--yes"])).unwrap(),
+            CliAction::LangInstall {
+                lang: "go".to_string(),
+                version: None,
+                yes: true,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "lang", "list"])).unwrap(),
+            CliAction::LangList
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "update",
+                "--check",
+                "--version=0.1.0",
+                "--allow-downgrade",
+                "--force"
+            ]))
+            .unwrap(),
+            CliAction::Update(installer::UpdateOptions {
+                check: true,
+                yes: false,
+                version: Some("0.1.0".to_string()),
+                allow_downgrade: true,
+                force: true,
+            })
+        );
     }
 }

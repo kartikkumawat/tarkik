@@ -8,17 +8,22 @@ license.workspace = true
 repository.workspace = true
 description = "Command-line interface for Tarkik Engine repository intelligence and indexing"
 
+[features]
+default = []
+bundled-explorer = ["dep:tarkik-explorer", "dep:tokio"]
+
 [dependencies]
-tarkik-core.workspace = true
+tarkik-core = { workspace = true, features = ["verify"] }
 tarkik-filesystem.workspace = true
-tarkik-language.workspace = true
+tarkik-language = { workspace = true, features = ["dynamic-grammars"] }
 tarkik-parser.workspace = true
 tarkik-semantic.workspace = true
 tarkik-graph.workspace = true
 tarkik-storage.workspace = true
 tarkik-impact.workspace = true
 tarkik-analyzer.workspace = true
-tarkik-explorer.workspace = true
+tarkik-mcp = { workspace = true, default-features = false }
+tarkik-explorer = { workspace = true, optional = true }
 serde_json.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
@@ -27,8 +32,21 @@ mimalloc.workspace = true
 libmimalloc-sys.workspace = true
 tree-sitter.workspace = true
 rayon.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 rusqlite.workspace = true
+ureq.workspace = true
+semver.workspace = true
+self-replace.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+tar.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [[bin]]
 name = "tarkik"
