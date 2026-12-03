@@ -3,7 +3,9 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
+#[cfg(feature = "async-server")]
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(feature = "async-server")]
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
@@ -69,6 +71,7 @@ impl McpServer {
     }
 
     /// Handles a single JSON-RPC line asynchronously, offloading heavy CPU operations.
+    #[cfg(feature = "async-server")]
     pub async fn handle_line_async(&self, line: &str) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -193,6 +196,7 @@ impl McpServer {
     }
 
     /// Dispatches a method by name asynchronously, offloading heavy CPU tool calls to `spawn_blocking`.
+    #[cfg(feature = "async-server")]
     async fn dispatch_method_async(
         &self,
         method: &str,
@@ -329,7 +333,15 @@ impl McpServer {
         Ok(())
     }
 
+    /// Runs the synchronous stdio loop over standard input and standard output.
+    pub fn run_stdio(&self) -> std::io::Result<()> {
+        let stdin = std::io::BufReader::with_capacity(65536, std::io::stdin().lock());
+        let stdout = std::io::BufWriter::with_capacity(65536, std::io::stdout().lock());
+        self.run(stdin, stdout)
+    }
+
     /// Runs the non-blocking async stdio loop with cooperative cancellation.
+    #[cfg(feature = "async-server")]
     pub async fn run_async<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
         &self,
         mut reader: R,
@@ -401,6 +413,43 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn test_mcp_server_sync_run_and_tools() {
+        let tmp = tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::write(
+            root.join("example.py"),
+            "def calculate(x: int) -> int:\n    return x * 2\n",
+        )
+        .expect("write python file");
+
+        let state = McpState::initialize(root, None).expect("mcp state init");
+        let server = McpServer::new(Arc::new(state));
+
+        let input_data = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test-client","version":"1.0"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_symbols","arguments":{"query":"calculate"}}}"#,
+            "\n",
+        );
+        let reader = std::io::BufReader::new(input_data.as_bytes());
+        let mut output_data = Vec::new();
+
+        server
+            .run(reader, &mut output_data)
+            .expect("sync run success");
+
+        let out_str = String::from_utf8_lossy(&output_data);
+        assert!(out_str.contains("\"name\":\"tarkik-mcp\""));
+        assert!(out_str.contains("\"id\":2"));
+        assert!(out_str.contains("\"result\":{}"));
+        assert!(out_str.contains("\"id\":3"));
+        assert!(out_str.contains("calculate"));
+    }
+
+    #[cfg(feature = "async-server")]
     #[tokio::test]
     async fn test_mcp_server_async_lifecycle_and_tools() {
         let tmp = tempdir().expect("tempdir");
