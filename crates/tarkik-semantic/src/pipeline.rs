@@ -379,7 +379,7 @@ mod tests {
         let mut pipeline = SemanticPipeline::new(registry);
         let summary = pipeline.ingest_repository(dir.path()).expect("ingest");
         assert_eq!(summary.source_files_analyzed, 1);
-        assert!(pipeline.symbol_table().len() >= 1);
+        assert!(!pipeline.symbol_table().is_empty());
         assert!(pipeline.symbol_table().cold_extras_len() >= 1);
 
         let cold_dir = dir.path().join(".tarkik");

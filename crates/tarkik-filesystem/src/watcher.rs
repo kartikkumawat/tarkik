@@ -470,22 +470,46 @@ mod tests {
             "Spurious touch event was not deduplicated!"
         );
 
-        // Modify content
+        // Modify content (poll up to 2s so loaded CI runners never flake on OS FS delivery)
         std::fs::write(&initial_file, "pub fn add() { 1 + 1; }").expect("write mod");
-        std::thread::sleep(Duration::from_millis(200));
-        let events = watcher.poll_events();
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, FileEvent::Modified(f) if f.relative_path == "lib.rs")));
+        let mod_deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_modified = false;
+        while Instant::now() < mod_deadline {
+            let events = watcher.poll_events();
+            if events
+                .iter()
+                .any(|e| matches!(e, FileEvent::Modified(f) if f.relative_path == "lib.rs"))
+            {
+                saw_modified = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            saw_modified,
+            "Expected FileEvent::Modified for lib.rs within 2s"
+        );
 
         // Create new file
         let new_file = root.join("utils.rs");
         std::fs::write(&new_file, "pub fn util() {}").expect("write new");
-        std::thread::sleep(Duration::from_millis(200));
-        let events = watcher.poll_events();
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, FileEvent::Created(f) if f.relative_path == "utils.rs")));
+        let create_deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_created = false;
+        while Instant::now() < create_deadline {
+            let events = watcher.poll_events();
+            if events
+                .iter()
+                .any(|e| matches!(e, FileEvent::Created(f) if f.relative_path == "utils.rs"))
+            {
+                saw_created = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            saw_created,
+            "Expected FileEvent::Created for utils.rs within 2s"
+        );
     }
 
     #[test]

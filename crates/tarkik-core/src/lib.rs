@@ -28,6 +28,8 @@ pub mod interner;
 pub mod profiler;
 /// Directed graph relationship kinds.
 pub mod relationship;
+/// Centralized Tokio multi-threaded runtime builder.
+pub mod runtime;
 /// Source code position and span representations.
 pub mod span;
 /// Symbol classifications and visibility modifiers.
@@ -43,6 +45,7 @@ pub use id::{FileId, RevisionId, SymbolId};
 pub use interner::{ColdStringTable, InternedStr, StringId, StringInterner};
 pub use profiler::{AdaptiveConfig, GpuKind, HardwareProfile, ResourceTier, SystemProfiler};
 pub use relationship::RelationshipKind;
+pub use runtime::build_runtime;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
 pub use telemetry::{

@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --workspace --message-format=short 2>&1 | tee ci-logs/clippy.log
+          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee ci-logs/clippy.log
 
       - name: Build CLI and MCP binaries for E2E
         run: cargo build -p tarkik-cli -p tarkik-mcp
@@ -67,11 +67,11 @@ jobs:
           set -o pipefail
           cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu 2>&1 | tee ci-logs/workspace-tests.log
 
-      - name: Run isolated idle-CPU telemetry test
+      - name: Run Isolated Idle-CPU Telemetry Test
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p tarkik-core --lib test_telemetry_clean_drop_flush_and_idle_cpu -- --exact 2>&1 | tee ci-logs/idle-cpu-test.log
+          cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact 2>&1 | tee ci-logs/idle-cpu-test.log
 
       - name: Upload suite logs
         if: always()
@@ -187,9 +187,15 @@ jobs:
                   )
 
               # 2. Run persistent scan with 16 MiB quota and NO --profile flag
+              local_app = os.environ.get("LOCALAPPDATA")
+              prof_base = pathlib.Path(local_app) if local_app else pathlib.Path(".")
+              prof_file = prof_base / "tarkik" / "tarkik-profile.jsonl"
+              if prof_file.exists():
+                  prof_file.unlink()
+
               t0 = time.perf_counter()
               scan1 = subprocess.run(
-                  [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
+                  [str(tarkik_bin), str(repo), "--persist", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
               )
@@ -201,6 +207,7 @@ jobs:
               assert scan1.returncode == 0, f"Initial scan failed: {scan1.stderr}"
 
               tarkik_dir = repo / ".tarkik"
+              cache_dir = tarkik_dir / "cache"
               db_path = tarkik_dir / "tarkik.db"
               wal_path = tarkik_dir / "tarkik.db-wal"
               shm_path = tarkik_dir / "tarkik.db-shm"
@@ -221,8 +228,6 @@ jobs:
               assert wal_bytes <= 4096, f"WAL not truncated: {wal_bytes}B"
               assert tel_bytes <= 16 * 1024 * 1024, f"telemetry.bin exceeded 16 MiB: {tel_bytes}B"
 
-              local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share")
-              prof_file = pathlib.Path(local_app) / "tarkik" / "tarkik-profile.jsonl"
               assert not prof_file.exists(), f"Unexpected profiler file created without --profile: {prof_file}"
               report["assertions"]["profile_disabled_by_default"] = True
 
@@ -233,7 +238,7 @@ jobs:
                   (sub / f"lib_{i}.rs").unlink()
 
               scan2 = subprocess.run(
-                  [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
+                  [str(tarkik_bin), str(repo), "--persist", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
               )
@@ -280,7 +285,8 @@ jobs:
               ro_conn.execute("BEGIN")
               ro_conn.execute("SELECT COUNT(*) FROM files").fetchone()
 
-              dummy_lock_file = tarkik_dir / "snap_1.rkyv"
+              cache_dir.mkdir(parents=True, exist_ok=True)
+              dummy_lock_file = cache_dir / "snap_1.rkyv"
               dummy_lock_file.write_bytes(b"TKS1" + b"\x00" * 124)
               f_handle = open(dummy_lock_file, "rb")
               mm = mmap.mmap(f_handle.fileno(), 0, access=mmap.ACCESS_READ)
@@ -289,7 +295,7 @@ jobs:
                   for run_idx in range(4):
                       (repo / f"churn_{run_idx}.py").write_text(f"def churn_{run_idx}(): pass\n")
                       churn = subprocess.run(
-                          [str(tarkik_bin), "scan", str(repo), "--persist", "--storage-quota-mb", "16"],
+                          [str(tarkik_bin), str(repo), "--persist", "--storage-quota-mb", "16"],
                           capture_output=True,
                           text=True,
                       )
@@ -305,18 +311,26 @@ jobs:
 
               # 5. Final uncontested scan with --profile enabled to capture telemetry artifact
               final_scan = subprocess.run(
-                  [str(tarkik_bin), "scan", str(repo), "--persist", "--profile", "--storage-quota-mb", "16"],
+                  [str(tarkik_bin), str(repo), "--persist", "--profile", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
               )
               (ci_logs / "final_profile_scan.stderr.log").write_text(final_scan.stderr, encoding="utf-8")
               assert final_scan.returncode == 0, f"Final profile scan failed: {final_scan.stderr}"
 
-              if prof_file.exists():
-                  shutil.copy2(prof_file, ci_logs / "tarkik-profile.jsonl")
-                  prof_file.unlink()
+              assert prof_file.exists(), f"Expected profiler log with --profile at {prof_file}"
+              prof_text = prof_file.read_text(encoding="utf-8")
+              assert '"event"' in prof_text, f"Expected JSONL event in {prof_file}"
+              shutil.copy2(prof_file, ci_logs / "tarkik-profile.jsonl")
+              prof_file.unlink()
+              if not local_app:
+                  try:
+                      prof_file.parent.rmdir()
+                  except OSError:
+                      pass
+              report["assertions"]["profile_created_with_flag"] = True
 
-              snaps = list(tarkik_dir.glob("snap_*.rkyv"))
+              snaps = list(cache_dir.glob("snap_*.rkyv"))
               report["metrics"]["retained_snapshots"] = len(snaps)
               assert len(snaps) <= 4, f"Too many snapshots retained: {snaps}"
               write_report()

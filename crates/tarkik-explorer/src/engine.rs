@@ -134,6 +134,15 @@ pub struct ExplorerEngine {
     started_at: Instant,
 }
 
+/// Resolve optional `TARKIK_ENABLE_WATCHER` override against the hardware-tier default.
+fn resolve_watcher_override(base: bool, env_val: Option<&str>) -> bool {
+    match env_val.map(str::trim) {
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => true,
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
+        _ => base,
+    }
+}
+
 /// Internal helper holding the results of dynamic programming workflow analytics.
 struct DpWorkflowAnalytics {
     critical_path: Vec<String>,
@@ -331,7 +340,10 @@ impl ExplorerEngine {
             StorageEngine::open_in_memory().map_err(|e| ExplorerError::Analysis(e.to_string()))?;
 
         let hw = HardwareProfile::detect();
-        let adaptive_cfg = AdaptiveConfig::from_tier(hw.resource_tier);
+        let mut adaptive_cfg = AdaptiveConfig::from_tier(hw.resource_tier);
+        let watcher_env = std::env::var("TARKIK_ENABLE_WATCHER").ok();
+        adaptive_cfg.enable_watcher =
+            resolve_watcher_override(adaptive_cfg.enable_watcher, watcher_env.as_deref());
 
         let scanner = RepositoryScanner::with_config(ScannerConfig::default());
         let file_id_counter = AtomicU32::new(1);
@@ -621,20 +633,19 @@ impl ExplorerEngine {
         let mut removed_rel: Vec<String> = Vec::new();
 
         for path in changed_abs_paths {
-            let norm_str = path.to_string_lossy().replace('\\', "/");
-            if is_ignored_path(&norm_str) {
-                continue;
-            }
-            let Ok(rel_path) = path.strip_prefix(&self.repo_root) else {
+            let Some((rel_norm, resolved_path)) = resolve_repo_relative_path(&self.repo_root, path)
+            else {
                 continue;
             };
-            let rel_norm = rel_path.to_string_lossy().replace('\\', "/");
-            if !is_supported_explorer_file(path) {
+            if is_ignored_path(&rel_norm) {
                 continue;
             }
-            if path.is_file() {
+            if !is_supported_explorer_file(&resolved_path) {
+                continue;
+            }
+            if resolved_path.is_file() {
                 if validate_repo_path(&self.repo_root, Path::new(&rel_norm)).is_ok() {
-                    modified_rel.push((rel_norm, path.clone()));
+                    modified_rel.push((rel_norm, resolved_path));
                 }
             } else {
                 removed_rel.push(rel_norm);
@@ -3576,6 +3587,27 @@ fn resolve_validated_root_path(
     ))
 }
 
+pub(crate) fn resolve_repo_relative_path(
+    repo_root: &Path,
+    path: &Path,
+) -> Option<(String, PathBuf)> {
+    if let Ok(rel) = path.strip_prefix(repo_root) {
+        return Some((rel.to_string_lossy().replace('\\', "/"), path.to_path_buf()));
+    }
+
+    if path.exists() {
+        let canonical = path.canonicalize().ok()?;
+        let rel = canonical.strip_prefix(repo_root).ok()?;
+        return Some((rel.to_string_lossy().replace('\\', "/"), canonical));
+    }
+
+    let file_name = path.file_name()?;
+    let canonical_parent = path.parent()?.canonicalize().ok()?;
+    let canonical_joined = canonical_parent.join(file_name);
+    let rel = canonical_joined.strip_prefix(repo_root).ok()?;
+    Some((rel.to_string_lossy().replace('\\', "/"), canonical_joined))
+}
+
 pub(crate) fn is_ignored_path(norm: &str) -> bool {
     let lower = norm.to_ascii_lowercase();
     for exc in tarkik_filesystem::DEFAULT_EXCLUSIONS {
@@ -3991,5 +4023,49 @@ def pong(n: int):
         let cluster = &scc.clusters[0];
         assert!(cluster.member_names.contains(&"ping".to_string()));
         assert!(cluster.member_names.contains(&"pong".to_string()));
+    }
+
+    #[test]
+    fn test_resolve_watcher_override_cases() {
+        assert!(!resolve_watcher_override(false, None));
+        assert!(resolve_watcher_override(true, None));
+        assert!(resolve_watcher_override(false, Some("1")));
+        assert!(resolve_watcher_override(false, Some(" true ")));
+        assert!(!resolve_watcher_override(true, Some("0")));
+        assert!(!resolve_watcher_override(true, Some("FALSE")));
+        assert!(!resolve_watcher_override(false, Some("unexpected")));
+        assert!(resolve_watcher_override(true, Some("")));
+    }
+
+    #[test]
+    fn test_refresh_paths_under_ignored_ancestor_dir() {
+        let tmp = TempDir::new().expect("temp dir");
+        // Ancestor directory named `build` must NOT cause repo files to be ignored
+        let repo = tmp.path().join("build").join("my_repo");
+        fs::create_dir_all(repo.join("build")).expect("mkdir");
+        fs::write(repo.join("app.py"), "def initial():\n    return 1\n").expect("write app");
+
+        let engine = ExplorerEngine::open(&repo, Some("app.py")).expect("open");
+        let rev0 = engine.current_revision();
+
+        let added = repo.join("added.py");
+        fs::write(&added, "def added():\n    return 2\n").expect("write added");
+        assert!(
+            engine.refresh_paths(&[added]).expect("refresh added"),
+            "repo inside ancestor 'build/' directory must still refresh tracked files"
+        );
+        assert!(engine.current_revision() > rev0);
+
+        // Files inside a `build/` directory INSIDE the repo MUST still be ignored
+        let rev1 = engine.current_revision();
+        let inner_ignored = repo.join("build").join("gen.py");
+        fs::write(&inner_ignored, "def gen():\n    return 3\n").expect("write inner");
+        assert!(
+            !engine
+                .refresh_paths(&[inner_ignored])
+                .expect("refresh inner ignored"),
+            "build/ inside repo must still be ignored"
+        );
+        assert_eq!(engine.current_revision(), rev1);
     }
 }

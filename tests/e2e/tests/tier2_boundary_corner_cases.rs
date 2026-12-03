@@ -145,7 +145,11 @@ fn test_cli_t2_13_multiple_unexpected_positional_arguments() {
 fn test_cli_t2_14_querying_non_existent_symbol_in_impact() {
     let fixture = FixtureRepo::minimal_python();
     let runner = TarkikCliRunner::new();
-    let out = runner.run(["impact", "NonExistentSymbol", fixture.path().to_str().unwrap()]);
+    let out = runner.run([
+        "impact",
+        "NonExistentSymbol",
+        fixture.path().to_str().unwrap(),
+    ]);
     // Per Explorer findings, impact pipeline catches the symbol not found error, prints to stderr, and exits 0
     out.assert_success();
     out.assert_stderr_contains("Target symbol not found: NonExistentSymbol");
@@ -167,9 +171,14 @@ fn test_cli_t2_15_missing_profiler_log_file() {
 fn test_mcp_t2_01_unregistered_method() {
     let fixture = FixtureRepo::minimal_python();
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
-    let resp = client.send_request("nonexistent/method", serde_json::json!({})).expect("resp");
+    let resp = client
+        .send_request("nonexistent/method", serde_json::json!({}))
+        .expect("resp");
     assert_eq!(resp["error"]["code"], -32601, "METHOD_NOT_FOUND error code");
-    assert!(resp["error"]["message"].as_str().unwrap().contains("not found"));
+    assert!(resp["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not found"));
     client.kill();
 }
 
@@ -177,7 +186,9 @@ fn test_mcp_t2_01_unregistered_method() {
 fn test_mcp_t2_02_malformed_non_json_input() {
     let fixture = FixtureRepo::minimal_python();
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
-    client.send_raw_line("this is definitely not json").expect("send raw");
+    client
+        .send_raw_line("this is definitely not json")
+        .expect("send raw");
     let resp_line = client.read_raw_line().expect("read line");
     let resp: serde_json::Value = serde_json::from_str(&resp_line).expect("parse json");
     assert_eq!(resp["error"]["code"], -32700, "PARSE_ERROR error code");
@@ -193,7 +204,10 @@ fn test_mcp_t2_03_batch_json_rpc_array_request() {
         .expect("send batch");
     let resp_line = client.read_raw_line().expect("read line");
     let resp: serde_json::Value = serde_json::from_str(&resp_line).expect("parse json");
-    assert_eq!(resp["error"]["code"], -32700, "Batch requests rejected by line-framing parser");
+    assert_eq!(
+        resp["error"]["code"], -32700,
+        "Batch requests rejected by line-framing parser"
+    );
     client.kill();
 }
 
@@ -207,7 +221,9 @@ fn test_mcp_t2_04_missing_params_in_tools_call() {
         "id": 99,
         "method": "tools/call"
     });
-    client.send_raw_line(&serde_json::to_string(&req).unwrap()).expect("send");
+    client
+        .send_raw_line(&serde_json::to_string(&req).unwrap())
+        .expect("send");
     let resp_line = client.read_raw_line().expect("read");
     let resp: serde_json::Value = serde_json::from_str(&resp_line).expect("parse");
     assert_eq!(resp["error"]["code"], -32602, "INVALID_PARAMS error code");
@@ -226,7 +242,9 @@ fn test_mcp_t2_05_missing_name_in_tools_call() {
             "arguments": {}
         }
     });
-    client.send_raw_line(&serde_json::to_string(&req).unwrap()).expect("send");
+    client
+        .send_raw_line(&serde_json::to_string(&req).unwrap())
+        .expect("send");
     let resp_line = client.read_raw_line().expect("read");
     let resp: serde_json::Value = serde_json::from_str(&resp_line).expect("parse");
     assert_eq!(resp["error"]["code"], -32602, "INVALID_PARAMS error code");
@@ -237,9 +255,14 @@ fn test_mcp_t2_05_missing_name_in_tools_call() {
 fn test_mcp_t2_06_unknown_tool_name() {
     let fixture = FixtureRepo::minimal_python();
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
-    let resp = client.tools_call("nonexistent_tool_xyz", serde_json::json!({})).expect("resp");
+    let resp = client
+        .tools_call("nonexistent_tool_xyz", serde_json::json!({}))
+        .expect("resp");
     assert_eq!(resp["result"]["isError"], true);
-    assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("Unknown tool"));
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown tool"));
     client.kill();
 }
 
@@ -254,7 +277,10 @@ fn test_mcp_t2_07_path_traversal_attack() {
         )
         .expect("resp");
     assert_eq!(resp["result"]["isError"], true);
-    assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("Invalid path"));
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid path"));
     client.kill();
 }
 
@@ -269,7 +295,10 @@ fn test_mcp_t2_08_forbidden_null_byte_in_path() {
         )
         .expect("resp");
     assert_eq!(resp["result"]["isError"], true);
-    assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("Invalid path"));
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid path"));
     client.kill();
 }
 
@@ -284,7 +313,10 @@ fn test_mcp_t2_09_alternate_data_stream_colon() {
         )
         .expect("resp");
     assert_eq!(resp["result"]["isError"], true);
-    assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("Invalid path"));
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid path"));
     client.kill();
 }
 
@@ -311,7 +343,10 @@ fn test_mcp_t2_11_empty_grep_regex_pattern() {
         .tools_call("grep_source", serde_json::json!({ "pattern": "" }))
         .expect("resp");
     assert_eq!(resp["result"]["isError"], true);
-    assert!(resp["result"]["content"][0]["text"].as_str().unwrap().contains("cannot be empty"));
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("cannot be empty"));
     client.kill();
 }
 
@@ -327,7 +362,9 @@ fn test_mcp_t2_12_extreme_parameter_clamping() {
             serde_json::json!({ "query": "greet", "max_tokens": 1_000_000, "max_depth": 99 }),
         )
         .expect("call build_context");
-    let text = resp_ctx["result"]["content"][0]["text"].as_str().expect("text");
+    let text = resp_ctx["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
     assert_eq!(val["budget"]["max_tokens"], 16_000);
 
@@ -338,7 +375,9 @@ fn test_mcp_t2_12_extreme_parameter_clamping() {
             serde_json::json!({ "symbol_name": "greet", "max_depth": 99 }),
         )
         .expect("call get_call_graph");
-    let cg_text = resp_cg["result"]["content"][0]["text"].as_str().expect("cg text");
+    let cg_text = resp_cg["result"]["content"][0]["text"]
+        .as_str()
+        .expect("cg text");
     let cg_val: serde_json::Value = serde_json::from_str(cg_text).expect("parsed json");
     assert_eq!(cg_val["max_depth"], 5);
 
@@ -380,7 +419,10 @@ fn test_http_t2_02_method_not_allowed() {
     let r_put = client.request(Method::PUT, "/api/overview").send().unwrap();
     assert_eq!(r_put.status(), 405);
 
-    let r_delete = client.request(Method::DELETE, "/api/workflow").send().unwrap();
+    let r_delete = client
+        .request(Method::DELETE, "/api/workflow")
+        .send()
+        .unwrap();
     assert_eq!(r_delete.status(), 405);
 
     let r_patch = client.request(Method::PATCH, "/health").send().unwrap();
@@ -399,7 +441,11 @@ fn test_http_t2_03_uri_length_exhaustion() {
     // Generate URI path > 8,192 bytes
     let huge_query = "a".repeat(9000);
     let r = client.get(&format!("/api/search?q={huge_query}")).unwrap();
-    assert_eq!(r.status(), 414, "URI exceeding 8,192 bytes must return 414 URI Too Long");
+    assert_eq!(
+        r.status(),
+        414,
+        "URI exceeding 8,192 bytes must return 414 URI Too Long"
+    );
 
     server.stop();
 }
@@ -414,7 +460,11 @@ fn test_http_t2_04_path_traversal_on_set_root() {
     let r = client
         .post("/api/set-root?file=../../../../windows/system32/cmd.exe")
         .unwrap();
-    assert_eq!(r.status(), 400, "Path traversal in set-root must return 400 Bad Request");
+    assert_eq!(
+        r.status(),
+        400,
+        "Path traversal in set-root must return 400 Bad Request"
+    );
 
     server.stop();
 }
@@ -427,7 +477,11 @@ fn test_http_t2_05_non_numeric_symbol_id() {
     let client = TarkikHttpClient::new(server.local_addr().port());
 
     let r = client.get("/api/symbol/not-a-number").unwrap();
-    assert_eq!(r.status(), 400, "Non-numeric symbol ID must return 400 Bad Request");
+    assert_eq!(
+        r.status(),
+        400,
+        "Non-numeric symbol ID must return 400 Bad Request"
+    );
 
     server.stop();
 }
@@ -440,7 +494,11 @@ fn test_http_t2_06_non_existent_symbol_id() {
     let client = TarkikHttpClient::new(server.local_addr().port());
 
     let r = client.get("/api/symbol/999999999").unwrap();
-    assert_eq!(r.status(), 404, "Non-existent symbol ID must return 404 Not Found");
+    assert_eq!(
+        r.status(),
+        404,
+        "Non-existent symbol ID must return 404 Not Found"
+    );
 
     server.stop();
 }
@@ -470,11 +528,15 @@ fn test_http_t2_08_sse_subscriber_capacity_defense() {
 
     // Verify concurrent SSE connections within available worker pool capacity receive 200 OK and ready event
     let sse1 = TarkikSseStream::connect(port).expect("connect sse 1");
-    let rev1 = sse1.expect_event("ready", std::time::Duration::from_secs(3)).expect("ready 1");
+    let rev1 = sse1
+        .expect_event("ready", std::time::Duration::from_secs(3))
+        .expect("ready 1");
     assert!(rev1["revision"].is_number());
 
     let sse2 = TarkikSseStream::connect(port).expect("connect sse 2");
-    let rev2 = sse2.expect_event("ready", std::time::Duration::from_secs(3)).expect("ready 2");
+    let rev2 = sse2
+        .expect_event("ready", std::time::Duration::from_secs(3))
+        .expect("ready 2");
     assert!(rev2["revision"].is_number());
 
     // Disconnect subscribers cleanly to release worker threads back to pool
@@ -484,7 +546,9 @@ fn test_http_t2_08_sse_subscriber_capacity_defense() {
 
     // Subsequent connection succeeds cleanly, verifying connection capacity release and no thread starvation
     let sse3 = TarkikSseStream::connect(port).expect("connect sse 3");
-    let rev3 = sse3.expect_event("ready", std::time::Duration::from_secs(3)).expect("ready 3");
+    let rev3 = sse3
+        .expect_event("ready", std::time::Duration::from_secs(3))
+        .expect("ready 3");
     assert!(rev3["revision"].is_number());
 
     drop(sse3);

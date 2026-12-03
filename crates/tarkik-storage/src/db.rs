@@ -101,7 +101,7 @@ fn available_disk_bytes(path: &Path) -> Option<u64> {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let data_line = stdout.lines().nth(1)?;
         let avail_kib: u64 = data_line.split_whitespace().nth(3)?.parse().ok()?;
-        return Some(avail_kib.saturating_mul(1024));
+        Some(avail_kib.saturating_mul(1024))
     }
     #[cfg(windows)]
     {
@@ -875,8 +875,9 @@ impl StorageEngine {
         graph: &TarkikGraph,
         revision_id: Option<&str>,
     ) -> StorageResult<usize> {
+        type OwnedEdgeRow = (i64, i64, i32, i32, Option<i64>, Option<i64>);
         let rev_owned = revision_id.map(str::to_string);
-        let owned_edges: Vec<(i64, i64, i32, i32, Option<i64>, Option<i64>)> = graph
+        let owned_edges: Vec<OwnedEdgeRow> = graph
             .all_edges()
             .into_iter()
             .map(|(src, tgt, edge)| {
