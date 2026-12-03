@@ -557,7 +557,10 @@ pub fn validate_archive_entry_path(raw_path: &str) -> Result<String> {
         bail!("Unsafe empty or NUL archive entry path");
     }
     let normalized = raw_path.replace('\\', "/");
-    if normalized.starts_with('/') {
+    let bytes = normalized.as_bytes();
+    if normalized.starts_with('/')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
         bail!("Unsafe absolute archive entry path '{raw_path}'");
     }
     let path = Path::new(&normalized);
@@ -1463,11 +1466,14 @@ mod tests {
         assert!(validate_update_version(&v020, &v010, true, true).is_ok());
 
         // Writability probe in non-existent dir fails fast before download
-        let missing_exe = PathBuf::from("Z:\\nonexistent_dir_tarkik_test_12345\\tarkik.exe");
+        let tmp = tempdir().expect("tempdir");
+        let missing_exe = tmp
+            .path()
+            .join("nonexistent_dir_tarkik_test_12345")
+            .join("tarkik");
         assert!(probe_exe_dir_writable(&missing_exe).is_err());
 
         // Read-only --check makes 0 writes to manifests/
-        let tmp = tempdir().expect("tempdir");
         let (base_url, handle) = spawn_mock_http_server(2, |path, _headers| {
             if path == "/releases/latest" {
                 (
