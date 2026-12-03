@@ -123,7 +123,7 @@ fn test_mcp_tools_list() {
     let tools = resp["result"]["tools"]
         .as_array()
         .expect("Tools must be an array");
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 13);
 
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(tool_names.contains(&"get_project_overview"));
@@ -531,4 +531,174 @@ fn test_mcp_malformed_json_rpc_fuzzing() {
             assert!(parsed.is_ok(), "Response must be valid JSON: {resp_str}");
         }
     }
+}
+
+#[test]
+fn test_mcp_control_plane_storm_crlf_line_hashes_verify_and_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+
+    // Write CRLF Rust files with a call edge (helper.rs <- main.rs)
+    std::fs::write(
+        root.join("src/helper.rs"),
+        "pub fn tax_rate() -> u32 {\r\n    10\r\n}\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "mod helper;\r\npub fn total() -> u32 {\r\n    helper::tax_rate() + 5\r\n}\r\n",
+    )
+    .unwrap();
+
+    // 1. Read-only mode omits edit_lines (13 tools)
+    let ro_state = Arc::new(McpState::initialize(root, None).unwrap());
+    let ro_server = McpServer::new(ro_state);
+    let list_req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let list_resp: Value =
+        serde_json::from_str(&ro_server.handle_line(&list_req.to_string()).unwrap()).unwrap();
+    let ro_tools = list_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(ro_tools.len(), 13);
+    assert!(!ro_tools.iter().any(|t| t["name"] == "edit_lines"));
+
+    // 2. Write mode exposes edit_lines (14 tools)
+    let rw_state = Arc::new(McpState::initialize_with_options(root, None, None, true).unwrap());
+    let rw_server = McpServer::new(rw_state);
+    let rw_list: Value =
+        serde_json::from_str(&rw_server.handle_line(&list_req.to_string()).unwrap()).unwrap();
+    let rw_tools = rw_list["result"]["tools"].as_array().unwrap();
+    assert_eq!(rw_tools.len(), 14);
+    assert!(rw_tools.iter().any(|t| t["name"] == "edit_lines"));
+
+    // 3. Read helper.rs & main.rs via get_source_code + get_function_context -> 3-char hashes + read_set
+    let src_req = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"get_source_code","arguments":{"file_path":"src/helper.rs"}}
+    });
+    let src_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&src_req.to_string()).unwrap()).unwrap();
+    let src_data: Value =
+        serde_json::from_str(src_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let line2 = src_data["source"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let line2_ref = line2.split('|').next().unwrap().to_string();
+    assert!(line2_ref.starts_with("2:") && line2_ref.len() == 5);
+
+    let fn_req = json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"get_function_context","arguments":{"symbol_name":"total"}}
+    });
+    let fn_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&fn_req.to_string()).unwrap()).unwrap();
+    let fn_data: Value =
+        serde_json::from_str(fn_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let main_from = fn_data["results"][0]["span"]["from"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 4. Self-edit sequence: edit helper.rs (CRLF preserved) then edit main.rs (no self-lockout!)
+    let edit_helper = json!({
+        "jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"edit_lines","arguments":{
+            "file_path":"src/helper.rs",
+            "from": line2_ref,
+            "to": line2_ref,
+            "replacement": "    20"
+        }}
+    });
+    let edit_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&edit_helper.to_string()).unwrap()).unwrap();
+    let edit_data: Value =
+        serde_json::from_str(edit_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(edit_data["applied"], true);
+    assert_eq!(edit_data["line_ending"], "CRLF");
+    let raw_helper = std::fs::read_to_string(root.join("src/helper.rs")).unwrap();
+    assert!(raw_helper.contains("\r\n") && raw_helper.contains("20"));
+
+    // 5. Wrong line hash is rejected without modifying disk
+    let bad_hash_edit = json!({
+        "jsonrpc":"2.0","id":5,"method":"tools/call",
+        "params":{"name":"edit_lines","arguments":{
+            "file_path":"src/main.rs",
+            "from": "2:000",
+            "to": "2:000",
+            "replacement": "pub fn broken() {}"
+        }}
+    });
+    let bad_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&bad_hash_edit.to_string()).unwrap()).unwrap();
+    let bad_data: Value =
+        serde_json::from_str(bad_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bad_data["applied"], false);
+
+    // 6. External mutation of 2-hop dependency helper.rs rejects edit_lines on main.rs until refresh_read_set: true
+    std::fs::write(
+        root.join("src/helper.rs"),
+        "pub fn tax_rate() -> u32 {\r\n    30\r\n}\r\n",
+    )
+    .unwrap();
+    let stale_edit = json!({
+        "jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"edit_lines","arguments":{
+            "file_path":"src/main.rs",
+            "from": main_from,
+            "to": main_from,
+            "replacement": "pub fn total() -> u32 {"
+        }}
+    });
+    let stale_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&stale_edit.to_string()).unwrap()).unwrap();
+    let stale_data: Value =
+        serde_json::from_str(stale_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(stale_data["applied"], false);
+    assert!(stale_data["stale_dependencies"].as_array().unwrap().len() == 1);
+
+    let recover_edit = json!({
+        "jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"edit_lines","arguments":{
+            "file_path":"src/main.rs",
+            "from": main_from,
+            "to": main_from,
+            "replacement": "pub fn total() -> u32 {",
+            "refresh_read_set": true
+        }}
+    });
+    let rec_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&recover_edit.to_string()).unwrap()).unwrap();
+    let rec_text = rec_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let rec_data: Value = serde_json::from_str(rec_text)
+        .unwrap_or_else(|e| panic!("Expected JSON from recover_edit, got '{rec_text}': {e}"));
+    assert_eq!(rec_data["applied"], true);
+
+    // 7. verify_diff + export_handoff
+    let verify_req = json!({
+        "jsonrpc":"2.0","id":8,"method":"tools/call",
+        "params":{"name":"verify_diff","arguments":{"mode":"verify","paths":["src/helper.rs"]}}
+    });
+    let verify_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&verify_req.to_string()).unwrap()).unwrap();
+    let verify_data: Value = serde_json::from_str(
+        verify_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(verify_data["hard_errors"], 0);
+
+    let handoff_req = json!({
+        "jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"export_handoff","arguments":{"paths":["src/helper.rs"]}}
+    });
+    let handoff_resp: Value =
+        serde_json::from_str(&rw_server.handle_line(&handoff_req.to_string()).unwrap()).unwrap();
+    let handoff_text = handoff_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(handoff_text.len() < 2400, "handoff exceeded ~600 tokens");
 }

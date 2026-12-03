@@ -9,7 +9,7 @@ use tracing::{debug, info};
 
 use crate::protocol::{error_codes, JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 use crate::state::McpState;
-use crate::tools::{call_tool, list_tools};
+use crate::tools::call_tool;
 use crate::types::{
     InitializeResult, ServerCapabilities, ServerInfo, ToolsCapability, ToolsListResult,
 };
@@ -152,7 +152,7 @@ impl McpServer {
 
             "tools/list" => {
                 let tools_list = ToolsListResult {
-                    tools: list_tools(),
+                    tools: crate::tools::list_tools_with_options(self.state.allow_writes),
                 };
                 let val = serde_json::to_value(tools_list)
                     .map_err(|e| JsonRpcError::new(error_codes::INTERNAL_ERROR, e.to_string()))?;
@@ -231,7 +231,7 @@ impl McpServer {
 
             "tools/list" => {
                 let tools_list = ToolsListResult {
-                    tools: list_tools(),
+                    tools: crate::tools::list_tools_with_options(self.state.allow_writes),
                 };
                 let val = serde_json::to_value(tools_list)
                     .map_err(|e| JsonRpcError::new(error_codes::INTERNAL_ERROR, e.to_string()))?;
