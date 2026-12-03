@@ -33,8 +33,12 @@ mimalloc.workspace = true
 libmimalloc-sys.workspace = true
 tree-sitter.workspace = true
 rayon.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
+tokio = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+
+[features]
+default = []
+async-server = ["dep:tokio", "dep:tokio-util"]
 
 [dev-dependencies]
 tempfile.workspace = true
