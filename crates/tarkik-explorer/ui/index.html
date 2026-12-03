@@ -97,6 +97,7 @@
             <svg id="edgeLayer" class="edge-layer">
               <defs id="edgeDefs"></defs>
               <g id="edgePathsGroup"></g>
+              <g id="activeEdgesGroup"></g>
             </svg>
             <div id="nodeLayer" class="node-layer"></div>
           </div>
@@ -109,6 +110,24 @@
             <span class="legend-item"><i class="dot dot-db"></i> DB Read / Write</span>
             <span class="legend-item"><i class="dot dot-critical"></i> Critical Path</span>
             <span class="legend-item"><i class="dot dot-cycle"></i> Cycle Back-Edge</span>
+          </div>
+
+          <!-- Floating Trace Pill (hidden by default) -->
+          <div id="tracePill" class="trace-pill hidden" role="region" aria-label="Execution Trace Controls">
+            <button id="traceModeBtn" class="trace-pill-btn" type="button" title="Toggle trace depth (H)">Full Chain</button>
+            <span id="traceCounts" class="trace-counts">0 upstream · 0 downstream</span>
+            <span class="trace-legend" aria-label="Trace direction legend">
+              <span class="trace-legend-item" title="Upstream callers"><i class="trace-dot trace-dot-upstream"></i>Upstream</span>
+              <span class="trace-legend-item" title="Selected"><i class="trace-dot trace-dot-selected"></i>Selected</span>
+              <span class="trace-legend-item" title="Downstream callees"><i class="trace-dot trace-dot-downstream"></i>Downstream</span>
+            </span>
+            <button id="fitTraceBtn" class="trace-pill-btn" type="button" title="Fit Trace (F)">Fit Trace</button>
+            <button id="clearTraceBtn" class="trace-pill-btn trace-pill-close" type="button" title="Clear Trace (Esc)" aria-label="Clear Trace">✕</button>
+          </div>
+
+          <!-- First-visit Discoverability Hint -->
+          <div id="discoverHint" class="discover-hint" role="status">
+            Click any node or wire to trace execution flow
           </div>
 
           <!-- Zoom Controls -->
@@ -180,8 +199,9 @@
     </main>
   </div>
 
-  <!-- Global hover tooltip for nodes -->
+  <!-- Global hover tooltips for nodes and wires -->
   <div id="nodeTooltip" class="node-tooltip" style="display:none"></div>
+  <div id="edgeTooltip" class="edge-tooltip hidden" role="tooltip"></div>
 
   <script src="/app.js"></script>
 </body>
