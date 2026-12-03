@@ -28,7 +28,8 @@ pub mod interner;
 pub mod profiler;
 /// Directed graph relationship kinds.
 pub mod relationship;
-/// Centralized Tokio multi-threaded runtime builder.
+/// Centralized Tokio multi-threaded runtime builder (feature `async-runtime`).
+#[cfg(feature = "async-runtime")]
 pub mod runtime;
 /// Source code position and span representations.
 pub mod span;
@@ -48,6 +49,7 @@ pub use id::{FileId, RevisionId, SymbolId};
 pub use interner::{ColdStringTable, InternedStr, StringId, StringInterner};
 pub use profiler::{AdaptiveConfig, GpuKind, HardwareProfile, ResourceTier, SystemProfiler};
 pub use relationship::RelationshipKind;
+#[cfg(feature = "async-runtime")]
 pub use runtime::build_runtime;
 pub use span::{Position, Span};
 pub use symbol::{SymbolKind, Visibility};
