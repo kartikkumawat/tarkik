@@ -64,10 +64,10 @@ class OrderManager:
 
 #[test]
 fn test_py_01_engine_initialization_and_overview() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None)
             .expect("Engine should initialize");
 
@@ -82,10 +82,10 @@ fn test_py_01_engine_initialization_and_overview() {
 
 #[test]
 fn test_py_02_bm25_symbol_search() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // Exact symbol name search
@@ -110,10 +110,10 @@ fn test_py_02_bm25_symbol_search() {
 
 #[test]
 fn test_py_03_call_graph_traversal() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         let cg = engine
@@ -128,10 +128,10 @@ fn test_py_03_call_graph_traversal() {
 
 #[test]
 fn test_py_04_context_bundle_progressive_budget() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // 1. Ample token budget
@@ -158,10 +158,10 @@ fn test_py_04_context_bundle_progressive_budget() {
 
 #[test]
 fn test_py_05_source_code_and_path_security() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // Valid source line retrieval
@@ -182,10 +182,10 @@ fn test_py_05_source_code_and_path_security() {
 
 #[test]
 fn test_py_06_file_context() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         let ctx = engine.get_file_context(py, "app/orders.py").unwrap();
@@ -197,10 +197,10 @@ fn test_py_06_file_context() {
 
 #[test]
 fn test_py_07_incremental_update_salsa_cutoff() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // Edit internal body only (preserving signature)
@@ -229,10 +229,10 @@ class OrderManager:
 
 #[test]
 fn test_py_08_concurrent_pep703_multithreading() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    let engine = Python::with_gil(|py| {
+    let engine = Python::attach(|py| {
         Arc::new(PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap())
     });
 
@@ -242,7 +242,7 @@ fn test_py_08_concurrent_pep703_multithreading() {
     for i in 0..8 {
         let eng = Arc::clone(&engine);
         let handle = thread::spawn(move || {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 for _ in 0..10 {
                     let hits = eng.search_symbols(py, "payment", Some(5)).unwrap();
                     assert!(!hits.is_empty());
@@ -269,10 +269,10 @@ fn test_py_08_concurrent_pep703_multithreading() {
 
 #[test]
 fn test_py_09_analyze_change_impact_and_test_linkage() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // 1. Analyze symbol impact
@@ -290,10 +290,10 @@ fn test_py_09_analyze_change_impact_and_test_linkage() {
 
 #[test]
 fn test_py_10_audit_code_quality() {
-    pyo3::prepare_freethreaded_python();
+    pyo3::Python::initialize();
     let sandbox = setup_polyglot_test_sandbox();
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let engine = PyTarkikEngine::open(py, sandbox.path().to_str().unwrap(), None).unwrap();
 
         // Audit the sandbox repository

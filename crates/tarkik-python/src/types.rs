@@ -54,7 +54,7 @@ pub struct PySymbolRecord {
 impl PySymbolRecord {
     /// Serializes the symbol record to a Python dictionary.
     pub fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        let d = pyo3::types::PyDict::new_bound(py);
+        let d = pyo3::types::PyDict::new(py);
         d.set_item("symbol_id", self.symbol_id)?;
         d.set_item("name", &self.name)?;
         d.set_item("qualified_name", &self.qualified_name)?;

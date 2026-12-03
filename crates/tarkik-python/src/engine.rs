@@ -84,7 +84,7 @@ impl PyTarkikEngine {
 
         // Execute initial heavy ingestion releasing the GIL
         let inner = py
-            .allow_threads(|| -> anyhow::Result<EngineInner> {
+            .detach(|| -> anyhow::Result<EngineInner> {
                 let registry = Arc::new(LanguageRegistry::new());
                 let pipeline = SemanticPipeline::new(Arc::clone(&registry));
 
@@ -241,7 +241,7 @@ impl PyTarkikEngine {
         let guard = self.inner.read();
 
         // Release GIL during Tantivy BM25 search
-        let results = py.allow_threads(|| {
+        let results = py.detach(|| {
             let mut hits = guard
                 .search_index
                 .search(query, max_results)
@@ -364,7 +364,7 @@ impl PyTarkikEngine {
             }
         };
 
-        let result = py.allow_threads(|| {
+        let result = py.detach(|| {
             let mut py_edges = Vec::new();
             let mut node_set = std::collections::HashSet::new();
             node_set.insert(symbol_name.to_string());
@@ -452,7 +452,7 @@ impl PyTarkikEngine {
             }
         }
 
-        let bundle = py.allow_threads(|| {
+        let bundle = py.detach(|| {
             let builder = ContextBundleBuilder::new(query, budget_limit).with_max_depth(depth);
             builder.build(
                 &guard.search_index,
@@ -659,7 +659,7 @@ impl PyTarkikEngine {
 
         // Release GIL during incremental analysis and Tantivy index update
         let (added, modified, removed, req_cross) = py
-            .allow_threads(|| -> anyhow::Result<_> {
+            .detach(|| -> anyhow::Result<_> {
                 let file_delta = guard
                     .incremental_runtime
                     .apply_file_content(&norm, new_content)?;
@@ -747,7 +747,7 @@ impl PyTarkikEngine {
         let sym = symbol_name.to_string();
 
         let report = py
-            .allow_threads(move || {
+            .detach(move || {
                 let guard = inner.read();
                 let analyzer = ImpactAnalyzer::new(
                     &guard.graph,
@@ -775,7 +775,7 @@ impl PyTarkikEngine {
         let path = file_path.to_string();
 
         let report = py
-            .allow_threads(move || {
+            .detach(move || {
                 let guard = inner.read();
                 let analyzer = ImpactAnalyzer::new(
                     &guard.graph,
@@ -833,7 +833,7 @@ impl PyTarkikEngine {
         };
 
         let report = py
-            .allow_threads(move || {
+            .detach(move || {
                 let analyzer = StaticAnalyzer::new();
                 analyzer.analyze_repository(&target_dir)
             })
