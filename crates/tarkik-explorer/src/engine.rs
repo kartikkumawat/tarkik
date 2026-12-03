@@ -4178,7 +4178,10 @@ def pong(n: int):
             "ReadOnlyOrMemory must not create .tarkik/tarkik.db on unscanned repo"
         );
 
-        let hits = engine.search_symbols("greet_user", 10);
+        let hits = engine
+            .storage
+            .search_symbols("greet_user", 10)
+            .expect("search_symbols");
         assert!(
             hits.iter().any(|h| h.name == "greet_user"),
             "in-memory FTS5 search must find indexed symbols"
@@ -4189,7 +4192,10 @@ def pong(n: int):
         assert!(engine
             .refresh_paths(&[extra])
             .expect("live refresh must work in RAM without SQLITE_READONLY"));
-        let hits_after = engine.search_symbols("live_added_symbol", 10);
+        let hits_after = engine
+            .storage
+            .search_symbols("live_added_symbol", 10)
+            .expect("search_symbols");
         assert!(
             hits_after.iter().any(|h| h.name == "live_added_symbol"),
             "live watcher refresh must update in-memory search state"
@@ -4259,7 +4265,9 @@ def pong(n: int):
             .refresh_paths(&[added])
             .expect("live refresh in RAM"));
         assert!(ro_engine
+            .storage
             .search_symbols("watcher_ram_only", 10)
+            .expect("search_symbols")
             .iter()
             .any(|h| h.name == "watcher_ram_only"));
     }
