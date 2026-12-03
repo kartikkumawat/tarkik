@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Python representation of an authoritative symbol record.
-#[pyclass(name = "SymbolRecord", module = "tarkik")]
+#[pyclass(from_py_object, name = "SymbolRecord", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PySymbolRecord {
     /// 64-bit Symbol ID.
@@ -80,7 +80,7 @@ impl PySymbolRecord {
 }
 
 /// A directed relationship edge in the call graph.
-#[pyclass(name = "CallEdge", module = "tarkik")]
+#[pyclass(from_py_object, name = "CallEdge", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyCallEdge {
     /// Caller symbol ID.
@@ -117,7 +117,7 @@ impl PyCallEdge {
 }
 
 /// Directed call graph query result.
-#[pyclass(name = "CallGraph", module = "tarkik")]
+#[pyclass(from_py_object, name = "CallGraph", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyCallGraph {
     /// Focus root symbol name.
@@ -147,7 +147,7 @@ impl PyCallGraph {
 }
 
 /// Level 1: Project overview summary.
-#[pyclass(name = "ProjectOverview", module = "tarkik")]
+#[pyclass(from_py_object, name = "ProjectOverview", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyProjectOverview {
     /// Root path of the analyzed repository.
@@ -205,7 +205,7 @@ impl PyProjectOverview {
 }
 
 /// Token budget breakdown and diagnostic report.
-#[pyclass(name = "BudgetReport", module = "tarkik")]
+#[pyclass(from_py_object, name = "BudgetReport", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyBudgetReport {
     /// Maximum allowed token budget.
@@ -248,7 +248,7 @@ impl PyBudgetReport {
 }
 
 /// Level 5 authoritative source code excerpt.
-#[pyclass(name = "EvidenceExcerpt", module = "tarkik")]
+#[pyclass(from_py_object, name = "EvidenceExcerpt", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyEvidenceExcerpt {
     /// Symbol ID associated with this excerpt.
@@ -279,7 +279,7 @@ impl PyEvidenceExcerpt {
 }
 
 /// Structured, token-bounded progressive context bundle for AI pairs.
-#[pyclass(name = "ContextBundle", module = "tarkik")]
+#[pyclass(from_py_object, name = "ContextBundle", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyContextBundle {
     /// Input prompt or query.
@@ -339,7 +339,7 @@ impl PyContextBundle {
 }
 
 /// Line-bounded authoritative source excerpt.
-#[pyclass(name = "SourceExcerpt", module = "tarkik")]
+#[pyclass(from_py_object, name = "SourceExcerpt", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PySourceExcerpt {
     /// Relative file path.
@@ -373,7 +373,7 @@ impl PySourceExcerpt {
 }
 
 /// Level 2 module/file structure context.
-#[pyclass(name = "FileContext", module = "tarkik")]
+#[pyclass(from_py_object, name = "FileContext", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyFileContext {
     /// Relative path to source file.
@@ -407,7 +407,7 @@ impl PyFileContext {
 }
 
 /// Incremental code update report.
-#[pyclass(name = "IncrementalReport", module = "tarkik")]
+#[pyclass(from_py_object, name = "IncrementalReport", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyIncrementalReport {
     /// Target file updated.
@@ -446,7 +446,7 @@ impl PyIncrementalReport {
 }
 
 /// A specific caller function directly or transitively affected by a code modification.
-#[pyclass(name = "ImpactedCaller", module = "tarkik")]
+#[pyclass(from_py_object, name = "ImpactedCaller", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyImpactedCaller {
     /// Symbol ID of the caller.
@@ -489,7 +489,7 @@ impl PyImpactedCaller {
 }
 
 /// A test function that exercises the target symbol directly or transitively.
-#[pyclass(name = "AffectedTest", module = "tarkik")]
+#[pyclass(from_py_object, name = "AffectedTest", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyAffectedTest {
     /// Symbol ID of the test function.
@@ -526,7 +526,7 @@ impl PyAffectedTest {
 }
 
 /// A downstream file dependent on the analyzed symbol or file.
-#[pyclass(name = "DownstreamFile", module = "tarkik")]
+#[pyclass(from_py_object, name = "DownstreamFile", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyDownstreamFile {
     /// Relative file path.
@@ -551,7 +551,7 @@ impl PyDownstreamFile {
 }
 
 /// Comprehensive Change Impact Analysis and Blast Radius report for a single symbol.
-#[pyclass(name = "ImpactReport", module = "tarkik")]
+#[pyclass(from_py_object, name = "ImpactReport", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyImpactReport {
     /// Symbol ID of the target.
@@ -635,7 +635,7 @@ impl PyImpactReport {
 }
 
 /// Change Impact Analysis report aggregating all symbols across an entire file.
-#[pyclass(name = "FileImpactReport", module = "tarkik")]
+#[pyclass(from_py_object, name = "FileImpactReport", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyFileImpactReport {
     /// Relative repository path of the analyzed file.
@@ -701,7 +701,7 @@ impl PyFileImpactReport {
 }
 
 /// Python representation of an optimization suggestion or diagnostic issue.
-#[pyclass(name = "OptimizationSuggestion", module = "tarkik")]
+#[pyclass(from_py_object, name = "OptimizationSuggestion", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyOptimizationSuggestion {
     /// Optimization category.
@@ -769,7 +769,7 @@ impl PyOptimizationSuggestion {
 }
 
 /// Python representation of a repository-wide static code and memory audit report.
-#[pyclass(name = "AnalysisReport", module = "tarkik")]
+#[pyclass(from_py_object, name = "AnalysisReport", module = "tarkik")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PyAnalysisReport {
     /// Canonical repository path analyzed.

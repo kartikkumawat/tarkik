@@ -464,7 +464,7 @@ where
         let mut diff_range = String::from("HEAD~1..HEAD");
         let mut has_range = false;
         let mut json = false;
-        while let Some(arg) = iter.next() {
+        for arg in iter.by_ref() {
             if matches!(arg.as_str(), "-h" | "--help") {
                 return Ok(CliAction::Help);
             }
@@ -1852,6 +1852,7 @@ fn resolve_target_dir(target_dir_opt: Option<PathBuf>) -> Result<PathBuf> {
     Ok(target_dir)
 }
 
+#[cfg(any(test, feature = "bundled-explorer"))]
 fn validate_loopback_url(url: &str) -> Result<()> {
     if !url.starts_with("http://127.0.0.1:") {
         bail!("Refusing to open non-loopback URL '{url}'");

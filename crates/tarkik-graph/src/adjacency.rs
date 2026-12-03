@@ -844,12 +844,12 @@ impl SoaCsrGraph {
     /// Reconstructs and validates a `SoaCsrGraph` snapshot from a 16-byte aligned little-endian
     /// flat byte slab produced by [`SoaCsrGraph::export_pod_slab`].
     pub fn from_pod_slab(bytes: &[u8]) -> GraphResult<Self> {
-        if (bytes.as_ptr() as usize) % 16 != 0 {
+        if !(bytes.as_ptr() as usize).is_multiple_of(16) {
             return Err(GraphError::InvalidOperation(
                 "POD slab slice must be 16-byte aligned".to_string(),
             ));
         }
-        if bytes.len() < POD_SLAB_HEADER_SIZE || bytes.len() % 16 != 0 {
+        if bytes.len() < POD_SLAB_HEADER_SIZE || !bytes.len().is_multiple_of(16) {
             return Err(GraphError::InvalidOperation(
                 "POD slab length is invalid or not 16-byte aligned".to_string(),
             ));
@@ -918,12 +918,12 @@ impl SoaCsrGraph {
         let mut node_to_symbol = Vec::with_capacity(n);
         let mut symbol_to_node = HashMap::with_capacity_and_hasher(n, Default::default());
         for (i, chunk) in bytes[cursor..cursor + n2s_bytes]
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .enumerate()
         {
-            let sym = SymbolId::new(u64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]));
+            let sym = SymbolId::new(u64::from_le_bytes(*chunk));
             node_to_symbol.push(sym);
             symbol_to_node.insert(sym, i as NodeIdx);
         }
@@ -1005,18 +1005,16 @@ fn write_packed_meta_slice_le(buf: &mut [u8], cursor: usize, values: &[PackedEdg
 
 fn read_u32_slice_le(bytes: &[u8], count: usize) -> Vec<u32> {
     let mut out = Vec::with_capacity(count);
-    for chunk in bytes.chunks_exact(4) {
-        out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for chunk in bytes.as_chunks::<4>().0 {
+        out.push(u32::from_le_bytes(*chunk));
     }
     out
 }
 
 fn read_packed_meta_slice_le(bytes: &[u8], count: usize) -> Vec<PackedEdgeMeta> {
     let mut out = Vec::with_capacity(count);
-    for chunk in bytes.chunks_exact(4) {
-        out.push(PackedEdgeMeta::from_raw(u32::from_le_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3],
-        ])));
+    for chunk in bytes.as_chunks::<4>().0 {
+        out.push(PackedEdgeMeta::from_raw(u32::from_le_bytes(*chunk)));
     }
     out
 }

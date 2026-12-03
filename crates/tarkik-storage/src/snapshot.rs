@@ -207,7 +207,7 @@ impl DerivedSnapshotCache {
         }
 
         let payload = &mmap[64..];
-        if (payload.as_ptr() as usize) % 16 != 0 {
+        if !(payload.as_ptr() as usize).is_multiple_of(16) {
             return Ok(None);
         }
 

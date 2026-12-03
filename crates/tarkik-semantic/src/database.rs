@@ -1509,7 +1509,7 @@ fn find_enclosing_symbol(
         for &(s, e, sym_id) in sub.iter().rev() {
             if e >= end_byte {
                 let len = e.saturating_sub(s);
-                if best.map_or(true, |(_, b_len)| len < b_len) {
+                if best.is_none_or(|(_, b_len)| len < b_len) {
                     best = Some((sym_id, len));
                 }
             }

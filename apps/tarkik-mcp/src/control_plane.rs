@@ -85,7 +85,7 @@ fn collect_2hop_graph_files(state: &McpState, target_rel: &str) -> HashSet<Strin
         for edge in state
             .graph
             .get_callers(sym_id)
-            .into_iter()
+            .iter()
             .chain(state.graph.get_callees(sym_id))
         {
             if let Some(node) = state.graph.get_node(edge.target) {
@@ -100,7 +100,7 @@ fn collect_2hop_graph_files(state: &McpState, target_rel: &str) -> HashSet<Strin
         for edge in state
             .graph
             .get_callers(sym_id)
-            .into_iter()
+            .iter()
             .chain(state.graph.get_callees(sym_id))
         {
             if let Some(node) = state.graph.get_node(edge.target) {
@@ -275,7 +275,7 @@ pub fn handle_edit_lines(state: &McpState, args: &Value) -> Result<CallToolResul
     }
 
     // Validate non-overlapping and sort bottom-up (highest start_line first)
-    hunks.sort_by(|a, b| a.start_line.cmp(&b.start_line));
+    hunks.sort_by_key(|h| h.start_line);
     for w in hunks.windows(2) {
         if w[0].end_line >= w[1].start_line {
             return Ok(CallToolResult::error(format!(

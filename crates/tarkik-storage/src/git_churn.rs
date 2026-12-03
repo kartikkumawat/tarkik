@@ -375,7 +375,7 @@ impl StorageEngine {
                     });
                 }
             }
-            hits.sort_by(|a, b| b.co_count.cmp(&a.co_count));
+            hits.sort_by_key(|h| std::cmp::Reverse(h.co_count));
             hits.truncate(limit);
             Ok(hits)
         })

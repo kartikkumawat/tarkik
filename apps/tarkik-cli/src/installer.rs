@@ -37,6 +37,7 @@ pub const MAX_EXTRACTED_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_REDIRECTS: usize = 3;
 
 /// Known first-party CLI plugins.
+#[allow(dead_code)]
 pub const KNOWN_PLUGINS: &[&str] = &["ui", "scip", "trace"];
 
 /// RAII guard that deletes a temporary file on drop unless disarmed.
@@ -57,6 +58,7 @@ impl TempFileGuard {
     }
 
     /// Returns the guarded path.
+    #[allow(dead_code)]
     pub fn path(&self) -> &Path {
         &self.path
     }

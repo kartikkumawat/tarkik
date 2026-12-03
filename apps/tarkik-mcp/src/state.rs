@@ -49,7 +49,7 @@ impl ReadSetTracker {
     /// Returns up to `limit` most recently read `(path, hex_hash)` entries for `export_handoff`.
     pub fn recent_hex(&self, limit: usize) -> Vec<(String, String)> {
         let mut items: Vec<(&String, &([u8; 32], u64))> = self.entries.iter().collect();
-        items.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        items.sort_by_key(|item| std::cmp::Reverse(item.1 .1));
         items
             .into_iter()
             .take(limit)

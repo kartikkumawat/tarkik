@@ -341,7 +341,7 @@ impl TarkikGraph {
             .copied()
             .filter(|e| {
                 e.confidence.meets_threshold(min_confidence)
-                    && kind.map_or(true, |k| e.relationship == k)
+                    && kind.is_none_or(|k| e.relationship == k)
             })
             .collect()
     }
@@ -358,7 +358,7 @@ impl TarkikGraph {
             .copied()
             .filter(|e| {
                 e.confidence.meets_threshold(min_confidence)
-                    && kind.map_or(true, |k| e.relationship == k)
+                    && kind.is_none_or(|k| e.relationship == k)
             })
             .collect()
     }
