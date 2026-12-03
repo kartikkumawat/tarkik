@@ -24,7 +24,7 @@ pub mod models;
 /// Loopback HTTP/1.1 + SSE server and background filesystem watcher.
 pub mod server;
 
-pub use engine::ExplorerEngine;
+pub use engine::{ExplorerEngine, ExplorerStorageMode};
 pub use error::{ExplorerError, ExplorerResult};
 pub use models::{
     CallSiteDto, CriticalPathAnalysis, CriticalPathStep, DbOperationDto, EntrySymbolHint,

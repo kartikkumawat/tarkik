@@ -18,6 +18,7 @@ tarkik-graph.workspace = true
 tarkik-context.workspace = true
 tarkik-impact.workspace = true
 tarkik-storage.workspace = true
+rusqlite.workspace = true
 
 tree-sitter.workspace = true
 rayon.workspace = true
@@ -27,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 blake3.workspace = true
 notify.workspace = true
 ignore.workspace = true
@@ -41,4 +43,8 @@ http.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 rand = "0.8"
+
+[[bin]]
+name = "tarkik-explorer"
+path = "src/bin/tarkik-explorer.rs"
 

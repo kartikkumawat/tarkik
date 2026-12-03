@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
+use rusqlite::{Connection, OpenFlags};
 use tarkik_core::telemetry::{
     EngineMetrics, HealthMonitor, HealthStatus, MetricsSnapshot, TelemetryFrame, TelemetryRecorder,
     TELEMETRY_PHASE_COLD_INDEX, TELEMETRY_PHASE_WATCH_REFRESH,
@@ -113,6 +114,18 @@ struct WorkflowBuildCtx<'a> {
     file_queue: VecDeque<(FileId, String, usize)>,
 }
 
+/// Storage persistence mode for [`ExplorerEngine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExplorerStorageMode {
+    /// Keep live UI and watcher state in RAM. If `.tarkik/tarkik.db` already exists,
+    /// open it read-only (`PRAGMA query_only = ON`); otherwise fall back to
+    /// [`StorageEngine::open_in_memory()`].
+    #[default]
+    ReadOnlyOrMemory,
+    /// Persist indexed symbols and live watcher updates to `.tarkik/tarkik.db` on disk.
+    Persist,
+}
+
 /// Core thread-safe Tarkik Explorer engine managing parsing, graph projection, search, and live updates.
 pub struct ExplorerEngine {
     repo_root: PathBuf,
@@ -122,6 +135,8 @@ pub struct ExplorerEngine {
     interner: Arc<StringInterner>,
     symbol_table: Arc<SymbolTable>,
     storage: StorageEngine,
+    storage_mode: ExplorerStorageMode,
+    read_only_db: Option<Mutex<Connection>>,
     file_id_counter: AtomicU32,
     revision: AtomicU64,
     store: RwLock<ExplorerStore>,
@@ -316,6 +331,22 @@ impl ExplorerEngine {
         root_file: Option<&str>,
         telemetry: Option<Arc<TelemetryRecorder>>,
     ) -> ExplorerResult<Arc<Self>> {
+        Self::open_with_options(
+            repo_root,
+            root_file,
+            telemetry,
+            ExplorerStorageMode::default(),
+        )
+    }
+
+    /// Scans, parses, correlates schemas, and builds the initial explorer state with explicit
+    /// telemetry and [`ExplorerStorageMode`] persistence configuration.
+    pub fn open_with_options(
+        repo_root: impl AsRef<Path>,
+        root_file: Option<&str>,
+        telemetry: Option<Arc<TelemetryRecorder>>,
+        storage_mode: ExplorerStorageMode,
+    ) -> ExplorerResult<Arc<Self>> {
         let started_at = Instant::now();
         let raw_root = repo_root.as_ref();
         if !raw_root.is_dir() {
@@ -336,8 +367,31 @@ impl ExplorerEngine {
         let parser_pool = Arc::new(ParserPool::new(Arc::clone(&registry)));
         let interner = Arc::new(StringInterner::new());
         let symbol_table = Arc::new(SymbolTable::new());
-        let storage =
-            StorageEngine::open_in_memory().map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+        let db_path = canonical_root.join(".tarkik").join("tarkik.db");
+        let (storage, read_only_db) = match storage_mode {
+            ExplorerStorageMode::Persist => {
+                let s = StorageEngine::open(&db_path)
+                    .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+                (s, None)
+            }
+            ExplorerStorageMode::ReadOnlyOrMemory => {
+                let ro_conn = if db_path.is_file() {
+                    let conn = Connection::open_with_flags(
+                        &db_path,
+                        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    )
+                    .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+                    conn.execute_batch("PRAGMA query_only = ON;")
+                        .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+                    Some(Mutex::new(conn))
+                } else {
+                    None
+                };
+                let s = StorageEngine::open_in_memory()
+                    .map_err(|e| ExplorerError::Analysis(e.to_string()))?;
+                (s, ro_conn)
+            }
+        };
 
         let hw = HardwareProfile::detect();
         let mut adaptive_cfg = AdaptiveConfig::from_tier(hw.resource_tier);
@@ -525,6 +579,8 @@ impl ExplorerEngine {
             interner,
             symbol_table,
             storage,
+            storage_mode,
+            read_only_db,
             file_id_counter,
             revision: AtomicU64::new(1),
             store: RwLock::new(store),
@@ -545,6 +601,29 @@ impl ExplorerEngine {
         );
 
         Ok(engine)
+    }
+
+    /// Returns the configured [`ExplorerStorageMode`] for this engine.
+    pub fn storage_mode(&self) -> ExplorerStorageMode {
+        self.storage_mode
+    }
+
+    /// Returns `true` when this engine persists symbols and watcher updates to `.tarkik/tarkik.db`.
+    pub fn is_persisting(&self) -> bool {
+        self.storage_mode == ExplorerStorageMode::Persist
+    }
+
+    /// Returns `true` when an existing `.tarkik/tarkik.db` was opened in read-only mode.
+    pub fn has_read_only_db(&self) -> bool {
+        self.read_only_db.is_some()
+    }
+
+    /// Queries `PRAGMA query_only` on the opened read-only `.tarkik/tarkik.db` connection, if any.
+    pub fn read_only_db_query_only(&self) -> Option<bool> {
+        let conn = self.read_only_db.as_ref()?.lock();
+        conn.query_row("PRAGMA query_only;", [], |r| r.get::<_, i64>(0))
+            .ok()
+            .map(|v| v != 0)
     }
 
     /// Attaches or replaces the diagnostic [`TelemetryRecorder`] for this engine.
@@ -4067,5 +4146,121 @@ def pong(n: int):
             "build/ inside repo must still be ignored"
         );
         assert_eq!(engine.current_revision(), rev1);
+    }
+
+    #[test]
+    fn test_unscanned_repo_opens_in_memory_without_sqlite_readonly() {
+        let tmp = TempDir::new().expect("temp dir");
+        let repo = tmp.path().join("unscanned_repo");
+        fs::create_dir_all(&repo).expect("mkdir");
+        fs::write(
+            repo.join("main.py"),
+            "def greet_user(name: str) -> str:\n    return f'hi {name}'\n",
+        )
+        .expect("write main.py");
+
+        let db_path = repo.join(".tarkik").join("tarkik.db");
+        assert!(!db_path.exists());
+
+        let engine = ExplorerEngine::open_with_options(
+            &repo,
+            Some("main.py"),
+            None,
+            ExplorerStorageMode::ReadOnlyOrMemory,
+        )
+        .expect("unscanned repo should open cleanly in RAM");
+
+        assert!(!engine.is_persisting());
+        assert!(!engine.has_read_only_db());
+        assert_eq!(engine.read_only_db_query_only(), None);
+        assert!(
+            !db_path.exists(),
+            "ReadOnlyOrMemory must not create .tarkik/tarkik.db on unscanned repo"
+        );
+
+        let hits = engine.search_symbols("greet_user", 10);
+        assert!(
+            hits.iter().any(|h| h.name == "greet_user"),
+            "in-memory FTS5 search must find indexed symbols"
+        );
+
+        let extra = repo.join("extra.py");
+        fs::write(&extra, "def live_added_symbol():\n    return 1\n").expect("write extra.py");
+        assert!(engine
+            .refresh_paths(&[extra])
+            .expect("live refresh must work in RAM without SQLITE_READONLY"));
+        let hits_after = engine.search_symbols("live_added_symbol", 10);
+        assert!(
+            hits_after.iter().any(|h| h.name == "live_added_symbol"),
+            "live watcher refresh must update in-memory search state"
+        );
+        assert!(!db_path.exists());
+    }
+
+    #[test]
+    fn test_existing_db_without_persist_uses_query_only_on() {
+        let tmp = TempDir::new().expect("temp dir");
+        let repo = tmp.path().join("scanned_repo");
+        fs::create_dir_all(&repo).expect("mkdir");
+        fs::write(repo.join("app.py"), "def existing_fn():\n    return 42\n")
+            .expect("write app.py");
+
+        // Pre-create .tarkik/tarkik.db via Persist mode (simulating an already-scanned repo)
+        let db_path = repo.join(".tarkik").join("tarkik.db");
+        {
+            let persist_engine = ExplorerEngine::open_with_options(
+                &repo,
+                Some("app.py"),
+                None,
+                ExplorerStorageMode::Persist,
+            )
+            .expect("persist open");
+            assert!(persist_engine.is_persisting());
+            assert!(!persist_engine.has_read_only_db());
+        }
+        assert!(db_path.is_file());
+
+        // Now open without --persist (ReadOnlyOrMemory)
+        let ro_engine = ExplorerEngine::open_with_options(
+            &repo,
+            Some("app.py"),
+            None,
+            ExplorerStorageMode::ReadOnlyOrMemory,
+        )
+        .expect("read-only open on existing DB");
+
+        assert!(!ro_engine.is_persisting());
+        assert!(ro_engine.has_read_only_db());
+        assert_eq!(ro_engine.read_only_db_query_only(), Some(true));
+
+        // Verify direct writes on the read-only DB connection are rejected
+        {
+            let conn = ro_engine
+                .read_only_db
+                .as_ref()
+                .expect("read_only_db present")
+                .lock();
+            let write_err = conn
+                .execute("CREATE TABLE should_fail (x INTEGER)", [])
+                .expect_err("write must fail on PRAGMA query_only = ON connection");
+            let msg = write_err.to_string().to_lowercase();
+            assert!(
+                msg.contains("readonly")
+                    || msg.contains("read-only")
+                    || msg.contains("attempt to write"),
+                "unexpected write error: {msg}"
+            );
+        }
+
+        // Live watcher updates still work in RAM
+        let added = repo.join("watcher_edit.py");
+        fs::write(&added, "def watcher_ram_only():\n    return 7\n").expect("write watcher_edit");
+        assert!(ro_engine
+            .refresh_paths(&[added])
+            .expect("live refresh in RAM"));
+        assert!(ro_engine
+            .search_symbols("watcher_ram_only", 10)
+            .iter()
+            .any(|h| h.name == "watcher_ram_only"));
     }
 }
