@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 description = "Fundamental data types, identifiers, context levels, and invariants for Tarkik Engine"
 
+[features]
+default = []
+verify = ["dep:minisign-verify", "dep:sha2"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
@@ -21,6 +25,8 @@ libmimalloc-sys.workspace = true
 foldhash.workspace = true
 memmap2.workspace = true
 crossbeam-utils.workspace = true
+minisign-verify = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

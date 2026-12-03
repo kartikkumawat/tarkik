@@ -123,6 +123,16 @@ http = "1"
 # Testing & Property tests
 tempfile = "3.13"
 
+# Distribution, Verification & Self-Update
+ureq = { version = "~3.2", default-features = false, features = ["native-tls"] }
+minisign-verify = "0.3"
+sha2 = "0.10"
+semver = "1"
+self-replace = "1.5"
+libloading = "0.8"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
 # --- Fast Dev Build Configuration ---
 [profile.dev]
 opt-level = 1
