@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const SNAPSHOT = window.__TARKIK_SNAPSHOT__ || null;
+  const SNAPSHOT = typeof window !== 'undefined' ? (window.__TARKIK_SNAPSHOT__ || null) : null;
 
   const state = {
     overview: null,
@@ -27,8 +27,23 @@
     isPanning: false,
     panStartX: 0,
     panStartY: 0,
+    panMoved: false,
+    panDownX: 0,
+    panDownY: 0,
     layoutNodes: new Map(),
     layoutBounds: { width: 1200, height: 800 },
+    // Wire tracing & edge indexing
+    edgesByUid: new Map(),
+    edgesByPair: new Map(),
+    inAdj: new Map(),
+    outAdj: new Map(),
+    trace: null,
+    traceMode: 'full', // 'full' | '1hop'
+    inspectedEdgeUid: null,
+    traceAnimRafId: null,
+    traceDashOffset: 0,
+    canvasHoverRafPending: false,
+    lastCanvasPointer: null,
   };
 
   const CARD_W = 272;
@@ -90,8 +105,351 @@
     labelCache: new Map(),
     selectedIndex: -1,
     hoveredIndex: -1,
+    hoveredEdgeIdx: -1,
     rafId: null,
   };
+
+  function prefersReducedMotion() {
+    return typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function pairKey(src, dst) {
+    return `${src}\0${dst}`;
+  }
+
+  // ─── Edge Indexing (stable _uid = idx, edgesByUid, edgesByPair, inAdj, outAdj) ─
+  function buildEdgeIndex(edges) {
+    const edgesByUid = new Map();
+    const edgesByPair = new Map();
+    const inAdj = new Map();
+    const outAdj = new Map();
+    const list = edges || [];
+    for (let idx = 0; idx < list.length; idx++) {
+      const e = list[idx];
+      e._uid = idx;
+      edgesByUid.set(idx, e);
+      const pk = pairKey(e.source, e.target);
+      if (!edgesByPair.has(pk)) edgesByPair.set(pk, []);
+      edgesByPair.get(pk).push(e);
+      if (!outAdj.has(e.source)) outAdj.set(e.source, []);
+      outAdj.get(e.source).push(e);
+      if (!inAdj.has(e.target)) inAdj.set(e.target, []);
+      inAdj.get(e.target).push(e);
+    }
+    return { edgesByUid, edgesByPair, inAdj, outAdj };
+  }
+
+  function indexWorkflowEdges(wf) {
+    if (!wf || !Array.isArray(wf.edges)) {
+      state.edgesByUid = new Map();
+      state.edgesByPair = new Map();
+      state.inAdj = new Map();
+      state.outAdj = new Map();
+      return;
+    }
+    const idx = buildEdgeIndex(wf.edges);
+    state.edgesByUid = idx.edgesByUid;
+    state.edgesByPair = idx.edgesByPair;
+    state.inAdj = idx.inAdj;
+    state.outAdj = idx.outAdj;
+  }
+
+  // ─── Pure Connected Trace BFS (1-Hop / Full Chain, cycle & self-loop safe) ───
+  function computeConnectedTrace(spec) {
+    if (!spec) return null;
+    const mode = spec.mode === '1hop' ? '1hop' : 'full';
+    const inAdj = spec.inAdj || state.inAdj;
+    const outAdj = spec.outAdj || state.outAdj;
+    const edgesByUid = spec.edgesByUid || state.edgesByUid;
+
+    const endpointNodeIds = new Set();
+    const upstreamNodeIds = new Set();
+    const downstreamNodeIds = new Set();
+    const selectedEdgeUids = new Set();
+    const upstreamEdgeUids = new Set();
+    const downstreamEdgeUids = new Set();
+
+    const visitedUpstream = new Set();
+    const visitedDownstream = new Set();
+    const upQueue = [];
+    const downQueue = [];
+
+    const hasEdgeUid = spec.edgeUid !== undefined && spec.edgeUid !== null;
+    const kind = spec.type || (hasEdgeUid ? 'edge' : 'node');
+
+    if (kind === 'edge') {
+      const clicked = edgesByUid ? edgesByUid.get(spec.edgeUid) : null;
+      if (!clicked) return null;
+      selectedEdgeUids.add(clicked._uid);
+      endpointNodeIds.add(clicked.source);
+      endpointNodeIds.add(clicked.target);
+      // Upstream BFS starts ONLY from source A; downstream BFS starts ONLY from target B.
+      visitedUpstream.add(clicked.source);
+      upQueue.push({ id: clicked.source, depth: 0 });
+      visitedDownstream.add(clicked.target);
+      downQueue.push({ id: clicked.target, depth: 0 });
+    } else {
+      const nid = spec.nodeId;
+      if (nid === undefined || nid === null) return null;
+      endpointNodeIds.add(nid);
+      visitedUpstream.add(nid);
+      upQueue.push({ id: nid, depth: 0 });
+      visitedDownstream.add(nid);
+      downQueue.push({ id: nid, depth: 0 });
+    }
+
+    const maxDepth = mode === '1hop' ? 1 : Infinity;
+
+    while (upQueue.length > 0) {
+      const { id, depth } = upQueue.shift();
+      if (depth >= maxDepth) continue;
+      const incoming = inAdj ? (inAdj.get(id) || []) : [];
+      for (let i = 0; i < incoming.length; i++) {
+        const e = incoming[i];
+        if (!selectedEdgeUids.has(e._uid)) {
+          upstreamEdgeUids.add(e._uid);
+        }
+        if (!visitedUpstream.has(e.source)) {
+          visitedUpstream.add(e.source);
+          upstreamNodeIds.add(e.source);
+          upQueue.push({ id: e.source, depth: depth + 1 });
+        }
+      }
+    }
+
+    while (downQueue.length > 0) {
+      const { id, depth } = downQueue.shift();
+      if (depth >= maxDepth) continue;
+      const outgoing = outAdj ? (outAdj.get(id) || []) : [];
+      for (let i = 0; i < outgoing.length; i++) {
+        const e = outgoing[i];
+        if (!selectedEdgeUids.has(e._uid)) {
+          downstreamEdgeUids.add(e._uid);
+        }
+        if (!visitedDownstream.has(e.target)) {
+          visitedDownstream.add(e.target);
+          downstreamNodeIds.add(e.target);
+          downQueue.push({ id: e.target, depth: depth + 1 });
+        }
+      }
+    }
+
+    // Node priority: endpoint > downstream > upstream
+    const nodeRole = new Map();
+    for (const id of upstreamNodeIds) nodeRole.set(id, 'upstream');
+    for (const id of downstreamNodeIds) nodeRole.set(id, 'downstream');
+    for (const id of endpointNodeIds) nodeRole.set(id, 'endpoint');
+
+    // Edge priority: trace-selected > trace-downstream > trace-upstream
+    const edgeRole = new Map();
+    for (const uid of upstreamEdgeUids) edgeRole.set(uid, 'trace-upstream');
+    for (const uid of downstreamEdgeUids) edgeRole.set(uid, 'trace-downstream');
+    for (const uid of selectedEdgeUids) edgeRole.set(uid, 'trace-selected');
+
+    const activeNodeIds = new Set(nodeRole.keys());
+    const activeEdgeUids = new Set(edgeRole.keys());
+
+    // Trace Pill counts exclude clicked endpoints so isolated edge shows "0 upstream · 0 downstream"
+    let upstreamCount = 0;
+    for (const id of visitedUpstream) {
+      if (!endpointNodeIds.has(id)) upstreamCount++;
+    }
+    let downstreamCount = 0;
+    for (const id of visitedDownstream) {
+      if (!endpointNodeIds.has(id)) downstreamCount++;
+    }
+
+    return {
+      type: kind,
+      mode,
+      edgeUid: kind === 'edge' ? spec.edgeUid : null,
+      nodeId: kind === 'node' ? spec.nodeId : null,
+      endpointNodeIds,
+      upstreamNodeIds,
+      downstreamNodeIds,
+      activeNodeIds,
+      nodeRole,
+      selectedEdgeUids,
+      upstreamEdgeUids,
+      downstreamEdgeUids,
+      activeEdgeUids,
+      edgeRole,
+      upstreamCount,
+      downstreamCount,
+    };
+  }
+
+  // ─── Shared Cubic Bezier Geometry (SVG, Canvas2D & Hit-Test) ────────────────
+  function computeEdgeBezier(edge, sPos, tPos, pairCount = 1, pairIdx = 0) {
+    const sh = (sPos && sPos.h) || CARD_H;
+    const th = (tPos && tPos.h) || CARD_H;
+    const x1 = sPos.x + CARD_W;
+    const y1 = sPos.y + sh * 0.5;
+    const x2 = tPos.x;
+    const y2 = tPos.y + th * 0.5;
+
+    const count = pairCount > 0 ? pairCount : 1;
+    const idx = pairIdx >= 0 ? pairIdx : 0;
+    const offset = count > 1 ? (idx - (count - 1) / 2) * 26 : 0;
+    const isBackward = Boolean(edge && edge.is_cycle) || x2 <= x1;
+
+    let cp1x, cp1y, cp2x, cp2y, lx, ly;
+    if (isBackward) {
+      const minTop = Math.min(sPos.y, tPos.y);
+      const loopY = minTop - 56 - (count > 1 ? idx * 24 : 0);
+      const pullX = Math.max(70, Math.abs(x1 - x2) * 0.35 + 48);
+      cp1x = x1 + pullX;
+      cp1y = loopY;
+      cp2x = x2 - pullX;
+      cp2y = loopY;
+      lx = 0.125 * x1 + 0.375 * cp1x + 0.375 * cp2x + 0.125 * x2;
+      ly = 0.125 * y1 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * y2 - 4;
+    } else {
+      const dx = Math.max(48, (x2 - x1) * 0.5);
+      cp1x = x1 + dx;
+      cp1y = y1 + offset;
+      cp2x = x2 - dx;
+      cp2y = y2 + offset;
+      lx = (x1 + x2) * 0.5;
+      ly = 0.125 * y1 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * y2 - 6;
+    }
+
+    return {
+      x1,
+      y1,
+      cp1x,
+      cp1y,
+      cp2x,
+      cp2y,
+      x2,
+      y2,
+      lx,
+      ly,
+      isBackward,
+      d: `M ${x1} ${y1} C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${x2} ${y2}`,
+    };
+  }
+
+  function pointToSegmentDist(px, py, ax, ay, bx, by) {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const lenSq = abx * abx + aby * aby;
+    if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+    let t = ((px - ax) * abx + (py - ay) * aby) / lenSq;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const projX = ax + t * abx;
+    const projY = ay + t * aby;
+    return Math.hypot(px - projX, py - projY);
+  }
+
+  function bezierPointDist(px, py, bz, steps = 20) {
+    let minD = Infinity;
+    let prevX = bz.x1;
+    let prevY = bz.y1;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const mt = 1 - t;
+      const mt2 = mt * mt;
+      const t2 = t * t;
+      const x = mt2 * mt * bz.x1 + 3 * mt2 * t * bz.cp1x + 3 * mt * t2 * bz.cp2x + t2 * t * bz.x2;
+      const y = mt2 * mt * bz.y1 + 3 * mt2 * t * bz.cp1y + 3 * mt * t2 * bz.cp2y + t2 * t * bz.y2;
+      const d = pointToSegmentDist(px, py, prevX, prevY, x, y);
+      if (d < minD) minD = d;
+      prevX = x;
+      prevY = y;
+    }
+    return minD;
+  }
+
+  function hitTestCanvasEdge(wx, wy, opts) {
+    const scale = (opts && opts.scale) || state.scale || 1;
+    const worldTolerance = Math.min(24, Math.max(4, 8 / scale));
+    const activeSet = (opts && opts.activeEdgeUids) || (state.trace ? state.trace.activeEdgeUids : null);
+
+    let bestUid = -1;
+    let bestDist = Infinity;
+    let bestIsActive = false;
+
+    if (opts && opts.edges && opts.layoutNodes) {
+      let pairGroups = opts.edgesByPair;
+      if (!pairGroups) {
+        pairGroups = new Map();
+        for (let i = 0; i < opts.edges.length; i++) {
+          const e = opts.edges[i];
+          const pk = pairKey(e.source, e.target);
+          if (!pairGroups.has(pk)) pairGroups.set(pk, []);
+          pairGroups.get(pk).push(e);
+        }
+      }
+      for (let i = 0; i < opts.edges.length; i++) {
+        const edge = opts.edges[i];
+        const uid = edge._uid !== undefined ? edge._uid : i;
+        const sPos = opts.layoutNodes.get(edge.source);
+        const tPos = opts.layoutNodes.get(edge.target);
+        if (!sPos || !tPos) continue;
+        const group = pairGroups.get(pairKey(edge.source, edge.target)) || [edge];
+        const pairIdx = Math.max(0, group.indexOf(edge));
+        const bz = computeEdgeBezier(edge, sPos, tPos, group.length, pairIdx);
+        const minX = Math.min(bz.x1, bz.cp1x, bz.cp2x, bz.x2) - worldTolerance;
+        const maxX = Math.max(bz.x1, bz.cp1x, bz.cp2x, bz.x2) + worldTolerance;
+        const minY = Math.min(bz.y1, bz.cp1y, bz.cp2y, bz.y2) - worldTolerance;
+        const maxY = Math.max(bz.y1, bz.cp1y, bz.cp2y, bz.y2) + worldTolerance;
+        if (wx < minX || wx > maxX || wy < minY || wy > maxY) continue;
+
+        const dist = bezierPointDist(wx, wy, bz, 20);
+        if (dist > worldTolerance) continue;
+        const isActive = Boolean(activeSet && activeSet.has(uid));
+        if (
+          dist < bestDist - 0.5 ||
+          (Math.abs(dist - bestDist) <= 0.5 && isActive && !bestIsActive) ||
+          (Math.abs(dist - bestDist) <= 0.5 && isActive === bestIsActive && dist < bestDist)
+        ) {
+          bestDist = dist;
+          bestUid = uid;
+          bestIsActive = isActive;
+        }
+      }
+      return bestUid;
+    }
+
+    if (!canvasGraph.active || canvasGraph.edgeCount === 0) return -1;
+    const xArr = canvasGraph.x;
+    const yArr = canvasGraph.y;
+    const edgeSrc = canvasGraph.edgeSrc;
+    const edgeDst = canvasGraph.edgeDst;
+    const edgeMeta = canvasGraph.edgeMeta;
+
+    for (let e = 0; e < canvasGraph.edgeCount; e++) {
+      const s = edgeSrc[e];
+      const d = edgeDst[e];
+      const sPos = { x: xArr[s], y: yArr[s], h: CARD_H };
+      const tPos = { x: xArr[d], y: yArr[d], h: CARD_H };
+      const isCycle = (edgeMeta[e] & 0x40) !== 0;
+      const bz = computeEdgeBezier({ is_cycle: isCycle }, sPos, tPos, 1, 0);
+      const minX = Math.min(bz.x1, bz.cp1x, bz.cp2x, bz.x2) - worldTolerance;
+      const maxX = Math.max(bz.x1, bz.cp1x, bz.cp2x, bz.x2) + worldTolerance;
+      const minY = Math.min(bz.y1, bz.cp1y, bz.cp2y, bz.y2) - worldTolerance;
+      const maxY = Math.max(bz.y1, bz.cp1y, bz.cp2y, bz.y2) + worldTolerance;
+      if (wx < minX || wx > maxX || wy < minY || wy > maxY) continue;
+
+      const dist = bezierPointDist(wx, wy, bz, 20);
+      if (dist > worldTolerance) continue;
+      const isActive = Boolean(activeSet && activeSet.has(e));
+      if (
+        dist < bestDist - 0.5 ||
+        (Math.abs(dist - bestDist) <= 0.5 && isActive && !bestIsActive) ||
+        (Math.abs(dist - bestDist) <= 0.5 && isActive === bestIsActive && dist < bestDist)
+      ) {
+        bestDist = dist;
+        bestUid = e;
+        bestIsActive = isActive;
+      }
+    }
+    return bestUid;
+  }
 
   let workflowAbortController = null;
   let workerRequestSeq = 0;
@@ -181,6 +539,28 @@
     }
     canvasGraph.labelCache.clear();
     canvasGraph.hoveredIndex = -1;
+    canvasGraph.hoveredEdgeIdx = -1;
+
+    // Build edge index for Canvas2D wire tracing parity
+    const binEdges = [];
+    for (let e = 0; e < edgeCount; e++) {
+      const meta = edgeMeta[e];
+      binEdges.push({
+        _uid: e,
+        source: String(edgeSrc[e]),
+        target: String(edgeDst[e]),
+        is_cycle: (meta & 0x40) !== 0,
+        is_critical_path: (meta & 0x80) !== 0,
+        kind_code: meta & 0x0f,
+        conf_code: (meta >> 4) & 0x03,
+      });
+    }
+    const idx = buildEdgeIndex(binEdges);
+    state.edgesByUid = idx.edgesByUid;
+    state.edgesByPair = idx.edgesByPair;
+    state.inAdj = idx.inAdj;
+    state.outAdj = idx.outAdj;
+    clearTrace(true);
 
     // Switch viewport to Canvas2D mode
     const stage = $('stage');
@@ -236,6 +616,34 @@
     });
   }
 
+  function stopTraceAnimLoop() {
+    if (state.traceAnimRafId) {
+      cancelAnimationFrame(state.traceAnimRafId);
+      state.traceAnimRafId = null;
+    }
+  }
+
+  function startTraceAnimLoop() {
+    if (state.traceAnimRafId || !canvasGraph.active || !state.trace || prefersReducedMotion()) return;
+    const tick = () => {
+      if (!canvasGraph.active || !state.trace || prefersReducedMotion()) {
+        state.traceAnimRafId = null;
+        return;
+      }
+      state.traceDashOffset = (state.traceDashOffset + 0.6) % 28;
+      renderCanvasFrame();
+      state.traceAnimRafId = requestAnimationFrame(tick);
+    };
+    state.traceAnimRafId = requestAnimationFrame(tick);
+  }
+
+  function traceRoleColor(role) {
+    if (role === 'trace-selected' || role === 'endpoint') return '#38bdf8';
+    if (role === 'trace-downstream' || role === 'downstream') return '#34d399';
+    if (role === 'trace-upstream' || role === 'upstream') return '#f59e0b';
+    return '#38bdf8';
+  }
+
   function renderCanvasFrame() {
     const canvas = $('graphCanvas');
     if (!canvas || !canvasGraph.active) return;
@@ -270,12 +678,14 @@
     const edgeSrc = canvasGraph.edgeSrc;
     const edgeDst = canvasGraph.edgeDst;
     const edgeMeta = canvasGraph.edgeMeta;
+    const trace = state.trace;
 
-    // 1. Edges: 1 Path2D per visual style with viewport AABB culling
+    // 1. Edges: 1 Path2D per visual style with viewport AABB culling (using shared computeEdgeBezier)
     const confirmedEdgePath = new Path2D();
     const inferredEdgePath = new Path2D();
     const dbEdgePath = new Path2D();
     const highlightEdgePath = new Path2D();
+    const activeTraceEdges = [];
     let hasConfirmedE = false;
     let hasInferredE = false;
     let hasDbE = false;
@@ -292,8 +702,8 @@
 
       const minEx = sx < tx ? sx : tx;
       const maxEx = (sx > tx ? sx : tx) + CARD_W;
-      const minEy = (sy < ty ? sy : ty) - 48;
-      const maxEy = (sy > ty ? sy : ty) + CARD_H;
+      const minEy = (sy < ty ? sy : ty) - 72;
+      const maxEy = (sy > ty ? sy : ty) + CARD_H + 40;
       if (maxEx < wx0 || minEx > wx1 || maxEy < wy0 || minEy > wy1) continue;
 
       const meta = edgeMeta[e];
@@ -301,6 +711,15 @@
       const eConf = (meta >> 4) & 0x03;
       const isCycle = (meta & 0x40) !== 0;
       const isCritical = (meta & 0x80) !== 0;
+
+      const sPos = { x: sx, y: sy, h: CARD_H };
+      const tPos = { x: tx, y: ty, h: CARD_H };
+      const bz = computeEdgeBezier({ is_cycle: isCycle }, sPos, tPos, 1, 0);
+
+      if (trace && trace.activeEdgeUids.has(e)) {
+        activeTraceEdges.push({ bz, role: trace.edgeRole.get(e) || 'trace-selected' });
+        continue;
+      }
 
       let bucket;
       if ((selIdx >= 0 && (s === selIdx || d === selIdx)) || (state.highlightCritical && isCritical) || isCycle) {
@@ -317,37 +736,66 @@
         hasConfirmedE = true;
       }
 
-      const x1 = sx + CARD_W;
-      const y1 = sy + CARD_H * 0.45;
-      const x2 = tx;
-      const y2 = ty + CARD_H * 0.45;
-      if (isCycle || x2 <= x1) {
-        const arcY = (sy < ty ? sy : ty) - 48;
-        bucket.moveTo(sx + CARD_W * 0.5, sy);
-        bucket.bezierCurveTo(sx + CARD_W * 0.5, arcY, tx + CARD_W * 0.5, arcY, tx + CARD_W * 0.5, ty);
-      } else {
-        const dx = Math.max(48, (x2 - x1) * 0.5);
-        bucket.moveTo(x1, y1);
-        bucket.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2);
-      }
+      bucket.moveTo(bz.x1, bz.y1);
+      bucket.bezierCurveTo(bz.cp1x, bz.cp1y, bz.cp2x, bz.cp2y, bz.x2, bz.y2);
     }
 
+    ctx.save();
+    if (trace) ctx.globalAlpha = 0.16;
     ctx.lineCap = 'round';
     ctx.lineWidth = 1.6;
     if (hasConfirmedE) { ctx.strokeStyle = 'rgba(63, 185, 80, 0.7)'; ctx.stroke(confirmedEdgePath); }
     if (hasInferredE) { ctx.strokeStyle = 'rgba(210, 153, 34, 0.65)'; ctx.stroke(inferredEdgePath); }
     if (hasDbE) { ctx.strokeStyle = 'rgba(57, 197, 207, 0.72)'; ctx.stroke(dbEdgePath); }
     if (hasHighlightE) { ctx.lineWidth = 2.4; ctx.strokeStyle = '#f59e0b'; ctx.stroke(highlightEdgePath); }
+    ctx.restore();
+
+    // Render active trace edges on top with glow + animated flow
+    if (activeTraceEdges.length > 0) {
+      const reduced = prefersReducedMotion();
+      for (let i = 0; i < activeTraceEdges.length; i++) {
+        const { bz, role } = activeTraceEdges[i];
+        const color = traceRoleColor(role);
+        const p = new Path2D();
+        p.moveTo(bz.x1, bz.y1);
+        p.bezierCurveTo(bz.cp1x, bz.cp1y, bz.cp2x, bz.cp2y, bz.x2, bz.y2);
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.globalAlpha = 0.24;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 7;
+        ctx.stroke(p);
+
+        ctx.globalAlpha = 0.95;
+        ctx.lineWidth = role === 'trace-selected' ? 3.2 : 2.4;
+        ctx.stroke(p);
+
+        if (!reduced) {
+          ctx.globalAlpha = 0.85;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([7, 7]);
+          ctx.lineDashOffset = -state.traceDashOffset;
+          ctx.stroke(p);
+        }
+        ctx.restore();
+      }
+    }
 
     // 2. Nodes: query worker-built CSR spatial grid & batch into 1 Path2D per visual style
     const defaultNodePath = new Path2D();
     const entryNodePath = new Path2D();
     const dbNodePath = new Path2D();
     const highlightNodePath = new Path2D();
+    const dimmedNodePath = new Path2D();
+    const traceNodePaths = { endpoint: new Path2D(), downstream: new Path2D(), upstream: new Path2D() };
     let hasDefaultN = false;
     let hasEntryN = false;
     let hasDbN = false;
     let hasHighlightN = false;
+    let hasDimmedN = false;
+    const hasTraceN = { endpoint: false, downstream: false, upstream: false };
 
     const visibleIndices = [];
     if (canvasGraph.cellOffsets && canvasGraph.nodeCount > 0) {
@@ -381,6 +829,18 @@
             const isCrit = (kv & 0x10) !== 0;
             const isEntry = (kv & 0x20) !== 0 || baseKind === 2 || baseKind === 3;
 
+            if (trace) {
+              const role = trace.nodeRole.get(String(idx));
+              if (role && traceNodePaths[role]) {
+                traceNodePaths[role].rect(nx, ny, CARD_W, CARD_H);
+                hasTraceN[role] = true;
+              } else {
+                dimmedNodePath.rect(nx, ny, CARD_W, CARD_H);
+                hasDimmedN = true;
+              }
+              continue;
+            }
+
             let p;
             if (idx === selIdx || idx === canvasGraph.hoveredIndex || (state.highlightCritical && isCrit)) {
               p = highlightNodePath;
@@ -402,6 +862,15 @@
     }
 
     ctx.lineWidth = 1.5;
+    if (hasDimmedN) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = '#161b22';
+      ctx.fill(dimmedNodePath);
+      ctx.strokeStyle = '#30363d';
+      ctx.stroke(dimmedNodePath);
+      ctx.restore();
+    }
     if (hasDefaultN) {
       ctx.fillStyle = '#161b22';
       ctx.fill(defaultNodePath);
@@ -427,15 +896,24 @@
       ctx.lineWidth = 2.2;
       ctx.stroke(highlightNodePath);
     }
+    for (const role of ['upstream', 'downstream', 'endpoint']) {
+      if (!hasTraceN[role]) continue;
+      ctx.fillStyle = '#181f28';
+      ctx.fill(traceNodePaths[role]);
+      ctx.strokeStyle = traceRoleColor(role);
+      ctx.lineWidth = role === 'endpoint' ? 2.6 : 2.0;
+      ctx.stroke(traceNodePaths[role]);
+    }
 
     // 3. Zoom-level LOD: hide fillText below scale threshold
     if (state.scale >= 0.35 && visibleIndices.length > 0) {
       ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillStyle = '#e6edf3';
       ctx.textBaseline = 'top';
       const showSub = state.scale >= 0.55;
       for (let i = 0; i < visibleIndices.length; i++) {
         const idx = visibleIndices[i];
+        const inTrace = !trace || trace.activeNodeIds.has(String(idx));
+        ctx.fillStyle = inTrace ? '#e6edf3' : 'rgba(230, 237, 243, 0.22)';
         const nx = xArr[idx];
         const ny = yArr[idx];
         const label = getLazyLabel(idx);
@@ -443,11 +921,12 @@
       }
       if (showSub) {
         ctx.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillStyle = '#8b949e';
         const layerArr = canvasGraph.layer;
         const confArr = canvasGraph.confidence;
         for (let i = 0; i < visibleIndices.length; i++) {
           const idx = visibleIndices[i];
+          const inTrace = !trace || trace.activeNodeIds.has(String(idx));
+          ctx.fillStyle = inTrace ? '#8b949e' : 'rgba(139, 148, 158, 0.22)';
           const nx = xArr[idx];
           const ny = yArr[idx];
           const baseKind = kindArr[idx] & 0x0f;
@@ -905,6 +1384,16 @@
     vdom.recyclePool.push(el);
   }
 
+  function applyNodeTraceClasses(el, nodeId) {
+    el.classList.remove('dimmed', 'trace-endpoint', 'trace-downstream', 'trace-upstream');
+    if (!state.trace) return;
+    const role = state.trace.nodeRole.get(nodeId);
+    if (role === 'endpoint') el.classList.add('trace-endpoint');
+    else if (role === 'downstream') el.classList.add('trace-downstream');
+    else if (role === 'upstream') el.classList.add('trace-upstream');
+    else el.classList.add('dimmed');
+  }
+
   // ─── Create a fully populated node card element ──────────────────────────────
   function createNodeElement(node) {
     const el = acquireNodeEl();
@@ -916,6 +1405,7 @@
     if (node.node_kind === 'external') el.classList.add('kind-external');
     if (state.highlightCritical && node.is_critical_path) el.classList.add('critical-highlight');
     if (node.id === state.selectedNodeId) el.classList.add('selected');
+    applyNodeTraceClasses(el, node.id);
     el.dataset.nodeId = node.id;
 
     const badges = [];
@@ -962,6 +1452,8 @@
     const accentColor = `hsl(${hue},70%,58%)`;
 
     el.innerHTML = `
+      <span class="wf-port wf-port-in" aria-hidden="true"></span>
+      <span class="wf-port wf-port-out" aria-hidden="true"></span>
       <div class="wf-node-accent" style="background:${esc(accentColor)}"></div>
       <div class="wf-node-inner">
         <div class="wf-node-head">
@@ -989,6 +1481,7 @@
     `;
 
     el.addEventListener('click', (ev) => {
+      if (state.panMoved) return;
       if (ev.target.closest('.js-collapse')) {
         ev.stopPropagation();
         if (state.collapsedNodes.has(node.id)) state.collapsedNodes.delete(node.id);
@@ -1101,26 +1594,35 @@
     const defs = $('edgeDefs');
     if (defs && defs.children.length === 0) {
       defs.innerHTML = `
-        <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fb950"/>
         </marker>
-        <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#d29922"/>
         </marker>
-        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#39c5cf"/>
         </marker>
-        <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149"/>
         </marker>
-        <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#bc8cff"/>
         </marker>
-        <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#6e7681"/>
         </marker>
-        <marker id="arrow-critical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <marker id="arrow-critical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+        </marker>
+        <marker id="arrow-trace-selected" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+        </marker>
+        <marker id="arrow-trace-upstream" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+        </marker>
+        <marker id="arrow-trace-downstream" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
         </marker>
       `;
     }
@@ -1129,10 +1631,12 @@
   // ─── Render ONLY visible edges into SVG (Zero hidden DOM paths) ─────────────
   function renderVirtualEdges(visibleNodeIds) {
     const group = $('edgePathsGroup');
+    const activeGroup = $('activeEdgesGroup');
     if (!group) return;
 
     if (!visibleNodeIds.size) {
       group.innerHTML = '';
+      if (activeGroup) activeGroup.innerHTML = '';
       return;
     }
 
@@ -1146,20 +1650,46 @@
       }
     }
 
-    let markup = '';
+    const trace = state.trace;
+    let baseMarkup = '';
+    let activeMarkup = '';
     let i = 0;
+
     for (const edge of visibleEdges) {
       const result = buildEdgePathData(edge);
       if (!result) continue;
       const { d, cls, marker, extraTexts } = result;
-      markup += `<path id="e_${i}" class="wf-edge-path ${cls}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${marker})"/>`;
+      const uid = edge._uid !== undefined ? edge._uid : i;
+      const role = trace ? trace.edgeRole.get(uid) : null;
+      const isTraceActive = Boolean(role);
+      const isDimmed = Boolean(trace && !isTraceActive);
+      const pathCls = `wf-edge-path ${cls}${role ? ` ${role}` : ''}${isDimmed ? ' dimmed' : ''}`;
+      const effectiveMarker = role || marker;
+
+      let groupMarkup = `<g class="wf-edge-group${role ? ` ${role}` : ''}" data-uid="${uid}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}">`;
+      groupMarkup += `<path class="wf-edge-hit" d="${d}"/>`;
+      if (isTraceActive) {
+        groupMarkup += `<path class="wf-edge-glow ${role}" d="${d}"/>`;
+      }
+      groupMarkup += `<path id="e_${uid}" class="${pathCls}" data-uid="${uid}" data-source="${esc(edge.source)}" data-target="${esc(edge.target)}" d="${d}" marker-end="url(#${effectiveMarker === role ? `arrow-${role}` : effectiveMarker})"/>`;
+      if (isTraceActive) {
+        groupMarkup += `<path class="wf-edge-flow ${role}" d="${d}"/>`;
+      }
       for (const txt of extraTexts) {
-        markup += txt;
+        groupMarkup += txt;
+      }
+      groupMarkup += '</g>';
+
+      if (isTraceActive && activeGroup) {
+        activeMarkup += groupMarkup;
+      } else {
+        baseMarkup += groupMarkup;
       }
       i++;
     }
 
-    group.innerHTML = markup;
+    group.innerHTML = baseMarkup;
+    if (activeGroup) activeGroup.innerHTML = activeMarkup;
   }
 
   // ─── Build SVG edge path string for a single edge ───────────────────────────
@@ -1168,34 +1698,17 @@
     const tPos = state.layoutNodes.get(edge.target);
     if (!sPos || !tPos) return null;
 
-    const x1 = sPos.x + CARD_W;
-    const y1 = sPos.y + (sPos.h || CARD_H) * 0.45;
-    const x2 = tPos.x;
-    const y2 = tPos.y + (tPos.h || CARD_H) * 0.45;
+    const pairGroup = state.edgesByPair.get(pairKey(edge.source, edge.target)) || [edge];
+    const pairIdx = Math.max(0, pairGroup.indexOf(edge));
+    const bz = computeEdgeBezier(edge, sPos, tPos, pairGroup.length, pairIdx);
+    const d = bz.d;
 
-    let d;
     const extraTexts = []; // label/condition text elements
-    if (edge.is_cycle || x2 <= x1) {
-      const midX = (x1 + x2) / 2;
-      const arcY = Math.min(sPos.y, tPos.y) - 48;
-      d = `M ${sPos.x + CARD_W * 0.5} ${sPos.y} C ${sPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${arcY}, ${tPos.x + CARD_W * 0.5} ${tPos.y}`;
-      if (edge.condition) {
-        extraTexts.push(`<text class="wf-edge-condition" x="${midX}" y="${arcY - 2}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
-      }
-      if (edge.label) {
-        extraTexts.push(`<text class="wf-edge-label" x="${midX}" y="${arcY + 12}" text-anchor="middle">${esc(edge.label)}</text>`);
-      }
-    } else {
-      const dx = Math.max(48, (x2 - x1) * 0.5);
-      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-      const lx = (x1 + x2) / 2;
-      const ly = (y1 + y2) / 2 - 6;
-      if (edge.condition) {
-        extraTexts.push(`<text class="wf-edge-condition" x="${lx}" y="${edge.label ? ly - 10 : ly}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
-      }
-      if (edge.label) {
-        extraTexts.push(`<text class="wf-edge-label" x="${lx}" y="${ly}" text-anchor="middle">${esc(edge.label)}</text>`);
-      }
+    if (edge.condition) {
+      extraTexts.push(`<text class="wf-edge-condition" x="${bz.lx}" y="${edge.label ? bz.ly - 10 : bz.ly}" text-anchor="middle">[${esc(edge.condition)}]</text>`);
+    }
+    if (edge.label) {
+      extraTexts.push(`<text class="wf-edge-label" x="${bz.lx}" y="${bz.ly}" text-anchor="middle">${esc(edge.label)}</text>`);
     }
 
     let cls = 'confirmed';
@@ -1232,8 +1745,8 @@
     return { d, cls, marker, extraTexts };
   }
 
-  // ─── Compute layout for ALL nodes (no DOM insertion) ────────────────────────
-  function computeLayout(nodes) {
+  // ─── Compute layout for ALL nodes (2-pass deterministic barycenter) ──────────
+  function computeLayout(nodes, edges) {
     const columns = new Map();
     for (const n of nodes) {
       if (!columns.has(n.layer)) columns.set(n.layer, []);
@@ -1242,12 +1755,20 @@
 
     state.layoutNodes.clear();
     const sortedLayers = Array.from(columns.keys()).sort((a, b) => a - b);
-    let maxX = 800;
-    let maxY = 500;
 
-    vdom.allNodes = [];
+    // Build adjacency for barycenter ordering
+    const predsByNode = new Map();
+    const succsByNode = new Map();
+    for (const e of (edges || [])) {
+      if (e.is_cycle || e.source === e.target) continue;
+      if (!predsByNode.has(e.target)) predsByNode.set(e.target, []);
+      predsByNode.get(e.target).push(e.source);
+      if (!succsByNode.has(e.source)) succsByNode.set(e.source, []);
+      succsByNode.get(e.source).push(e.target);
+    }
 
-    sortedLayers.forEach((layerKey, colIdx) => {
+    // Initial deterministic sort per column
+    const colArrays = sortedLayers.map((layerKey) => {
       const colNodes = columns.get(layerKey) || [];
       colNodes.sort((a, b) => {
         const aDb = a.node_kind === 'database' ? 1 : 0;
@@ -1257,7 +1778,52 @@
           || ((a.line || 0) - (b.line || 0))
           || (a.label || '').localeCompare(b.label || '');
       });
+      return colNodes;
+    });
 
+    const rankInCol = new Map();
+    const refreshRanks = (colIdx) => {
+      const arr = colArrays[colIdx];
+      for (let i = 0; i < arr.length; i++) rankInCol.set(arr[i].id, i);
+    };
+    for (let c = 0; c < colArrays.length; c++) refreshRanks(c);
+
+    const sortByBarycenter = (colIdx, neighborMap) => {
+      const arr = colArrays[colIdx];
+      if (!arr || arr.length <= 1) return;
+      const scored = arr.map((node, curIdx) => {
+        const neighbors = neighborMap.get(node.id) || [];
+        let sum = 0;
+        let cnt = 0;
+        for (let i = 0; i < neighbors.length; i++) {
+          const r = rankInCol.get(neighbors[i]);
+          if (r !== undefined && !Number.isNaN(r)) {
+            sum += r;
+            cnt++;
+          }
+        }
+        const bary = cnt > 0 ? sum / cnt : curIdx;
+        return { node, curIdx, bary: Number.isNaN(bary) ? curIdx : bary };
+      });
+      scored.sort((a, b) => (a.bary - b.bary) || (a.curIdx - b.curIdx));
+      colArrays[colIdx] = scored.map((s) => s.node);
+      refreshRanks(colIdx);
+    };
+
+    // Pass 1: forward sweep
+    for (let c = 1; c < colArrays.length; c++) {
+      sortByBarycenter(c, predsByNode);
+    }
+    // Pass 2: backward sweep
+    for (let c = colArrays.length - 2; c >= 0; c--) {
+      sortByBarycenter(c, succsByNode);
+    }
+
+    let maxX = 800;
+    let maxY = 500;
+    vdom.allNodes = [];
+
+    colArrays.forEach((colNodes, colIdx) => {
       const x = 40 + colIdx * (CARD_W + COL_GAP);
       let curY = 40;
 
@@ -1278,6 +1844,9 @@
 
   // ─── Main renderWorkflow: layout + initial virtual render ───────────────────
   function renderWorkflow(wf, fitCamera) {
+    indexWorkflowEdges(wf);
+    clearTrace(true);
+
     const banner = $('graphBanner');
     if (wf.notice) {
       banner.textContent = wf.notice;
@@ -1317,7 +1886,7 @@
     }
 
     // 1. Compute layout positions (no DOM writes)
-    const { maxX, maxY } = computeLayout(nodes);
+    const { maxX, maxY } = computeLayout(nodes, edges);
 
     const svg = $('edgeLayer');
     if (svg) {
@@ -1327,6 +1896,7 @@
 
     updateCachedVpRect();
     renderMinimap();
+    maybeShowDiscoverHint();
 
     if (fitCamera) {
       fitToViewport();
@@ -1337,11 +1907,417 @@
     updateVirtualViewport();
   }
 
+  // ─── Trace UI, Discover Hint & Edge Tooltip ─────────────────────────────────
+  function maybeShowDiscoverHint() {
+    const hint = $('discoverHint');
+    if (!hint) return;
+    let dismissed = false;
+    try {
+      dismissed = localStorage.getItem('tarkik_discover_dismissed') === '1';
+    } catch (_) {
+      dismissed = false;
+    }
+    if (dismissed) {
+      hint.classList.add('hidden');
+      return;
+    }
+    hint.classList.remove('hidden');
+  }
+
+  function dismissDiscoverHint() {
+    const hint = $('discoverHint');
+    if (hint) hint.classList.add('hidden');
+    try {
+      localStorage.setItem('tarkik_discover_dismissed', '1');
+    } catch (_) {}
+  }
+
+  function updateTracePill() {
+    const pill = $('tracePill');
+    const modeBtn = $('traceModeBtn');
+    const countsEl = $('traceCounts');
+    if (modeBtn) {
+      modeBtn.textContent = state.traceMode === '1hop' ? '1-Hop' : 'Full Chain';
+    }
+    if (!pill) return;
+    if (!state.trace) {
+      pill.classList.add('hidden');
+      return;
+    }
+    pill.classList.remove('hidden');
+    if (countsEl) {
+      countsEl.textContent = `${state.trace.upstreamCount} upstream · ${state.trace.downstreamCount} downstream`;
+    }
+  }
+
+  function applyTraceState(trace) {
+    state.trace = trace || null;
+    if (trace) dismissDiscoverHint();
+    updateTracePill();
+
+    if (canvasGraph.active) {
+      if (state.trace && !prefersReducedMotion()) {
+        startTraceAnimLoop();
+      } else {
+        stopTraceAnimLoop();
+      }
+      scheduleCanvasRender();
+      return;
+    }
+
+    for (const [id, el] of vdom.nodeEls.entries()) {
+      applyNodeTraceClasses(el, id);
+    }
+    const visibleIds = new Set(vdom.renderedIds);
+    renderVirtualEdges(visibleIds);
+  }
+
+  function clearTrace(silent = false) {
+    state.trace = null;
+    state.inspectedEdgeUid = null;
+    stopTraceAnimLoop();
+    updateTracePill();
+    if (silent) return;
+
+    if (canvasGraph.active) {
+      scheduleCanvasRender();
+      return;
+    }
+    for (const [id, el] of vdom.nodeEls.entries()) {
+      applyNodeTraceClasses(el, id);
+    }
+    renderVirtualEdges(new Set(vdom.renderedIds));
+  }
+
+  function toggleTraceMode() {
+    state.traceMode = state.traceMode === '1hop' ? 'full' : '1hop';
+    if (state.trace) {
+      const next = computeConnectedTrace({
+        type: state.trace.type,
+        edgeUid: state.trace.edgeUid,
+        nodeId: state.trace.nodeId,
+        mode: state.traceMode,
+        inAdj: state.inAdj,
+        outAdj: state.outAdj,
+        edgesByUid: state.edgesByUid,
+      });
+      applyTraceState(next);
+    } else {
+      updateTracePill();
+    }
+  }
+
+  function fitTraceToViewport() {
+    updateCachedVpRect();
+    if (!state.trace || state.trace.activeNodeIds.size === 0) {
+      fitToViewport();
+      return;
+    }
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const id of state.trace.activeNodeIds) {
+      if (canvasGraph.active) {
+        const idx = Number(id);
+        if (idx >= 0 && idx < canvasGraph.nodeCount) {
+          const nx = canvasGraph.x[idx];
+          const ny = canvasGraph.y[idx];
+          minX = Math.min(minX, nx);
+          minY = Math.min(minY, ny);
+          maxX = Math.max(maxX, nx + CARD_W);
+          maxY = Math.max(maxY, ny + CARD_H);
+        }
+      } else {
+        const entry = state.layoutNodes.get(id);
+        if (entry) {
+          minX = Math.min(minX, entry.x);
+          minY = Math.min(minY, entry.y);
+          maxX = Math.max(maxX, entry.x + CARD_W);
+          maxY = Math.max(maxY, entry.y + (entry.h || CARD_H));
+        }
+      }
+    }
+
+    if (!Number.isFinite(minX)) {
+      fitToViewport();
+      return;
+    }
+
+    const drawer = $('inspectorDrawer');
+    const drawerW = (drawer && !drawer.classList.contains('hidden')) ? (drawer.getBoundingClientRect().width || 0) : 0;
+    const vpWidth = Math.max(240, (cachedVpRect.width || 1200) - drawerW);
+    const vpHeight = cachedVpRect.height || 800;
+
+    const bw = Math.max(CARD_W, maxX - minX);
+    const bh = Math.max(CARD_H, maxY - minY);
+    const padX = 72;
+    const padY = 84;
+    const s = Math.min(1.25, Math.max(0.18, Math.min((vpWidth - padX * 2) / bw, (vpHeight - padY * 2) / bh)));
+    state.scale = s;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    state.tx = vpWidth / 2 - cx * s;
+    state.ty = vpHeight / 2 - cy * s;
+    applyTransform();
+  }
+
+  function focusNodeById(nodeId) {
+    let nx = null, ny = null, nh = CARD_H;
+    if (canvasGraph.active) {
+      const idx = Number(nodeId);
+      if (idx >= 0 && idx < canvasGraph.nodeCount) {
+        nx = canvasGraph.x[idx];
+        ny = canvasGraph.y[idx];
+      }
+    } else {
+      const entry = state.layoutNodes.get(nodeId);
+      if (entry) {
+        nx = entry.x;
+        ny = entry.y;
+        nh = entry.h || CARD_H;
+      }
+    }
+    if (nx === null) return;
+
+    const drawer = $('inspectorDrawer');
+    const drawerW = (drawer && !drawer.classList.contains('hidden')) ? (drawer.getBoundingClientRect().width || 0) : 0;
+    const vpWidth = Math.max(240, (cachedVpRect.width || 1200) - drawerW);
+    const vpHeight = cachedVpRect.height || 800;
+    state.tx = vpWidth / 2 - (nx + CARD_W / 2) * state.scale;
+    state.ty = vpHeight / 2 - (ny + nh / 2) * state.scale;
+    applyTransform();
+
+    if (!canvasGraph.active) {
+      requestAnimationFrame(() => {
+        const el = vdom.nodeEls.get(nodeId);
+        if (el) {
+          el.classList.remove('focus-pulse');
+          void el.offsetWidth;
+          el.classList.add('focus-pulse');
+          setTimeout(() => el.classList.remove('focus-pulse'), 1100);
+        }
+      });
+    }
+  }
+
+  function getNodeDisplayInfo(nodeId) {
+    if (canvasGraph.active) {
+      const idx = Number(nodeId);
+      const label = (idx >= 0 && idx < canvasGraph.nodeCount) ? getLazyLabel(idx) : String(nodeId);
+      const baseKind = (idx >= 0 && idx < canvasGraph.nodeCount) ? (canvasGraph.kind[idx] & 0x0f) : 0;
+      return { id: String(nodeId), label: label || String(nodeId), node_kind: KIND_NAMES[baseKind] || 'symbol', file_path: '', line: 1 };
+    }
+    const entry = state.layoutNodes.get(nodeId);
+    if (entry && entry.node) return entry.node;
+    return { id: nodeId, label: String(nodeId), node_kind: 'symbol', file_path: '', line: 1 };
+  }
+
+  function showEdgeTooltip(ev, edge) {
+    const tip = $('edgeTooltip');
+    if (!tip || !edge) return;
+    const srcInfo = getNodeDisplayInfo(edge.source);
+    const dstInfo = getNodeDisplayInfo(edge.target);
+    const kindStr = edge.kind || (edge.kind_code !== undefined ? (edge.kind_code >= 1 && edge.kind_code <= 4 ? 'DB_OP' : 'CALLS') : 'CALLS');
+    const confStr = edge.confidence || (edge.conf_code !== undefined ? (CONF_NAMES[edge.conf_code] || 'Confirmed') : 'Confirmed');
+    const condHtml = edge.condition ? `<div class="mono" style="color:var(--amber);margin-top:3px;">[${esc(edge.condition)}]</div>` : '';
+    const locHtml = edge.file_path ? `<div class="mono muted" style="font-size:10px;margin-top:2px;">${esc(edge.file_path)}:${edge.line || 1}</div>` : '';
+    const argsCount = edge.passed_arguments ? edge.passed_arguments.length : 0;
+    const argsHtml = argsCount > 0 ? `<div class="muted" style="font-size:10px;margin-top:2px;">${argsCount} argument${argsCount > 1 ? 's' : ''} passed</div>` : '';
+
+    tip.innerHTML = `
+      <div><strong>${esc(srcInfo.label)}</strong> → <strong>${esc(dstInfo.label)}</strong></div>
+      <div style="margin-top:3px;display:flex;gap:5px;align-items:center;">
+        <span class="mini-pill pill-blue">${esc(kindStr)}</span>
+        ${confBadge(confStr)}
+      </div>
+      ${condHtml}
+      ${locHtml}
+      ${argsHtml}
+    `;
+    tip.classList.remove('hidden');
+    tip.style.display = 'block';
+    moveEdgeTooltip(ev);
+  }
+
+  function moveEdgeTooltip(ev) {
+    const tip = $('edgeTooltip');
+    if (!tip || tip.classList.contains('hidden') || tip.style.display === 'none') return;
+    const pad = 14;
+    const drawer = $('inspectorDrawer');
+    const drawerRect = (drawer && !drawer.classList.contains('hidden')) ? drawer.getBoundingClientRect() : null;
+    const maxRight = drawerRect ? Math.min(window.innerWidth, drawerRect.left) : window.innerWidth;
+    const tipW = tip.offsetWidth || 260;
+    const tipH = tip.offsetHeight || 96;
+
+    let x = ev.clientX + pad;
+    let y = ev.clientY + pad;
+    if (x + tipW + 10 > maxRight) x = Math.max(10, ev.clientX - tipW - pad);
+    if (y + tipH + 10 > window.innerHeight) y = Math.max(10, ev.clientY - tipH - pad);
+    x = Math.max(10, Math.min(x, Math.max(10, maxRight - tipW - 10)));
+    y = Math.max(10, Math.min(y, Math.max(10, window.innerHeight - tipH - 10)));
+
+    tip.style.left = `${x}px`;
+    tip.style.top = `${y}px`;
+  }
+
+  function hideEdgeTooltip() {
+    const tip = $('edgeTooltip');
+    if (!tip) return;
+    tip.classList.add('hidden');
+    tip.style.display = 'none';
+  }
+
+  function cycleParallelEdge(delta) {
+    if (state.inspectedEdgeUid === null || state.inspectedEdgeUid === undefined) return;
+    const current = state.edgesByUid.get(state.inspectedEdgeUid);
+    if (!current) return;
+    const pairGroup = state.edgesByPair.get(pairKey(current.source, current.target)) || [];
+    if (pairGroup.length <= 1) return;
+    const curIdx = Math.max(0, pairGroup.indexOf(current));
+    const nextIdx = (curIdx + delta + pairGroup.length) % pairGroup.length;
+    onEdgeClicked(pairGroup[nextIdx]);
+  }
+
+  function onEdgeClicked(edge) {
+    if (!edge) return;
+    hideEdgeTooltip();
+    const uid = edge._uid;
+    state.inspectedEdgeUid = uid;
+
+    const trace = computeConnectedTrace({
+      type: 'edge',
+      edgeUid: uid,
+      mode: state.traceMode,
+      inAdj: state.inAdj,
+      outAdj: state.outAdj,
+      edgesByUid: state.edgesByUid,
+    });
+    applyTraceState(trace);
+
+    const drawer = $('inspectorDrawer');
+    if (!drawer) return;
+    drawer.classList.remove('hidden');
+    if ($('setAsRootBtn')) $('setAsRootBtn').classList.add('hidden');
+    state.selectedDetail = null;
+
+    const srcInfo = getNodeDisplayInfo(edge.source);
+    const dstInfo = getNodeDisplayInfo(edge.target);
+    const kindStr = edge.kind || 'CALLS';
+    const confStr = edge.confidence || (edge.conf_code !== undefined ? (CONF_NAMES[edge.conf_code] || 'Confirmed') : 'Confirmed');
+
+    $('drawerKindBadge').textContent = `WIRE · ${kindStr}`;
+    $('drawerTitle').textContent = `${srcInfo.label} → ${dstInfo.label}`;
+    $('drawerSubtitle').textContent = edge.file_path
+      ? `Call site: ${edge.file_path}:${edge.line || 1}`
+      : `${srcInfo.label} → ${dstInfo.label}`;
+
+    const pairGroup = state.edgesByPair.get(pairKey(edge.source, edge.target)) || [edge];
+    const pairIdx = Math.max(0, pairGroup.indexOf(edge));
+
+    const switcherHtml = pairGroup.length > 1
+      ? `<div class="edge-pair-switcher">
+           <button class="node-btn js-edge-prev" type="button" title="Previous parallel call ([)">← Prev</button>
+           <span class="mono" style="font-size:11px;">Call <strong>${pairIdx + 1}</strong> of <strong>${pairGroup.length}</strong></span>
+           <button class="node-btn js-edge-next" type="button" title="Next parallel call (])">Next →</button>
+         </div>`
+      : '';
+
+    const argsHtml = edge.passed_arguments && edge.passed_arguments.length
+      ? `<div class="arg-chips">${edge.passed_arguments.map((a) => `
+          <span class="arg-chip">${a.keyword ? `<span class="arg-kw">${esc(a.keyword)}=</span>` : ''}${esc(a.expression)}</span>
+        `).join('')}</div>`
+      : '<div class="muted" style="font-size:11px;">No explicit arguments captured</div>';
+
+    const incomingToSource = (state.inAdj.get(edge.source) || []).filter((e) => e._uid !== uid);
+    const outgoingFromTarget = (state.outAdj.get(edge.target) || []).filter((e) => e._uid !== uid);
+
+    const renderChainList = (list, dir) => {
+      if (!list.length) return `<p class="muted" style="font-size:11px;">None</p>`;
+      return `<div class="edge-chain-list">${list.slice(0, 25).map((ce) => {
+        const peerId = dir === 'in' ? ce.source : ce.target;
+        const peer = getNodeDisplayInfo(peerId);
+        return `<button class="edge-chain-item js-step-edge" data-edge-uid="${ce._uid}" type="button">
+          <span class="mono">${dir === 'in' ? '←' : '→'} ${esc(peer.label)}</span>
+          <span class="mini-pill">${esc(ce.kind || 'CALLS')}</span>
+        </button>`;
+      }).join('')}</div>`;
+    };
+
+    $('drawerBody').innerHTML = `
+      ${switcherHtml}
+      <div class="edge-inspector-card">
+        <div class="call-card-head">
+          <span class="mini-pill pill-blue">${esc(kindStr)}</span>
+          <div>${confBadge(confStr)} ${edge.file_path ? `<span class="mono muted">${esc(edge.file_path)}:${edge.line || 1}</span>` : ''}</div>
+        </div>
+        ${edge.condition ? `<div style="margin-top:8px;"><span class="cond-badge">[${esc(edge.condition)}]</span></div>` : ''}
+        <div style="margin-top:10px;display:grid;gap:8px;">
+          <div class="call-card" style="margin:0;">
+            <div class="call-card-head">
+              <div><span class="mini-pill pill-amber">SOURCE</span> <strong style="margin-left:4px;">${esc(srcInfo.label)}</strong></div>
+              <button class="node-btn js-focus-node" data-node-id="${esc(edge.source)}" type="button">Focus Source</button>
+            </div>
+            ${srcInfo.file_path ? `<div class="mono muted" style="font-size:10.5px;margin-top:4px;">${esc(srcInfo.file_path)}:${srcInfo.line || 1}</div>` : ''}
+          </div>
+          <div class="call-card" style="margin:0;">
+            <div class="call-card-head">
+              <div><span class="mini-pill pill-green">TARGET</span> <strong style="margin-left:4px;">${esc(dstInfo.label)}</strong></div>
+              <button class="node-btn js-focus-node" data-node-id="${esc(edge.target)}" type="button">Focus Target</button>
+            </div>
+            ${dstInfo.file_path ? `<div class="mono muted" style="font-size:10.5px;margin-top:4px;">${esc(dstInfo.file_path)}:${dstInfo.line || 1}</div>` : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-block" style="margin-top:14px;">
+        <h4>Passed Arguments</h4>
+        ${argsHtml}
+      </div>
+
+      <div class="panel-block">
+        <h4>Incoming to Source (${incomingToSource.length})</h4>
+        ${renderChainList(incomingToSource, 'in')}
+      </div>
+
+      <div class="panel-block">
+        <h4>Outgoing from Target (${outgoingFromTarget.length})</h4>
+        ${renderChainList(outgoingFromTarget, 'out')}
+      </div>
+    `;
+
+    const body = $('drawerBody');
+    const prevBtn = body.querySelector('.js-edge-prev');
+    const nextBtn = body.querySelector('.js-edge-next');
+    if (prevBtn) prevBtn.addEventListener('click', () => cycleParallelEdge(-1));
+    if (nextBtn) nextBtn.addEventListener('click', () => cycleParallelEdge(1));
+
+    body.querySelectorAll('.js-focus-node').forEach((btn) => {
+      btn.addEventListener('click', () => focusNodeById(btn.dataset.nodeId));
+    });
+    body.querySelectorAll('.js-step-edge').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextUid = Number(btn.dataset.edgeUid);
+        const nextEdge = state.edgesByUid.get(nextUid);
+        if (nextEdge) onEdgeClicked(nextEdge);
+      });
+    });
+  }
+
   async function onNodeClicked(node) {
     state.selectedNodeId = node.id;
+    state.inspectedEdgeUid = null;
     document.querySelectorAll('.wf-node.selected').forEach((n) => n.classList.remove('selected'));
     const el = vdom.nodeEls.get(node.id);
     if (el) el.classList.add('selected');
+
+    const trace = computeConnectedTrace({
+      type: 'node',
+      nodeId: node.id,
+      mode: state.traceMode,
+      inAdj: state.inAdj,
+      outAdj: state.outAdj,
+      edgesByUid: state.edgesByUid,
+    });
+    if (trace) applyTraceState(trace);
 
     if (node.node_kind === 'database' || node.node_kind === 'validator') {
       openDatabaseNodeDrawer(node);
@@ -1640,7 +2616,18 @@
   async function onCanvasNodeClicked(idx) {
     if (idx < 0 || idx >= canvasGraph.nodeCount) return;
     canvasGraph.selectedIndex = idx;
-    scheduleCanvasRender();
+    state.inspectedEdgeUid = null;
+
+    const trace = computeConnectedTrace({
+      type: 'node',
+      nodeId: String(idx),
+      mode: state.traceMode,
+      inAdj: state.inAdj,
+      outAdj: state.outAdj,
+      edgesByUid: state.edgesByUid,
+    });
+    if (trace) applyTraceState(trace);
+    else scheduleCanvasRender();
 
     const symId = Number(canvasGraph.symbolId[idx]);
     const baseKind = canvasGraph.kind[idx] & 0x0f;
@@ -1967,6 +2954,23 @@
     }
   }
 
+  function syncDotGrid() {
+    const vp = $('viewport');
+    if (!vp) return;
+    let step = 22 * state.scale;
+    while (step < 14) step *= 2;
+    while (step > 56) step /= 2;
+    const gx = ((state.tx % step) + step) % step;
+    const gy = ((state.ty % step) + step) % step;
+    const alpha = state.scale < 0.35
+      ? Math.max(0, ((state.scale - 0.14) / (0.35 - 0.14)) * 0.16)
+      : 0.16;
+    vp.style.setProperty('--grid-size', `${step.toFixed(2)}px`);
+    vp.style.setProperty('--grid-x', `${gx.toFixed(2)}px`);
+    vp.style.setProperty('--grid-y', `${gy.toFixed(2)}px`);
+    vp.style.setProperty('--grid-alpha', alpha.toFixed(3));
+  }
+
   // ─── Camera Pan, Zoom & Minimap ───────────────────────────────────────────────
   function applyTransform() {
     if (!vdom.pendingTransform) {
@@ -1974,6 +2978,7 @@
       requestAnimationFrame(() => {
         vdom.pendingTransform = false;
         $('zoomReadout').textContent = `${Math.round(state.scale * 100)}%`;
+        syncDotGrid();
         if (canvasGraph.active) {
           renderCanvasFrame();
         } else {
@@ -2180,27 +3185,123 @@
       applyTransform();
     });
 
-    // Pan & wheel zoom on viewport
+    // Trace Pill controls
+    if ($('traceModeBtn')) {
+      $('traceModeBtn').addEventListener('click', () => toggleTraceMode());
+    }
+    if ($('fitTraceBtn')) {
+      $('fitTraceBtn').addEventListener('click', () => fitTraceToViewport());
+    }
+    if ($('clearTraceBtn')) {
+      $('clearTraceBtn').addEventListener('click', () => clearTrace(false));
+    }
+
+    // Delegated SVG wire interactions on #edgeLayer (NOT #edgePathsGroup)
+    const edgeLayer = $('edgeLayer');
+    if (edgeLayer) {
+      edgeLayer.addEventListener('click', (e) => {
+        if (state.panMoved) return;
+        const grp = e.target.closest('.wf-edge-group');
+        if (!grp) return;
+        e.stopPropagation();
+        const uid = Number(grp.dataset.uid);
+        const edge = state.edgesByUid.get(uid);
+        if (edge) onEdgeClicked(edge);
+      });
+      edgeLayer.addEventListener('pointerover', (e) => {
+        const grp = e.target.closest('.wf-edge-group');
+        if (!grp) return;
+        const uid = Number(grp.dataset.uid);
+        const edge = state.edgesByUid.get(uid);
+        if (edge) showEdgeTooltip(e, edge);
+      });
+      edgeLayer.addEventListener('pointermove', (e) => {
+        const grp = e.target.closest('.wf-edge-group');
+        if (!grp) {
+          hideEdgeTooltip();
+          return;
+        }
+        moveEdgeTooltip(e);
+      });
+      edgeLayer.addEventListener('pointerout', (e) => {
+        const grp = e.target.closest('.wf-edge-group');
+        if (!grp) return;
+        if (!e.relatedTarget || !grp.contains(e.relatedTarget)) {
+          hideEdgeTooltip();
+        }
+      });
+    }
+
+    // Pan & wheel zoom on viewport (pointer events)
     const vp = $('viewport');
     vp.addEventListener('wheel', (e) => {
       e.preventDefault();
+      hideEdgeTooltip();
       zoomAt(e.deltaY < 0 ? 1.12 : 0.89, e.clientX, e.clientY);
     }, { passive: false });
 
-    vp.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.wf-node, .zoom-toolbar, .minimap-wrap')) return;
+    vp.addEventListener('pointerdown', (e) => {
+      hideEdgeTooltip();
+      if (e.button !== 0) return;
+      if (e.target.closest('.wf-node, .zoom-toolbar, .minimap-wrap, #tracePill, #discoverHint')) return;
       state.isPanning = true;
       state.panStartX = e.clientX - state.tx;
       state.panStartY = e.clientY - state.ty;
       state.panMoved = false;
       state.panDownX = e.clientX;
       state.panDownY = e.clientY;
+      vp.classList.add('is-panning');
       vp.classList.add('panning');
     });
 
-    window.addEventListener('mousemove', (e) => {
+    function processCanvasHover(e) {
+      const canvas = $('graphCanvas');
+      if (!canvas || !canvasGraph.active) return;
+      const hitNode = hitTestCanvas(e.clientX, e.clientY);
+      if (hitNode !== canvasGraph.hoveredIndex) {
+        canvasGraph.hoveredIndex = hitNode;
+        scheduleCanvasRender();
+      }
+      if (hitNode >= 0) {
+        canvas.style.cursor = 'pointer';
+        hideEdgeTooltip();
+        const label = getLazyLabel(hitNode);
+        const baseKind = canvasGraph.kind[hitNode] & 0x0f;
+        showNodeTooltip(e, {
+          label,
+          node_kind: KIND_NAMES[baseKind] || 'symbol',
+          file_path: '',
+          line: 1,
+          qualified_name: '',
+          param_count: 0,
+          default_param_count: 0,
+          db_read_count: 0,
+          db_write_count: 0,
+          condition_count: 0,
+        });
+        return;
+      }
+
+      hideNodeTooltip();
+      const wx = (e.clientX - cachedVpRect.left - state.tx) / state.scale;
+      const wy = (e.clientY - cachedVpRect.top - state.ty) / state.scale;
+      const hitEdge = hitTestCanvasEdge(wx, wy);
+      if (hitEdge !== canvasGraph.hoveredEdgeIdx) {
+        canvasGraph.hoveredEdgeIdx = hitEdge;
+      }
+      if (hitEdge >= 0) {
+        canvas.style.cursor = 'pointer';
+        const edge = state.edgesByUid.get(hitEdge);
+        if (edge) showEdgeTooltip(e, edge);
+      } else {
+        canvas.style.cursor = 'grab';
+        hideEdgeTooltip();
+      }
+    }
+
+    window.addEventListener('pointermove', (e) => {
       if (state.isPanning) {
-        if (Math.abs(e.clientX - state.panDownX) > 3 || Math.abs(e.clientY - state.panDownY) > 3) {
+        if (Math.hypot(e.clientX - state.panDownX, e.clientY - state.panDownY) > 4) {
           state.panMoved = true;
         }
         state.tx = e.clientX - state.panStartX;
@@ -2209,46 +3310,49 @@
         return;
       }
       if (canvasGraph.active && e.target === $('graphCanvas')) {
-        const hit = hitTestCanvas(e.clientX, e.clientY);
-        if (hit !== canvasGraph.hoveredIndex) {
-          canvasGraph.hoveredIndex = hit;
-          scheduleCanvasRender();
-        }
-        if (hit >= 0) {
-          $('graphCanvas').style.cursor = 'pointer';
-          const label = getLazyLabel(hit);
-          const baseKind = canvasGraph.kind[hit] & 0x0f;
-          showNodeTooltip(e, {
-            label,
-            node_kind: KIND_NAMES[baseKind] || 'symbol',
-            file_path: '',
-            line: 1,
-            qualified_name: '',
-            param_count: 0,
-            default_param_count: 0,
-            db_read_count: 0,
-            db_write_count: 0,
-            condition_count: 0,
+        state.lastCanvasPointer = { clientX: e.clientX, clientY: e.clientY };
+        if (!state.canvasHoverRafPending) {
+          state.canvasHoverRafPending = true;
+          requestAnimationFrame(() => {
+            state.canvasHoverRafPending = false;
+            if (state.lastCanvasPointer) {
+              processCanvasHover(state.lastCanvasPointer);
+            }
           });
-        } else {
-          $('graphCanvas').style.cursor = 'grab';
-          hideNodeTooltip();
         }
       }
     });
 
-    window.addEventListener('mouseup', (e) => {
+    function finishPan(e, cancelled) {
       const wasPanning = state.isPanning;
       const moved = state.panMoved;
       state.isPanning = false;
-      $('viewport').classList.remove('panning');
-      if (wasPanning && !moved && canvasGraph.active && e.target === $('graphCanvas')) {
-        const hit = hitTestCanvas(e.clientX, e.clientY);
-        if (hit >= 0) {
-          onCanvasNodeClicked(hit);
+      vp.classList.remove('is-panning');
+      vp.classList.remove('panning');
+      if (cancelled || !wasPanning || moved) return;
+
+      if (canvasGraph.active && e.target === $('graphCanvas')) {
+        const hitNode = hitTestCanvas(e.clientX, e.clientY);
+        if (hitNode >= 0) {
+          onCanvasNodeClicked(hitNode);
+          return;
         }
+        const wx = (e.clientX - cachedVpRect.left - state.tx) / state.scale;
+        const wy = (e.clientY - cachedVpRect.top - state.ty) / state.scale;
+        const hitEdge = hitTestCanvasEdge(wx, wy);
+        if (hitEdge >= 0) {
+          const edge = state.edgesByUid.get(hitEdge);
+          if (edge) onEdgeClicked(edge);
+          return;
+        }
+        if (state.trace) clearTrace(false);
+      } else if (!e.target.closest('.wf-node, .wf-edge-group, .zoom-toolbar, .minimap-wrap, #tracePill, #discoverHint')) {
+        if (state.trace) clearTrace(false);
       }
-    });
+    }
+
+    window.addEventListener('pointerup', (e) => finishPan(e, false));
+    window.addEventListener('pointercancel', (e) => finishPan(e, true));
 
     // Copy Qualified Name to Clipboard
     if ($('copyQnBtn')) {
@@ -2353,20 +3457,46 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const active = document.activeElement;
+      const tag = active ? active.tagName : '';
+      const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active && active.isContentEditable);
+
       if (e.key === 'Escape') {
+        hideEdgeTooltip();
         $('inspectorDrawer').classList.add('hidden');
         $('searchResults').classList.add('hidden');
-      } else if (e.key === '/' && document.activeElement !== $('searchInput')) {
+        if (state.trace) clearTrace(false);
+        return;
+      }
+
+      if (isEditing) return;
+
+      if (e.key === '/') {
         e.preventDefault();
         $('searchInput').focus();
-      } else if ((e.key === 'f' || e.key === 'F') && document.activeElement.tagName !== 'INPUT') {
-        fitToViewport();
+      } else if (e.key === 'f' || e.key === 'F') {
+        if (state.trace) fitTraceToViewport();
+        else fitToViewport();
+      } else if (e.key === 'h' || e.key === 'H') {
+        toggleTraceMode();
+      } else if (e.key === '[') {
+        cycleParallelEdge(-1);
+      } else if (e.key === ']') {
+        cycleParallelEdge(1);
       }
     });
   }
 
-  init().catch((err) => {
-    console.error('Tarkik Explorer init failed:', err);
-    $('repoStats').textContent = `Error: ${err.message}`;
-  });
+  if (typeof document !== 'undefined') {
+    init().catch((err) => {
+      console.error('Tarkik Explorer init failed:', err);
+      const rs = $('repoStats');
+      if (rs) rs.textContent = `Error: ${err.message}`;
+    });
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { computeConnectedTrace, hitTestCanvasEdge, computeEdgeBezier };
+  }
 })();
