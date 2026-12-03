@@ -36,6 +36,9 @@ pub mod span;
 pub mod symbol;
 /// Production observability, structured metrics, and health monitoring.
 pub mod telemetry;
+/// Offline cryptographic manifest and artifact verification (feature `verify`).
+#[cfg(feature = "verify")]
+pub mod verify;
 
 // Re-exports for convenience
 pub use confidence::Confidence;
