@@ -1966,10 +1966,8 @@ mod tests {
             "/styles.css missing wf-edge-hit"
         );
 
-        let (js_head, js_body) = send_http_request(
-            &mut conn,
-            "GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n",
-        );
+        let (js_head, js_body) =
+            send_http_request(&mut conn, "GET /app.js HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(js_head.contains("200 OK"));
         let js_str = String::from_utf8_lossy(&js_body);
         for hook in [

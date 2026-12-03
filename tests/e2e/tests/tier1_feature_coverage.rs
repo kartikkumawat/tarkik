@@ -278,7 +278,11 @@ fn test_mcp_t1_05_tool_catalog_discovery() {
     let _ = client.initialize().expect("initialize");
     let resp = client.tools_list().expect("tools_list");
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 11, "Must expose exactly 11 registered tools");
+    assert_eq!(
+        tools.len(),
+        13,
+        "Must expose 13 read-only/control-plane tools by default"
+    );
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(tool_names.contains(&"get_project_overview"));
     assert!(tool_names.contains(&"search_symbols"));
