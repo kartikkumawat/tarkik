@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -204,7 +204,7 @@ where
                 while let Some(arg) = iter.next() {
                     match arg.as_str() {
                         "-h" | "--help" => return Ok(CliAction::Help),
-                        "-V" | "--version" => return Ok(CliAction::Version),
+                        "-V" => return Ok(CliAction::Version),
                         "--yes" | "-y" => yes = true,
                         "--version" => {
                             version = Some(take_flag_value("--version", None, &mut iter)?);
@@ -258,7 +258,7 @@ where
                 while let Some(arg) = iter.next() {
                     match arg.as_str() {
                         "-h" | "--help" => return Ok(CliAction::Help),
-                        "-V" | "--version" => return Ok(CliAction::Version),
+                        "-V" => return Ok(CliAction::Version),
                         "--yes" | "-y" => yes = true,
                         "--version" => {
                             version = Some(take_flag_value("--version", None, &mut iter)?);

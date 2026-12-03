@@ -42,6 +42,7 @@ tarkik-impact = { path = "crates/tarkik-impact" }
 tarkik-analyzer = { path = "crates/tarkik-analyzer" }
 tarkik-explorer = { path = "crates/tarkik-explorer" }
 tarkik-python = { path = "crates/tarkik-python" }
+tarkik-mcp = { path = "apps/tarkik-mcp", default-features = false }
 
 # Syntax Parsing & AST
 tree-sitter = "0.24"
