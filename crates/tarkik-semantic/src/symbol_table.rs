@@ -131,6 +131,8 @@ pub const fn symbol_kind_to_u8(kind: SymbolKind) -> u8 {
         SymbolKind::Macro => 13,
         SymbolKind::DatabaseTable => 14,
         SymbolKind::ApiEndpoint => 15,
+        SymbolKind::EnvVar => 16,
+        SymbolKind::Port => 17,
     }
 }
 
@@ -154,6 +156,8 @@ pub const fn symbol_kind_from_u8(v: u8) -> SymbolKind {
         13 => SymbolKind::Macro,
         14 => SymbolKind::DatabaseTable,
         15 => SymbolKind::ApiEndpoint,
+        16 => SymbolKind::EnvVar,
+        17 => SymbolKind::Port,
         _ => SymbolKind::Function,
     }
 }

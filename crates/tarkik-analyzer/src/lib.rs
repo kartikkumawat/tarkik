@@ -20,9 +20,11 @@
 
 pub mod engine;
 pub mod rules;
+pub mod security_rules;
 pub mod types;
 pub mod visitor;
 
 // Re-exports
 pub use engine::StaticAnalyzer;
+pub use security_rules::{scan_security_rules, SecurityFinding, SecuritySeverity};
 pub use types::{AnalysisReport, DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};

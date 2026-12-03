@@ -329,6 +329,9 @@ impl PackedEdgeMeta {
             7 => RelationshipKind::UsesConfiguration,
             8 => RelationshipKind::TestedBy,
             9 => RelationshipKind::RoutesTo,
+            10 => RelationshipKind::ReadsEnv,
+            11 => RelationshipKind::DeclaresEnv,
+            12 => RelationshipKind::ExposesPort,
             _ => RelationshipKind::DependsOn,
         }
     }

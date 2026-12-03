@@ -2863,6 +2863,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "tarkik-analyzer",
  "tarkik-context",
  "tarkik-core",
  "tarkik-filesystem",

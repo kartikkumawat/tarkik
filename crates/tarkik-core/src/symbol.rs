@@ -37,6 +37,10 @@ pub enum SymbolKind {
     DatabaseTable,
     /// API endpoint route.
     ApiEndpoint,
+    /// Synthetic environment variable entity (`env::<KEY>`).
+    EnvVar,
+    /// Synthetic exposed network port entity (`port::<PORT>`).
+    Port,
 }
 
 impl SymbolKind {
@@ -59,6 +63,8 @@ impl SymbolKind {
             Self::Macro => "macro",
             Self::DatabaseTable => "database_table",
             Self::ApiEndpoint => "api_endpoint",
+            Self::EnvVar => "env_var",
+            Self::Port => "port",
         }
     }
 }

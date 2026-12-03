@@ -119,6 +119,28 @@ CREATE TABLE IF NOT EXISTS storage_accounting (
     quota_bytes INTEGER NOT NULL DEFAULT 0,
     last_compacted_at INTEGER NOT NULL
 );
+
+-- Git metadata (last processed HEAD SHA for incremental churn/co-change ingestion)
+CREATE TABLE IF NOT EXISTS git_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Per-file commit & bugfix churn metrics (cascade-deleted with files)
+CREATE TABLE IF NOT EXISTS file_churn (
+    file_id INTEGER PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,
+    commit_count INTEGER NOT NULL,
+    bugfix_count INTEGER NOT NULL
+);
+
+-- Symmetric co-change coupling keyed by integer file_ids (file_a_id < file_b_id)
+CREATE TABLE IF NOT EXISTS co_changes (
+    file_a_id INTEGER NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
+    file_b_id INTEGER NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
+    co_count INTEGER NOT NULL,
+    PRIMARY KEY (file_a_id, file_b_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_co_changes_b ON co_changes(file_b_id, file_a_id);
 "#;
 
 /// SQL statements to drop FTS5 sync triggers before bulk symbol ingestion.
