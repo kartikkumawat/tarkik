@@ -10,6 +10,7 @@
 pub mod control_plane;
 pub mod protocol;
 pub mod query_engine;
+pub mod security;
 pub mod server;
 pub mod state;
 pub mod tools;
@@ -19,5 +20,5 @@ pub use protocol::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 pub use query_engine::SearchPredicate;
 pub use server::McpServer;
 pub use state::McpState;
-pub use tools::{call_tool, list_tools, list_tools_with_options};
+pub use tools::{call_tool, list_tools, list_tools_with_options, manifest_hash};
 pub use types::{CallToolResult, ToolDefinition};

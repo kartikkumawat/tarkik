@@ -8,16 +8,17 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use tarkik_analyzer::{scan_security_rules, SecurityFinding, SecuritySeverity};
 use tarkik_core::{FileId, SymbolId};
-use tarkik_filesystem::validate_repo_path;
 use tarkik_impact::{build_review_pack, collect_p2p_regression_tests, evaluate_escalation};
 use tarkik_semantic::is_config_manifest_path;
 
+use crate::security::{
+    redact_secrets, strip_invisible_unicode, validate_workspace_path, AccessMode,
+};
 use crate::state::McpState;
 use crate::types::CallToolResult;
 
@@ -31,27 +32,51 @@ pub fn line_hash_3char(line: &str) -> String {
 
 /// Formats 1-based inclusive `[start, end]` lines as `42:f1a|code`.
 pub fn format_lines_with_hashes(content: &str, start: usize, end: usize) -> String {
+    format_lines_with_hashes_sanitized(content, start, end).0
+}
+
+/// Formats 1-based inclusive `[start, end]` lines as `42:f1a|code` while:
+/// 1. Computing the 3-char Hashline anchor from the **original** disk line bytes.
+/// 2. Stripping invisible Unicode and applying secret redaction on the emitted text.
+/// 3. Returning the 1-based line numbers whose text was redacted (`redacted_lines`).
+pub fn format_lines_with_hashes_sanitized(
+    content: &str,
+    start: usize,
+    end: usize,
+) -> (String, Vec<usize>) {
     let lines: Vec<&str> = content.lines().collect();
     if lines.is_empty() || start > lines.len() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     let s = start.max(1);
     let e = end.clamp(s, lines.len());
-    lines[s - 1..e]
+    let mut redacted_lines = Vec::new();
+    let formatted = lines[s - 1..e]
         .iter()
         .enumerate()
-        .map(|(i, l)| format!("{}:{}|{}", s + i, line_hash_3char(l), l))
+        .map(|(i, orig_line)| {
+            let line_no = s + i;
+            let orig_hash = line_hash_3char(orig_line);
+            let stripped = strip_invisible_unicode(orig_line);
+            let sanitized = redact_secrets(&stripped);
+            if sanitized != stripped {
+                redacted_lines.push(line_no);
+            }
+            format!("{line_no}:{orig_hash}|{sanitized}")
+        })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    (formatted, redacted_lines)
 }
 
 /// Records a file's current BLAKE3 hash into the session's `STORM` `read_set`.
 pub fn record_file_read(state: &McpState, rel_path: &str) {
     let norm = rel_path.replace('\\', "/");
-    let full = state.root_path.join(&norm);
-    if let Ok(bytes) = std::fs::read(&full) {
-        let hash = *blake3::hash(&bytes).as_bytes();
-        state.read_set.lock().record_read(&norm, hash);
+    if let Ok(full) = validate_workspace_path(&state.root_path, &norm, AccessMode::Read) {
+        if let Ok(bytes) = std::fs::read(&full) {
+            let hash = *blake3::hash(&bytes).as_bytes();
+            state.read_set.lock().record_read(&norm, hash);
+        }
     }
 }
 
@@ -149,7 +174,7 @@ pub fn handle_edit_lines(state: &McpState, args: &Value) -> Result<CallToolResul
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let canonical = match validate_repo_path(&state.root_path, Path::new(&file_path)) {
+    let canonical = match validate_workspace_path(&state.root_path, &file_path, AccessMode::Write) {
         Ok(p) => p,
         Err(e) => return Ok(CallToolResult::error(format!("Invalid path: {e}"))),
     };
@@ -265,6 +290,18 @@ pub fn handle_edit_lines(state: &McpState, args: &Value) -> Result<CallToolResul
                 "requires_human_checkpoint": failures >= state.policy.max_consecutive_hard_failures,
                 "consecutive_hard_failures": failures,
             }))?);
+        }
+
+        if replacement.contains("[REDACTED]") {
+            let orig_had_redacted = lines[(start_line - 1)..end_line]
+                .iter()
+                .any(|l| l.contains("[REDACTED]"));
+            if !orig_had_redacted {
+                return Ok(CallToolResult::json(&json!({
+                    "applied": false,
+                    "error": "Rejected replacement containing literal '[REDACTED]' because '[REDACTED]' did not exist in the original disk line(s).",
+                }))?);
+            }
         }
 
         hunks.push(EditHunk {
@@ -395,9 +432,10 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
 
     let mut security_findings: Vec<SecurityFinding> = Vec::new();
     for rel in &modified_files {
-        let full = state.root_path.join(rel);
-        if let Ok(content) = std::fs::read_to_string(&full) {
-            security_findings.extend(scan_security_rules(rel, &content));
+        if let Ok(full) = validate_workspace_path(&state.root_path, rel, AccessMode::Read) {
+            if let Ok(content) = std::fs::read_to_string(&full) {
+                security_findings.extend(scan_security_rules(rel, &content));
+            }
         }
     }
 

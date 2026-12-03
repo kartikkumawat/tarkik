@@ -126,6 +126,8 @@ pub struct McpState {
     pub policy: ControlPlanePolicy,
     /// Config/deployment parity index (`READS_ENV` / `DECLARES_ENV` / `EXPOSES_PORT`).
     pub config_parity: Mutex<ConfigParityIndex>,
+    /// Mutex-serialized `.tarkik/audit.jsonl` logger with read-only stderr fallback.
+    pub audit: crate::security::AuditLogger,
 }
 
 impl McpState {
@@ -259,6 +261,8 @@ impl McpState {
             pipeline.symbol_table().evict_cold_metadata();
         }
 
+        let audit = crate::security::AuditLogger::new(&root);
+
         Ok(Self {
             root_path: root,
             registry,
@@ -273,6 +277,7 @@ impl McpState {
             consecutive_hard_failures: AtomicU32::new(0),
             policy,
             config_parity,
+            audit,
         })
     }
 }

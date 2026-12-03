@@ -21,6 +21,8 @@ tarkik-impact.workspace = true
 tarkik-analyzer.workspace = true
 blake3.workspace = true
 regex.workspace = true
+getrandom = "0.2"
+sha2 = "0.10"
 
 serde.workspace = true
 serde_json.workspace = true

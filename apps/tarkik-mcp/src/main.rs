@@ -11,6 +11,9 @@ use tarkik_mcp::{McpServer, McpState};
 enum McpCliAction {
     Help,
     Version,
+    PrintManifestHash {
+        allow_writes: bool,
+    },
     Serve {
         target_dir: Option<PathBuf>,
         persist: bool,
@@ -43,6 +46,7 @@ where
 
     let mut persist = false;
     let mut allow_writes = false;
+    let mut print_manifest_hash = false;
     let mut storage_quota_mb: Option<u64> = None;
     let mut target_dir: Option<PathBuf> = None;
 
@@ -50,6 +54,7 @@ where
         match arg.as_str() {
             "-h" | "--help" => return Ok(McpCliAction::Help),
             "-V" | "--version" => return Ok(McpCliAction::Version),
+            "--print-manifest-hash" => print_manifest_hash = true,
             "--persist" => persist = true,
             "--allow-writes" => allow_writes = true,
             "--profile" => {}
@@ -86,6 +91,10 @@ where
         }
     }
 
+    if print_manifest_hash {
+        return Ok(McpCliAction::PrintManifestHash { allow_writes });
+    }
+
     Ok(McpCliAction::Serve {
         target_dir,
         persist,
@@ -100,7 +109,8 @@ fn print_help() {
 Tarkik MCP v{} - Model Context Protocol JSON-RPC 2.0 Stdio Server
 
 USAGE:
-  tarkik-mcp [TARGET_DIRECTORY] [--persist] [--storage-quota-mb <MB>] [--profile]
+  tarkik-mcp [TARGET_DIRECTORY] [--persist] [--storage-quota-mb <MB>] [--profile] [--allow-writes]
+  tarkik-mcp --print-manifest-hash [--allow-writes]
   tarkik-mcp --help | -h
   tarkik-mcp --version | -V
 
@@ -111,6 +121,8 @@ OPTIONS:
   --persist                 Persist graph and symbols to .tarkik/tarkik.db
   --storage-quota-mb <MB>   Maximum .tarkik storage quota in MiB (default: 256 or TARKIK_STORAGE_QUOTA_MB)
   --profile                 Enable SystemProfiler NDJSON disk writes (or set TARKIK_PROFILE=1)
+  --allow-writes            Enable edit_lines mutating tool
+  --print-manifest-hash     Print deterministic SHA-256 hex digest of registered tool catalog and exit
   -h, --help                Print help information
   -V, --version             Print version information",
         env!("CARGO_PKG_VERSION")
@@ -182,6 +194,10 @@ fn main() -> Result<()> {
         }
         McpCliAction::Version => {
             println!("tarkik-mcp {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        McpCliAction::PrintManifestHash { allow_writes } => {
+            println!("{}", tarkik_mcp::manifest_hash(allow_writes));
             return Ok(());
         }
         McpCliAction::Serve {
@@ -327,6 +343,12 @@ mod tests {
         assert_eq!(
             parse_args(to_args(&["tarkik-mcp", "-V"])).unwrap(),
             McpCliAction::Version
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik-mcp", "--print-manifest-hash"])).unwrap(),
+            McpCliAction::PrintManifestHash {
+                allow_writes: false
+            }
         );
     }
 

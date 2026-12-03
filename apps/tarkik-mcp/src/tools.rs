@@ -3,18 +3,21 @@
 use anyhow::Result;
 use regex::RegexBuilder;
 use serde_json::{json, Value};
-use std::path::Path;
+use sha2::{Digest, Sha256};
 
 use tarkik_context::ContextBundleBuilder;
-use tarkik_filesystem::validate_repo_path;
 use tarkik_graph::TraversalHop;
 use tarkik_impact::ImpactAnalyzer;
 
 use crate::control_plane::{
-    format_lines_with_hashes, handle_edit_lines, handle_export_handoff, handle_verify_diff,
-    line_hash_3char, record_file_read,
+    format_lines_with_hashes_sanitized, handle_edit_lines, handle_export_handoff,
+    handle_verify_diff, line_hash_3char, record_file_read,
 };
 use crate::query_engine::SearchPredicate;
+use crate::security::{
+    generate_nonce_hex, redact_secrets, sanitize_untrusted_text, strip_invisible_unicode,
+    validate_workspace_path, wrap_untrusted_source, AccessMode,
+};
 use crate::state::McpState;
 use crate::types::{CallToolResult, ToolDefinition};
 
@@ -297,7 +300,8 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                                 "to": { "type": "string" },
                                 "replacement": { "type": "string" }
                             },
-                            "required": ["from", "replacement"]
+                            "required": ["from", "replacement"],
+                            "additionalProperties": false
                         }
                     },
                     "refresh_read_set": { "type": "boolean" }
@@ -311,9 +315,85 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
     tools
 }
 
-/// Dispatches an incoming tool call by name.
+/// Computes the deterministic SHA-256 hex digest of the registered JSON tool catalog.
+pub fn manifest_hash(allow_writes: bool) -> String {
+    let tools = list_tools_with_options(allow_writes);
+    let canonical_json = serde_json::to_vec(&tools).unwrap_or_default();
+    let digest = Sha256::digest(&canonical_json);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex
+}
+
+/// Validates tool arguments against the registered schema (`additionalProperties: false`).
+fn validate_tool_arguments(
+    name: &str,
+    allow_writes: bool,
+    arguments: &Value,
+) -> std::result::Result<(), String> {
+    let canonical_name = if name == "get_impact_analysis" {
+        "analyze_change_impact"
+    } else {
+        name
+    };
+    let tools = list_tools_with_options(allow_writes);
+    let Some(tool_def) = tools.iter().find(|t| t.name == canonical_name) else {
+        return Ok(());
+    };
+
+    let Some(arg_obj) = arguments.as_object() else {
+        return Err(format!(
+            "Invalid arguments for tool '{name}': expected JSON object"
+        ));
+    };
+
+    if let Some(props) = tool_def
+        .input_schema
+        .get("properties")
+        .and_then(|v| v.as_object())
+    {
+        for key in arg_obj.keys() {
+            if !props.contains_key(key) {
+                return Err(format!(
+                    "Unknown argument '{key}' for tool '{name}' (additionalProperties: false)"
+                ));
+            }
+        }
+    }
+
+    if canonical_name == "edit_lines" {
+        if let Some(hunks) = arg_obj.get("hunks").and_then(|v| v.as_array()) {
+            let allowed_hunk_keys = ["from", "to", "replacement"];
+            for (idx, item) in hunks.iter().enumerate() {
+                let Some(hunk_obj) = item.as_object() else {
+                    return Err(format!(
+                        "Invalid hunk at index {idx} for 'edit_lines': expected JSON object"
+                    ));
+                };
+                for key in hunk_obj.keys() {
+                    if !allowed_hunk_keys.contains(&key.as_str()) {
+                        return Err(format!(
+                            "Unknown argument '{key}' in 'edit_lines.hunks[{idx}]' (additionalProperties: false)"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Dispatches an incoming tool call by name with strict schema validation and audit logging.
 pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<CallToolResult> {
-    match name {
+    if let Err(msg) = validate_tool_arguments(name, state.allow_writes, arguments) {
+        state.audit.log_tool_call(name, false, Some(&msg));
+        return Ok(CallToolResult::error(msg));
+    }
+
+    let result = match name {
         "get_project_overview" => handle_project_overview(state, arguments),
         "search_symbols" => handle_search_symbols(state, arguments),
         "get_file_context" => handle_file_context(state, arguments),
@@ -331,7 +411,19 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
         "export_handoff" => handle_export_handoff(state, arguments),
         "edit_lines" => handle_edit_lines(state, arguments),
         other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
+    };
+
+    match &result {
+        Ok(res) => {
+            let ok = !res.is_error.unwrap_or(false);
+            state.audit.log_tool_call(name, ok, None);
+        }
+        Err(e) => {
+            state.audit.log_tool_call(name, false, Some(&e.to_string()));
+        }
     }
+
+    result
 }
 
 fn handle_project_overview(state: &McpState, _args: &Value) -> Result<CallToolResult> {
@@ -510,6 +602,9 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
         .get("file_path")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
+    if let Err(e) = validate_workspace_path(&state.root_path, file_path, AccessMode::Read) {
+        return Ok(CallToolResult::error(format!("Invalid path: {e}")));
+    }
     let normalized = file_path.replace('\\', "/");
 
     let found = state.summary.files.iter().find(|f| {
@@ -519,30 +614,49 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
 
     match found {
         Some(f) => {
+            let canonical = match validate_workspace_path(
+                &state.root_path,
+                &f.relative_path,
+                AccessMode::Read,
+            ) {
+                Ok(p) => p,
+                Err(e) => return Ok(CallToolResult::error(format!("Invalid path: {e}"))),
+            };
             let interner = state.pipeline.interner();
             let symbols: Vec<Value> = f.semantic.symbols.iter().filter_map(|s| {
                 state.pipeline.symbol_table().get(s.id).map(|rec| {
                     json!({
                         "id": rec.id.as_u64(),
-                        "name": interner.resolve(rec.name).unwrap_or_default().to_string(),
-                        "qualified_name": interner.resolve(rec.qualified_name).unwrap_or_default().to_string(),
+                        "name": sanitize_untrusted_text(&interner.resolve(rec.name).unwrap_or_default()),
+                        "qualified_name": sanitize_untrusted_text(&interner.resolve(rec.qualified_name).unwrap_or_default()),
                         "kind": rec.kind.as_str(),
                         "span": {
                             "start_line": rec.span.start.line,
                             "end_line": rec.span.end.line,
                         },
-                        "signature": rec.signature,
+                        "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
                     })
                 })
             }).collect();
 
-            let imports: Vec<String> = f.imports.iter().map(|imp| imp.module_path.clone()).collect();
+            let imports: Vec<String> = f
+                .imports
+                .iter()
+                .map(|imp| sanitize_untrusted_text(&imp.module_path))
+                .collect();
             record_file_read(state, &f.relative_path);
-            let file_content = std::fs::read_to_string(state.root_path.join(&f.relative_path)).ok();
+            let file_content = std::fs::read_to_string(&canonical).ok();
+            let mut redacted_lines: Vec<usize> = Vec::new();
             let file_lines: Vec<&str> = file_content
                 .as_deref()
                 .map(|c| c.lines().collect())
                 .unwrap_or_default();
+            for (idx, line) in file_lines.iter().enumerate() {
+                let stripped = strip_invisible_unicode(line);
+                if redact_secrets(&stripped) != stripped {
+                    redacted_lines.push(idx + 1);
+                }
+            }
             let sym_table_ref = state.pipeline.symbol_table();
             let symbols_with_hashes: Vec<Value> = f
                 .semantic
@@ -560,8 +674,8 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                             .map(|l| format!("{el}:{}", line_hash_3char(l)));
                         json!({
                             "id": rec.id.as_u64(),
-                            "name": interner.resolve(rec.name).unwrap_or_default().to_string(),
-                            "qualified_name": interner.resolve(rec.qualified_name).unwrap_or_default().to_string(),
+                            "name": sanitize_untrusted_text(&interner.resolve(rec.name).unwrap_or_default()),
+                            "qualified_name": sanitize_untrusted_text(&interner.resolve(rec.qualified_name).unwrap_or_default()),
                             "kind": rec.kind.as_str(),
                             "span": {
                                 "start_line": sl,
@@ -569,11 +683,24 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                                 "from": s_hash,
                                 "to": e_hash,
                             },
-                            "signature": rec.signature,
+                            "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
                         })
                     })
                 })
                 .collect();
+
+            let nonce = generate_nonce_hex();
+            let total_lines = file_lines.len().max(1);
+            let (sanitized_preview, _) = file_content
+                .as_deref()
+                .map(|c| format_lines_with_hashes_sanitized(c, 1, total_lines.min(50)))
+                .unwrap_or_default();
+            let untrusted_source = wrap_untrusted_source(
+                &nonce,
+                &f.relative_path,
+                &format!("1-{}", total_lines.min(50)),
+                &sanitized_preview,
+            );
 
             Ok(CallToolResult::json(&json!({
                 "relative_path": f.relative_path,
@@ -584,6 +711,8 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                 "revision_hash": f.revision.as_str(),
                 "imports": imports,
                 "symbols": if symbols_with_hashes.is_empty() { symbols } else { symbols_with_hashes },
+                "redacted_lines": redacted_lines,
+                "untrusted_source": untrusted_source,
             }))?)
         }
         None => Ok(CallToolResult::error(format!(
@@ -673,6 +802,7 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
         let mut from_ref: Option<String> = None;
         let mut to_ref: Option<String> = None;
         let mut source_with_hashes: Option<String> = None;
+        let mut redacted_lines: Vec<usize> = Vec::new();
         if let Some(f) = state
             .summary
             .files
@@ -680,27 +810,40 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             .find(|f| f.semantic.file_id == rec.file_id)
         {
             file_path_opt = Some(f.relative_path.clone());
-            record_file_read(state, &f.relative_path);
-            if let Ok(content) = std::fs::read_to_string(state.root_path.join(&f.relative_path)) {
-                let lines: Vec<&str> = content.lines().collect();
-                let sl = rec.span.start.line as usize + 1;
-                let el = rec.span.end.line as usize + 1;
-                if let Some(l) = lines.get(sl - 1) {
-                    from_ref = Some(format!("{sl}:{}", line_hash_3char(l)));
-                }
-                if let Some(l) = lines.get(el - 1) {
-                    to_ref = Some(format!("{el}:{}", line_hash_3char(l)));
-                }
-                if el >= sl && el <= lines.len() {
-                    source_with_hashes = Some(format_lines_with_hashes(&content, sl, el));
+            if let Ok(canonical) =
+                validate_workspace_path(&state.root_path, &f.relative_path, AccessMode::Read)
+            {
+                record_file_read(state, &f.relative_path);
+                if let Ok(content) = std::fs::read_to_string(&canonical) {
+                    let lines: Vec<&str> = content.lines().collect();
+                    let sl = rec.span.start.line as usize + 1;
+                    let el = rec.span.end.line as usize + 1;
+                    if let Some(l) = lines.get(sl - 1) {
+                        from_ref = Some(format!("{sl}:{}", line_hash_3char(l)));
+                    }
+                    if let Some(l) = lines.get(el - 1) {
+                        to_ref = Some(format!("{el}:{}", line_hash_3char(l)));
+                    }
+                    if el >= sl && el <= lines.len() {
+                        let (formatted, redacted) =
+                            format_lines_with_hashes_sanitized(&content, sl, el);
+                        redacted_lines = redacted;
+                        let nonce = generate_nonce_hex();
+                        source_with_hashes = Some(wrap_untrusted_source(
+                            &nonce,
+                            &f.relative_path,
+                            &format!("{sl}-{el}"),
+                            &formatted,
+                        ));
+                    }
                 }
             }
         }
 
         matches.push(json!({
             "symbol_id": rec.id.as_u64(),
-            "name": &*name_str,
-            "qualified_name": &*qname_str,
+            "name": sanitize_untrusted_text(&name_str),
+            "qualified_name": sanitize_untrusted_text(&qname_str),
             "kind": rec.kind.as_str(),
             "visibility": rec.visibility.as_str(),
             "file_id": rec.file_id.as_u32(),
@@ -712,10 +855,11 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
                 "to": to_ref,
             },
             "source": source_with_hashes,
+            "redacted_lines": redacted_lines,
             "confidence": rec.confidence.as_str(),
             "is_async": rec.is_async,
-            "signature": rec.signature,
-            "docstring": rec.docstring,
+            "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
+            "docstring": rec.docstring.as_deref().map(sanitize_untrusted_text),
             "callers_count": callers.len(),
             "callers": callers,
             "callees_count": callees.len(),
@@ -860,8 +1004,8 @@ fn handle_source_code(state: &McpState, args: &Value) -> Result<CallToolResult> 
         .and_then(|v| v.as_u64())
         .map(|l| l as usize);
 
-    // Validate path defense against traversal
-    let canonical = match validate_repo_path(&state.root_path, Path::new(file_path)) {
+    // Validate path defense against traversal, edge paths, and denylists
+    let canonical = match validate_workspace_path(&state.root_path, file_path, AccessMode::Read) {
         Ok(p) => p,
         Err(e) => return Ok(CallToolResult::error(format!("Invalid path: {e}"))),
     };
@@ -890,11 +1034,18 @@ fn handle_source_code(state: &McpState, args: &Value) -> Result<CallToolResult> 
     let start = start_line.unwrap_or(1).clamp(1, total_lines.max(1));
     let end = end_line.unwrap_or(total_lines).clamp(start, total_lines);
 
-    let formatted_code = if total_lines == 0 {
-        String::new()
+    let (formatted_code, redacted_lines) = if total_lines == 0 {
+        (String::new(), Vec::new())
     } else {
-        format_lines_with_hashes(&content, start, end)
+        format_lines_with_hashes_sanitized(&content, start, end)
     };
+    let nonce = generate_nonce_hex();
+    let wrapped_source = wrap_untrusted_source(
+        &nonce,
+        file_path,
+        &format!("{start}-{end}"),
+        &formatted_code,
+    );
 
     Ok(CallToolResult::json(&json!({
         "file_path": file_path,
@@ -902,7 +1053,8 @@ fn handle_source_code(state: &McpState, args: &Value) -> Result<CallToolResult> 
         "start_line": start,
         "end_line": end,
         "total_file_lines": total_lines,
-        "source": formatted_code,
+        "redacted_lines": redacted_lines,
+        "source": wrapped_source,
     }))?)
 }
 
@@ -981,19 +1133,38 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
 
     let mut source_files = std::collections::HashMap::with_capacity(needed_paths.len());
     for rel_path in needed_paths {
-        if let Ok(content) = std::fs::read_to_string(state.root_path.join(&rel_path)) {
-            source_files.insert(rel_path, content);
+        if let Ok(canonical) =
+            validate_workspace_path(&state.root_path, &rel_path, AccessMode::Read)
+        {
+            if let Ok(content) = std::fs::read_to_string(&canonical) {
+                source_files.insert(rel_path, sanitize_untrusted_text(&content));
+            }
         }
     }
 
     let builder = ContextBundleBuilder::new(query_str, max_tokens).with_max_depth(max_depth);
-    let bundle = builder.build_from_hits(
+    let mut bundle = builder.build_from_hits(
         search_results,
         &state.graph,
         state.pipeline.symbol_table(),
         state.pipeline.interner(),
         &source_files,
     );
+
+    let nonce = generate_nonce_hex();
+    for sym in &mut bundle.level3_symbols {
+        sym.signature = sym.signature.as_deref().map(sanitize_untrusted_text);
+        sym.docstring = sym.docstring.as_deref().map(sanitize_untrusted_text);
+    }
+    for ev in &mut bundle.level5_evidence {
+        let sanitized = sanitize_untrusted_text(&ev.snippet);
+        ev.snippet = wrap_untrusted_source(
+            &nonce,
+            &ev.file_path,
+            &format!("{}-{}", ev.start_line, ev.end_line),
+            &sanitized,
+        );
+    }
 
     let output = json!({
         "query": bundle.query,
@@ -1064,10 +1235,11 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
             }
         }
 
-        let canonical = match validate_repo_path(&state.root_path, Path::new(&f.relative_path)) {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
+        let canonical =
+            match validate_workspace_path(&state.root_path, &f.relative_path, AccessMode::Read) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
 
         let content = match std::fs::read_to_string(&canonical) {
             Ok(c) => c,
@@ -1079,8 +1251,8 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
                 matches.push(json!({
                     "file_path": f.relative_path,
                     "line_number": idx + 1,
-                    "line_content": line.trim(),
-                    "matched_text": mat.as_str(),
+                    "line_content": sanitize_untrusted_text(line.trim()),
+                    "matched_text": sanitize_untrusted_text(mat.as_str()),
                 }));
 
                 if matches.len() >= max_matches {
