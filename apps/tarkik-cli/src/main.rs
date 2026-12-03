@@ -10,10 +10,10 @@ use tarkik_analyzer::{AnalysisReport, DiagnosticSeverity, StaticAnalyzer};
 use tarkik_core::SymbolId;
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
-use tarkik_impact::ImpactAnalyzer;
+use tarkik_impact::{build_review_pack, ControlPlanePolicy, ImpactAnalyzer};
 use tarkik_language::LanguageRegistry;
 use tarkik_semantic::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
-use tarkik_storage::{SnapshotMetadata, StorageEngine};
+use tarkik_storage::{sync_git_history_incremental, SnapshotMetadata, StorageEngine};
 
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
@@ -32,6 +32,11 @@ enum CliAction {
         json: bool,
         no_tests: bool,
         min_severity: Option<DiagnosticSeverity>,
+    },
+    ReviewPack {
+        target_dir: Option<PathBuf>,
+        diff_range: String,
+        json: bool,
     },
     Run {
         target_dir: Option<PathBuf>,
@@ -206,6 +211,46 @@ where
             export_html,
             export_md,
             full_project,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("review-pack") {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut diff_range = String::from("HEAD~1..HEAD");
+        let mut has_range = false;
+        let mut json = false;
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg == "--md" {
+                json = false;
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            if !has_range && arg.contains("..") {
+                diff_range = arg;
+                has_range = true;
+            } else if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage.");
+            }
+        }
+        return Ok(CliAction::ReviewPack {
+            target_dir,
+            diff_range,
+            json,
         });
     }
 
@@ -455,6 +500,99 @@ OPTIONS:
   -V, --version             Print version information",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn run_review_pack(target_dir: Option<PathBuf>, diff_range: String, json: bool) -> Result<()> {
+    let target = match target_dir {
+        Some(p) => p,
+        None => env::current_dir().context("Failed to determine current directory")?,
+    };
+    let root = target
+        .canonicalize()
+        .context("Failed to canonicalize repository root")?;
+
+    let diff_out = Command::new("git")
+        .current_dir(&root)
+        .args(["diff", "--name-only", &diff_range])
+        .output();
+    let mut modified_files: Vec<String> = match diff_out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().replace('\\', "/"))
+            .filter(|l| !l.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    modified_files.sort();
+    modified_files.dedup();
+
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(registry);
+    let summary = pipeline.ingest_repository(&root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+
+    let db_path = root.join(".tarkik").join("tarkik.db");
+    let storage = if db_path.exists() {
+        StorageEngine::open(&db_path)?
+    } else {
+        let s = StorageEngine::open_in_memory()?;
+        let _ = s.upsert_files_batch(summary.files.iter().map(|f| {
+            (
+                f.semantic.file_id,
+                f.relative_path.as_str(),
+                f.revision.as_str(),
+                f.size_bytes as usize,
+                f.line_count,
+                f.language.as_str(),
+            )
+        }));
+        s
+    };
+    let _ = sync_git_history_incremental(&storage, &root);
+
+    let modified_set: std::collections::HashSet<String> = modified_files.iter().cloned().collect();
+    let mut modified_symbols = Vec::new();
+    let mut file_paths_by_id = std::collections::HashMap::new();
+    for f in &summary.files {
+        file_paths_by_id.insert(f.semantic.file_id.as_u32(), f.relative_path.clone());
+        if modified_set.contains(&f.relative_path) {
+            for s in &f.semantic.symbols {
+                modified_symbols.push(s.id);
+            }
+        }
+    }
+
+    let path_refs: Vec<&str> = modified_files.iter().map(String::as_str).collect();
+    let file_churn = storage.query_file_churn(&path_refs).unwrap_or_default();
+    let co_hits = storage
+        .query_co_changes(&path_refs, 2, 10)
+        .unwrap_or_default();
+    let untouched_coupled: Vec<String> = co_hits
+        .into_iter()
+        .map(|h| h.coupled_file)
+        .filter(|c| !modified_set.contains(c))
+        .collect();
+
+    let policy = ControlPlanePolicy::load(&root);
+    let pack = build_review_pack(
+        &diff_range,
+        &graph,
+        pipeline.interner(),
+        &modified_files,
+        &modified_symbols,
+        &file_paths_by_id,
+        &file_churn,
+        untouched_coupled,
+        0,
+        &policy,
+    );
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&pack)?);
+    } else {
+        print!("{}", pack.to_markdown());
+    }
+    Ok(())
 }
 
 fn run_audit(
@@ -852,6 +990,11 @@ fn main() -> Result<()> {
             no_tests,
             min_severity,
         } => run_audit(target_dir, json, no_tests, min_severity),
+        CliAction::ReviewPack {
+            target_dir,
+            diff_range,
+            json,
+        } => run_review_pack(target_dir, diff_range, json),
         CliAction::Ui {
             target_dir,
             root_file,

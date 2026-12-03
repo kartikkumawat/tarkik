@@ -10,13 +10,22 @@ use tarkik_filesystem::validate_repo_path;
 use tarkik_graph::TraversalHop;
 use tarkik_impact::ImpactAnalyzer;
 
+use crate::control_plane::{
+    format_lines_with_hashes, handle_edit_lines, handle_export_handoff, handle_verify_diff,
+    line_hash_3char, record_file_read,
+};
 use crate::query_engine::SearchPredicate;
 use crate::state::McpState;
 use crate::types::{CallToolResult, ToolDefinition};
 
-/// Returns the declarations of all MCP tools supported by the Tarkik Engine.
+/// Returns the read-only MCP tool declarations (13 tools).
 pub fn list_tools() -> Vec<ToolDefinition> {
-    vec![
+    list_tools_with_options(false)
+}
+
+/// Returns MCP tool declarations; omits `edit_lines` completely unless `allow_writes` is true.
+pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
+    let mut tools = vec![
         ToolDefinition {
             name: "get_project_overview".to_string(),
             description: "Retrieve Level 1 project architecture overview, languages, total lines, symbol counts, call graph metrics, and storage checkpoint savings.".to_string(),
@@ -230,7 +239,76 @@ pub fn list_tools() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
-    ]
+        ToolDefinition {
+            name: "verify_diff".to_string(),
+            description: "Run deterministic <10ms pre-commit AST security (SEC-01..04), Config/Env parity, 2-hop P2P regression test discovery, and human-escalation checks on working-tree changes. Pass mode='review' for a compressed review_pack dossier.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["verify", "review"],
+                        "description": "Output mode: 'verify' (default) or 'review' (compressed review_pack dossier)"
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional explicit relative file paths to verify instead of scanning working-tree changes"
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: "export_handoff".to_string(),
+            description: "Emit a compact (<= 600 token) priority-truncated session handoff snapshot of hard errors, active read_set hashes, and untested modified symbols for clean-context restarts.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional explicit relative file paths to include"
+                    }
+                },
+                "additionalProperties": false
+            }),
+        },
+    ];
+
+    if allow_writes {
+        tools.push(ToolDefinition {
+            name: "edit_lines".to_string(),
+            description: "Atomically edit line ranges using 3-char line hashes (e.g. from='42:f1a', to='48:0e2') with STORM read_set dependency validation and CRLF preservation.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string" },
+                    "expected_hash": { "type": "string" },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "replacement": { "type": "string" },
+                    "hunks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" },
+                                "replacement": { "type": "string" }
+                            },
+                            "required": ["from", "replacement"]
+                        }
+                    },
+                    "refresh_read_set": { "type": "boolean" }
+                },
+                "required": ["file_path"],
+                "additionalProperties": false
+            }),
+        });
+    }
+
+    tools
 }
 
 /// Dispatches an incoming tool call by name.
@@ -249,6 +327,9 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
         "analyze_change_impact" | "get_impact_analysis" => {
             handle_analyze_change_impact(state, arguments)
         }
+        "verify_diff" => handle_verify_diff(state, arguments),
+        "export_handoff" => handle_export_handoff(state, arguments),
+        "edit_lines" => handle_edit_lines(state, arguments),
         other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
     }
 }
@@ -456,6 +537,43 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
             }).collect();
 
             let imports: Vec<String> = f.imports.iter().map(|imp| imp.module_path.clone()).collect();
+            record_file_read(state, &f.relative_path);
+            let file_content = std::fs::read_to_string(state.root_path.join(&f.relative_path)).ok();
+            let file_lines: Vec<&str> = file_content
+                .as_deref()
+                .map(|c| c.lines().collect())
+                .unwrap_or_default();
+            let sym_table_ref = state.pipeline.symbol_table();
+            let symbols_with_hashes: Vec<Value> = f
+                .semantic
+                .symbols
+                .iter()
+                .filter_map(|sym_span| {
+                    sym_table_ref.get(sym_span.id).map(|rec| {
+                        let sl = rec.span.start.line as usize + 1;
+                        let el = rec.span.end.line as usize + 1;
+                        let s_hash = file_lines
+                            .get(sl - 1)
+                            .map(|l| format!("{sl}:{}", line_hash_3char(l)));
+                        let e_hash = file_lines
+                            .get(el - 1)
+                            .map(|l| format!("{el}:{}", line_hash_3char(l)));
+                        json!({
+                            "id": rec.id.as_u64(),
+                            "name": interner.resolve(rec.name).unwrap_or_default().to_string(),
+                            "qualified_name": interner.resolve(rec.qualified_name).unwrap_or_default().to_string(),
+                            "kind": rec.kind.as_str(),
+                            "span": {
+                                "start_line": sl,
+                                "end_line": el,
+                                "from": s_hash,
+                                "to": e_hash,
+                            },
+                            "signature": rec.signature,
+                        })
+                    })
+                })
+                .collect();
 
             Ok(CallToolResult::json(&json!({
                 "relative_path": f.relative_path,
@@ -465,7 +583,7 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                 "syntax_errors": f.syntax_errors_count,
                 "revision_hash": f.revision.as_str(),
                 "imports": imports,
-                "symbols": symbols,
+                "symbols": if symbols_with_hashes.is_empty() { symbols } else { symbols_with_hashes },
             }))?)
         }
         None => Ok(CallToolResult::error(format!(
@@ -551,6 +669,34 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             })
             .collect();
 
+        let mut file_path_opt: Option<String> = None;
+        let mut from_ref: Option<String> = None;
+        let mut to_ref: Option<String> = None;
+        let mut source_with_hashes: Option<String> = None;
+        if let Some(f) = state
+            .summary
+            .files
+            .iter()
+            .find(|f| f.semantic.file_id == rec.file_id)
+        {
+            file_path_opt = Some(f.relative_path.clone());
+            record_file_read(state, &f.relative_path);
+            if let Ok(content) = std::fs::read_to_string(state.root_path.join(&f.relative_path)) {
+                let lines: Vec<&str> = content.lines().collect();
+                let sl = rec.span.start.line as usize + 1;
+                let el = rec.span.end.line as usize + 1;
+                if let Some(l) = lines.get(sl - 1) {
+                    from_ref = Some(format!("{sl}:{}", line_hash_3char(l)));
+                }
+                if let Some(l) = lines.get(el - 1) {
+                    to_ref = Some(format!("{el}:{}", line_hash_3char(l)));
+                }
+                if el >= sl && el <= lines.len() {
+                    source_with_hashes = Some(format_lines_with_hashes(&content, sl, el));
+                }
+            }
+        }
+
         matches.push(json!({
             "symbol_id": rec.id.as_u64(),
             "name": &*name_str,
@@ -558,10 +704,14 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             "kind": rec.kind.as_str(),
             "visibility": rec.visibility.as_str(),
             "file_id": rec.file_id.as_u32(),
+            "file_path": file_path_opt,
             "span": {
                 "start_line": rec.span.start.line,
                 "end_line": rec.span.end.line,
+                "from": from_ref,
+                "to": to_ref,
             },
+            "source": source_with_hashes,
             "confidence": rec.confidence.as_str(),
             "is_async": rec.is_async,
             "signature": rec.signature,
@@ -728,25 +878,23 @@ fn handle_source_code(state: &McpState, args: &Value) -> Result<CallToolResult> 
         Err(e) => return Ok(CallToolResult::error(format!("Failed to read file: {e}"))),
     };
 
-    let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+    let hash_bytes = *blake3::hash(content.as_bytes()).as_bytes();
+    let hash = blake3::Hash::from_bytes(hash_bytes).to_hex().to_string();
+    state
+        .read_set
+        .lock()
+        .record_read(&file_path.replace('\\', "/"), hash_bytes);
     let all_lines: Vec<&str> = content.lines().collect();
     let total_lines = all_lines.len();
 
     let start = start_line.unwrap_or(1).clamp(1, total_lines.max(1));
     let end = end_line.unwrap_or(total_lines).clamp(start, total_lines);
 
-    let selected_lines: Vec<&str> = if total_lines == 0 {
-        Vec::new()
+    let formatted_code = if total_lines == 0 {
+        String::new()
     } else {
-        all_lines[start - 1..end].to_vec()
+        format_lines_with_hashes(&content, start, end)
     };
-
-    let formatted_code: String = selected_lines
-        .iter()
-        .enumerate()
-        .map(|(idx, line)| format!("{:4} | {}", start + idx, line))
-        .collect::<Vec<_>>()
-        .join("\n");
 
     Ok(CallToolResult::json(&json!({
         "file_path": file_path,

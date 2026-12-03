@@ -15,6 +15,7 @@ enum McpCliAction {
         target_dir: Option<PathBuf>,
         persist: bool,
         storage_quota_mb: Option<u64>,
+        allow_writes: bool,
     },
 }
 
@@ -41,6 +42,7 @@ where
     let _program = iter.next();
 
     let mut persist = false;
+    let mut allow_writes = false;
     let mut storage_quota_mb: Option<u64> = None;
     let mut target_dir: Option<PathBuf> = None;
 
@@ -49,6 +51,7 @@ where
             "-h" | "--help" => return Ok(McpCliAction::Help),
             "-V" | "--version" => return Ok(McpCliAction::Version),
             "--persist" => persist = true,
+            "--allow-writes" => allow_writes = true,
             "--profile" => {}
             "--storage-quota-mb" => {
                 let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
@@ -87,6 +90,7 @@ where
         target_dir,
         persist,
         storage_quota_mb,
+        allow_writes,
     })
 }
 
@@ -171,7 +175,7 @@ fn default_profile_log_path() -> PathBuf {
 fn main() -> Result<()> {
     init_allocator();
     let action = parse_args(env::args())?;
-    let (target_dir_opt, persist_flag, storage_quota_mb) = match action {
+    let (target_dir_opt, persist_flag, storage_quota_mb, allow_writes) = match action {
         McpCliAction::Help => {
             print_help();
             return Ok(());
@@ -184,7 +188,8 @@ fn main() -> Result<()> {
             target_dir,
             persist,
             storage_quota_mb,
-        } => (target_dir, persist, storage_quota_mb),
+            allow_writes,
+        } => (target_dir, persist, storage_quota_mb, allow_writes),
     };
 
     let hw = tarkik_core::HardwareProfile::global();
@@ -225,9 +230,13 @@ fn main() -> Result<()> {
         target_dir.display()
     );
 
-    let state =
-        McpState::initialize_with_quota(&target_dir, persist_path.as_deref(), storage_quota_mb)
-            .context("Failed to initialize Tarkik analysis state")?;
+    let state = McpState::initialize_with_options(
+        &target_dir,
+        persist_path.as_deref(),
+        storage_quota_mb,
+        allow_writes,
+    )
+    .context("Failed to initialize Tarkik analysis state")?;
     reclaim_mimalloc_pages();
 
     info!(
@@ -320,6 +329,7 @@ mod tests {
                 target_dir: Some(PathBuf::from(".")),
                 persist: true,
                 storage_quota_mb: None,
+                allow_writes: false,
             }
         );
         assert_eq!(
@@ -336,6 +346,7 @@ mod tests {
                 target_dir: Some(PathBuf::from(".")),
                 persist: true,
                 storage_quota_mb: Some(128),
+                allow_writes: false,
             }
         );
         assert!(parse_args(to_args(&["tarkik-mcp", "--unknown"])).is_err());

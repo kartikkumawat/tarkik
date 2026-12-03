@@ -18,6 +18,7 @@ tarkik-graph.workspace = true
 tarkik-storage.workspace = true
 tarkik-context.workspace = true
 tarkik-impact.workspace = true
+tarkik-analyzer.workspace = true
 blake3.workspace = true
 regex.workspace = true
 
