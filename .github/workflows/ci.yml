@@ -45,12 +45,48 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build CLI and MCP binaries for E2E
-        run: cargo build -p tarkik-cli -p tarkik-mcp
+      - name: Assert tarkik-cli normal dependencies exclude tokio, hyper, and tarkik-explorer
+        shell: bash
+        run: |
+          TREE=$(cargo tree -p tarkik-cli -e normal)
+          echo "$TREE"
+          if echo "$TREE" | grep -qE '(^|[[:space:]])(tokio|hyper|tarkik-explorer)([[:space:]]|$)'; then
+            echo "ERROR: tarkik-cli normal dependencies must not contain tokio, hyper, or tarkik-explorer!"
+            echo "$TREE" | grep -E '(^|[[:space:]])(tokio|hyper|tarkik-explorer)([[:space:]]|$)'
+            exit 1
+          fi
+
+      - name: Build CLI (with bundled-explorer) and MCP binaries for E2E
+        shell: bash
+        run: |
+          cargo build -p tarkik-cli --features bundled-explorer
+          cargo build -p tarkik-mcp
 
       - name: Run Workspace Tests
         run: cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
 
       - name: Run Isolated Idle-CPU Telemetry Test
         run: cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact
+
+      - name: Assert stripped LTO release tarkik binary size limit
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          cargo build --release -p tarkik-cli
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            BIN="target/release/tarkik.exe"
+            MAX_BYTES=$((12 * 1024 * 1024))
+            LIMIT_LABEL="12 MiB"
+          else
+            BIN="target/release/tarkik"
+            MAX_BYTES=$((10 * 1024 * 1024))
+            LIMIT_LABEL="10 MiB"
+          fi
+          SIZE=$(wc -c < "$BIN" | tr -d ' ')
+          echo "Release binary size ($BIN): ${SIZE} bytes (limit: ${MAX_BYTES} bytes / ${LIMIT_LABEL})"
+          if [ "$SIZE" -ge "$MAX_BYTES" ]; then
+            echo "ERROR: Release tarkik binary size (${SIZE} bytes) exceeds ${LIMIT_LABEL} (${MAX_BYTES} bytes)"
+            exit 1
+          fi
 
