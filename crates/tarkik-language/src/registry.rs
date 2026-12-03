@@ -5,6 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::adapter::LanguageAdapter;
+#[cfg(feature = "dynamic-grammars")]
+use crate::dynamic::DynamicGrammarLoader;
+#[cfg(feature = "dynamic-grammars")]
+use crate::error::LanguageResult;
 use crate::python::PythonAdapter;
 use crate::rust::RustAdapter;
 use crate::supported::SupportedLanguage;
@@ -13,6 +17,8 @@ use crate::supported::SupportedLanguage;
 #[derive(Clone)]
 pub struct LanguageRegistry {
     adapters: HashMap<SupportedLanguage, Arc<dyn LanguageAdapter + Send + Sync>>,
+    #[cfg(feature = "dynamic-grammars")]
+    dynamic_loader: Option<Arc<DynamicGrammarLoader>>,
 }
 
 impl LanguageRegistry {
@@ -20,6 +26,8 @@ impl LanguageRegistry {
     pub fn empty() -> Self {
         Self {
             adapters: HashMap::new(),
+            #[cfg(feature = "dynamic-grammars")]
+            dynamic_loader: None,
         }
     }
 
@@ -29,6 +37,54 @@ impl LanguageRegistry {
         registry.register(Arc::new(PythonAdapter::new()));
         registry.register(Arc::new(RustAdapter::new()));
         registry
+    }
+
+    /// Creates a language registry with statically linked Rust/Python adapters and a lazy
+    /// dynamic grammar loader. Zero dynamic libraries are opened at startup.
+    #[cfg(feature = "dynamic-grammars")]
+    pub fn with_dynamic_loader(loader: DynamicGrammarLoader) -> Self {
+        let mut registry = Self::new();
+        registry.dynamic_loader = Some(Arc::new(loader));
+        registry
+    }
+
+    /// Returns the number of dynamic grammars currently loaded into memory.
+    ///
+    /// Always returns `0` at startup and when the `dynamic-grammars` feature is disabled.
+    pub fn loaded_dynamic_count(&self) -> usize {
+        #[cfg(feature = "dynamic-grammars")]
+        {
+            self.dynamic_loader
+                .as_ref()
+                .map(|loader| loader.loaded_dynamic_count())
+                .unwrap_or(0)
+        }
+        #[cfg(not(feature = "dynamic-grammars"))]
+        {
+            0
+        }
+    }
+
+    /// Lazily loads a verified dynamic Tree-sitter grammar for `path` if its extension
+    /// is not already handled by a statically linked language (Rust/Python).
+    #[cfg(feature = "dynamic-grammars")]
+    pub fn load_dynamic_for_path(
+        &self,
+        path: &Path,
+    ) -> LanguageResult<Option<tree_sitter::Language>> {
+        if SupportedLanguage::from_path(path).is_some() {
+            return Ok(None);
+        }
+        let Some(ref loader) = self.dynamic_loader else {
+            return Ok(None);
+        };
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return Ok(None);
+        };
+        if crate::dynamic::extension_to_lang_id(ext).is_none() {
+            return Ok(None);
+        }
+        loader.load_for_extension(ext).map(Some)
     }
 
     /// Registers a custom or overridden language adapter.

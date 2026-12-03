@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 description = "Multi-language grammar registry and AST adapter specifications for Tarkik Engine"
 
+[features]
+default = []
+dynamic-grammars = ["dep:libloading", "tarkik-core/verify"]
+
 [dependencies]
 tarkik-core = { workspace = true }
 thiserror = { workspace = true }
@@ -16,6 +20,7 @@ tree-sitter-python = { workspace = true }
 tree-sitter-rust = { workspace = true }
 smallvec = { workspace = true }
 tracing = { workspace = true }
+libloading = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
