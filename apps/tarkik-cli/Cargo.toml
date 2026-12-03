@@ -27,6 +27,8 @@ mimalloc.workspace = true
 libmimalloc-sys.workspace = true
 tree-sitter.workspace = true
 rayon.workspace = true
+tokio.workspace = true
+rusqlite.workspace = true
 
 [[bin]]
 name = "tarkik"

@@ -55,7 +55,8 @@ impl TarkikMcpClient {
 
     /// Sends a raw line (without trailing newline) to stdin and flushes immediately.
     pub fn send_raw_line(&mut self, line: &str) -> Result<(), String> {
-        writeln!(self.stdin, "{line}").map_err(|e| format!("Failed to write line to stdin: {e}"))?;
+        writeln!(self.stdin, "{line}")
+            .map_err(|e| format!("Failed to write line to stdin: {e}"))?;
         self.stdin
             .flush()
             .map_err(|e| format!("Failed to flush stdin: {e}"))?;

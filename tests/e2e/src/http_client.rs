@@ -61,14 +61,14 @@ impl TarkikHttpClient {
         name: &str,
         value: &str,
     ) -> Result<Response, reqwest::Error> {
-        self.client
-            .get(self.url(path))
-            .header(name, value)
-            .send()
+        self.client.get(self.url(path)).header(name, value).send()
     }
 
     /// Sends a GET request and deserializes the JSON response body.
-    pub fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, reqwest::Error> {
+    pub fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, reqwest::Error> {
         self.client.get(self.url(path)).send()?.json()
     }
 
@@ -174,7 +174,11 @@ impl TarkikSseStream {
     }
 
     /// Awaits an event with the given `event` name (e.g. `"ready"`, `"update"`) within `timeout`.
-    pub fn expect_event(&self, expected_event: &str, timeout: Duration) -> Result<serde_json::Value, String> {
+    pub fn expect_event(
+        &self,
+        expected_event: &str,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
         let start = std::time::Instant::now();
         while start.elapsed() < timeout {
             let remaining = timeout.saturating_sub(start.elapsed());
@@ -183,14 +187,18 @@ impl TarkikSseStream {
                     if ev.event.as_deref() == Some(expected_event) {
                         if let Some(data_str) = ev.data {
                             let json_val: serde_json::Value = serde_json::from_str(&data_str)
-                                .map_err(|e| format!("Invalid JSON in SSE data {:?}: {e}", data_str))?;
+                                .map_err(|e| {
+                                    format!("Invalid JSON in SSE data {:?}: {e}", data_str)
+                                })?;
                             return Ok(json_val);
                         }
                         return Ok(serde_json::json!({}));
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return Err("SSE channel disconnected".to_string()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("SSE channel disconnected".to_string())
+                }
             }
         }
         Err(format!("Timed out waiting for event '{expected_event}'"))
@@ -208,7 +216,9 @@ impl TarkikSseStream {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return Err("SSE channel disconnected".to_string()),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("SSE channel disconnected".to_string())
+                }
             }
         }
         Err("Timed out waiting for SSE ping keepalive".to_string())

@@ -133,8 +133,7 @@ impl PyTarkikEngine {
                 for f in &summary.files {
                     for sym_span in &f.semantic.symbols {
                         if let Some(record) = pipeline.symbol_table().get(sym_span.id) {
-                            let name =
-                                pipeline.interner().resolve(record.name).unwrap_or_default();
+                            let name = pipeline.interner().resolve(record.name).unwrap_or_default();
                             let qname = pipeline
                                 .interner()
                                 .resolve(record.qualified_name)

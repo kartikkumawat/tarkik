@@ -440,7 +440,40 @@ fn detect_total_ram_mb() -> u64 {
         0
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        extern "C" {
+            fn sysctlbyname(
+                name: *const c_char,
+                oldp: *mut c_void,
+                oldlenp: *mut usize,
+                newp: *mut c_void,
+                newlen: usize,
+            ) -> c_int;
+        }
+        let mut memsize: u64 = 0;
+        let mut len: usize = std::mem::size_of::<u64>();
+        let name = b"hw.memsize\0";
+        // SAFETY: `name` is NUL-terminated, `memsize` is a stack `u64`, and `len` is initialized
+        // to `size_of::<u64>()` so `sysctlbyname` writes at most 8 bytes into `memsize`.
+        #[allow(unsafe_code)]
+        let rc = unsafe {
+            sysctlbyname(
+                name.as_ptr().cast::<c_char>(),
+                (&mut memsize as *mut u64).cast::<c_void>(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && len == std::mem::size_of::<u64>() {
+            return memsize / (1024 * 1024);
+        }
+        0
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         0
     }
@@ -527,14 +560,15 @@ pub fn sample_process_metrics() -> ProcessMetricsSnapshot {
     }
 
     #[cfg(target_os = "linux")]
-    let statm_rss = fs::read_to_string("/proc/self/statm")
+    let rss_bytes = fs::read_to_string("/proc/self/statm")
         .ok()
-        .and_then(|s| parse_statm_rss_bytes(&s, 4096));
+        .and_then(|s| parse_statm_rss_bytes(&s, 4096))
+        .unwrap_or(current_rss as u64);
     #[cfg(not(target_os = "linux"))]
-    let statm_rss: Option<u64> = None;
+    let rss_bytes = current_rss as u64;
 
     ProcessMetricsSnapshot {
-        rss_bytes: statm_rss.unwrap_or(current_rss as u64),
+        rss_bytes,
         commit_bytes: current_commit as u64,
         page_faults: page_faults as u64,
         user_msecs: user_msecs as u64,

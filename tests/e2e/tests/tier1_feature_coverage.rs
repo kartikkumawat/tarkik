@@ -44,7 +44,10 @@ fn test_cli_t1_03_in_memory_repository_scan() {
     out.assert_stdout_contains("Phase 5 (Storage/WAL):");
     // Ensure in-memory scan didn't create a .tarkik db on disk
     let db_path = fixture.path().join(".tarkik").join("tarkik.db");
-    assert!(!db_path.exists(), "In-memory scan should not create database on disk");
+    assert!(
+        !db_path.exists(),
+        "In-memory scan should not create database on disk"
+    );
 }
 
 #[test]
@@ -55,8 +58,14 @@ fn test_cli_t1_04_persistent_scan() {
     out.assert_success();
     out.assert_stdout_contains("Phase 5 (Storage/WAL):");
     let db_path = fixture.path().join(".tarkik").join("tarkik.db");
-    assert!(db_path.exists(), "Persistent scan must create SQLite database at .tarkik/tarkik.db");
-    assert!(fs::metadata(&db_path).unwrap().len() > 0, "Database must not be empty");
+    assert!(
+        db_path.exists(),
+        "Persistent scan must create SQLite database at .tarkik/tarkik.db"
+    );
+    assert!(
+        fs::metadata(&db_path).unwrap().len() > 0,
+        "Database must not be empty"
+    );
 }
 
 #[test]
@@ -86,7 +95,12 @@ fn test_cli_t1_06_json_code_audit() {
 fn test_cli_t1_07_production_only_audit() {
     let fixture = FixtureRepo::rust_microservice();
     let runner = TarkikCliRunner::new();
-    let out = runner.run(["audit", fixture.path().to_str().unwrap(), "--no-tests", "--json"]);
+    let out = runner.run([
+        "audit",
+        fixture.path().to_str().unwrap(),
+        "--no-tests",
+        "--json",
+    ]);
     out.assert_success();
     let val: serde_json::Value = out.json().expect("audit must return valid JSON");
     let suggestions = val["suggestions"].as_array().expect("suggestions array");
@@ -101,7 +115,13 @@ fn test_cli_t1_07_production_only_audit() {
 fn test_cli_t1_08_severity_filtered_audit() {
     let fixture = FixtureRepo::minimal_python();
     let runner = TarkikCliRunner::new();
-    let out = runner.run(["audit", fixture.path().to_str().unwrap(), "--min-severity", "warning", "--json"]);
+    let out = runner.run([
+        "audit",
+        fixture.path().to_str().unwrap(),
+        "--min-severity",
+        "warning",
+        "--json",
+    ]);
     out.assert_success();
     let val: serde_json::Value = out.json().expect("audit must return valid JSON");
     let suggestions = val["suggestions"].as_array().expect("suggestions array");
@@ -147,8 +167,14 @@ fn test_cli_t1_11_standalone_html_export() {
     out.assert_success();
     assert!(out_html.exists(), "HTML export file must be written");
     let content = fs::read_to_string(&out_html).unwrap();
-    assert!(content.contains("<!DOCTYPE html>"), "Export must contain HTML markup");
-    assert!(content.len() > 1000, "Export HTML must be non-empty and rich");
+    assert!(
+        content.contains("<!DOCTYPE html>"),
+        "Export must contain HTML markup"
+    );
+    assert!(
+        content.len() > 1000,
+        "Export HTML must be non-empty and rich"
+    );
 }
 
 #[test]
@@ -165,7 +191,10 @@ fn test_cli_t1_12_markdown_doc_export() {
     out.assert_success();
     assert!(out_md.exists(), "Markdown export file must be written");
     let content = fs::read_to_string(&out_md).unwrap();
-    assert!(content.contains("# "), "Markdown export must contain top-level headers");
+    assert!(
+        content.contains("# "),
+        "Markdown export must contain top-level headers"
+    );
 }
 
 #[test]
@@ -210,7 +239,9 @@ fn test_mcp_t1_02_session_activation_notification() {
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
     // notifications/initialized must be accepted cleanly without sending a response
-    client.notifications_initialized().expect("notify initialized");
+    client
+        .notifications_initialized()
+        .expect("notify initialized");
     // Send ping to ensure server remains healthy and responsive
     let ping_resp = client.ping().expect("ping");
     assert!(ping_resp["result"].is_object());
@@ -234,7 +265,10 @@ fn test_mcp_t1_04_clean_eof_shutdown() {
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
     let status = client.close_stdin_and_wait().expect("wait on EOF");
-    assert!(status.success(), "Server should exit with status 0 upon EOF");
+    assert!(
+        status.success(),
+        "Server should exit with status 0 upon EOF"
+    );
 }
 
 #[test]
@@ -265,7 +299,9 @@ fn test_mcp_t1_06_tool_get_project_overview() {
     let fixture = FixtureRepo::minimal_python();
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
-    let resp = client.tools_call("get_project_overview", serde_json::json!({})).expect("call");
+    let resp = client
+        .tools_call("get_project_overview", serde_json::json!({}))
+        .expect("call");
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
     assert!(val["source_files_analyzed"].as_u64().unwrap_or(0) >= 2);
@@ -295,7 +331,10 @@ fn test_mcp_t1_08_tool_get_file_context() {
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
     let resp = client
-        .tools_call("get_file_context", serde_json::json!({ "file_path": "main.py" }))
+        .tools_call(
+            "get_file_context",
+            serde_json::json!({ "file_path": "main.py" }),
+        )
         .expect("call");
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
@@ -310,7 +349,10 @@ fn test_mcp_t1_09_tool_get_function_context() {
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
     let resp = client
-        .tools_call("get_function_context", serde_json::json!({ "symbol_name": "greet" }))
+        .tools_call(
+            "get_function_context",
+            serde_json::json!({ "symbol_name": "greet" }),
+        )
         .expect("call");
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
@@ -344,7 +386,10 @@ fn test_mcp_t1_11_tool_get_dependencies() {
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
     let resp = client
-        .tools_call("get_dependencies", serde_json::json!({ "symbol_name": "greet" }))
+        .tools_call(
+            "get_dependencies",
+            serde_json::json!({ "symbol_name": "greet" }),
+        )
         .expect("call");
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
@@ -367,7 +412,10 @@ fn test_mcp_t1_12_tool_get_source_code() {
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
     assert_eq!(val["file_path"].as_str(), Some("main.py"));
-    assert!(val["content_hash"].as_str().is_some(), "Must return BLAKE3 hash");
+    assert!(
+        val["content_hash"].as_str().is_some(),
+        "Must return BLAKE3 hash"
+    );
     assert!(val["source"].as_str().unwrap().contains("def greet"));
     client.kill();
 }
@@ -377,7 +425,9 @@ fn test_mcp_t1_13_tool_get_analysis_status() {
     let fixture = FixtureRepo::minimal_python();
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
-    let resp = client.tools_call("get_analysis_status", serde_json::json!({})).expect("call");
+    let resp = client
+        .tools_call("get_analysis_status", serde_json::json!({}))
+        .expect("call");
     let text = resp["result"]["content"][0]["text"].as_str().expect("text");
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
     assert_eq!(val["revision"].as_str(), Some("HEAD"));
@@ -418,7 +468,9 @@ fn test_mcp_t1_15_tool_grep_source() {
     let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
     assert!(val["total_matches"].as_u64().unwrap_or(0) >= 2);
     let matches = val["matches"].as_array().expect("matches array");
-    assert!(matches.iter().any(|m| m["matched_text"].as_str().unwrap().contains("greet")));
+    assert!(matches
+        .iter()
+        .any(|m| m["matched_text"].as_str().unwrap().contains("greet")));
     client.kill();
 }
 
@@ -481,8 +533,16 @@ fn test_http_t1_02_blake3_etag_conditional_caching() {
     let cached = client
         .get_with_header("/index.html", "if-none-match", etag)
         .expect("get with etag");
-    assert_eq!(cached.status(), 304, "Matching ETag must return 304 Not Modified");
-    assert_eq!(cached.bytes().unwrap().len(), 0, "304 response body must be empty");
+    assert_eq!(
+        cached.status(),
+        304,
+        "Matching ETag must return 304 Not Modified"
+    );
+    assert_eq!(
+        cached.bytes().unwrap().len(),
+        0,
+        "304 response body must be empty"
+    );
 
     server.stop();
 }
@@ -530,7 +590,11 @@ fn test_http_t1_05_overview_endpoint() {
     let val: serde_json::Value = client.get_json("/api/overview").expect("overview");
     assert!(val["total_files"].as_u64().unwrap_or(0) >= 3);
     assert!(val["total_symbols"].as_u64().unwrap_or(0) > 0);
-    assert!(val["languages"].as_array().unwrap().iter().any(|l| l["language"] == "Python"));
+    assert!(val["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["language"] == "Python"));
 
     server.stop();
 }
@@ -576,7 +640,9 @@ fn test_http_t1_08_critical_path_endpoint() {
     let server = ExplorerServer::start(engine, 0).expect("server start");
     let client = TarkikHttpClient::new(server.local_addr().port());
 
-    let val: serde_json::Value = client.get_json("/api/workflow/critical-path").expect("critical-path");
+    let val: serde_json::Value = client
+        .get_json("/api/workflow/critical-path")
+        .expect("critical-path");
     assert!(val["path_node_ids"].is_array());
     assert!(val["steps"].is_array());
 
@@ -606,8 +672,14 @@ fn test_http_t1_10_relational_schemas_endpoint() {
 
     let val: serde_json::Value = client.get_json("/api/schemas").expect("schemas");
     let schemas = val["schemas"].as_array().expect("schemas array");
-    assert!(!schemas.is_empty(), "Must discover schemas from models.py / schema.sql");
-    let names: Vec<&str> = schemas.iter().map(|s| s["table_name"].as_str().unwrap_or("")).collect();
+    assert!(
+        !schemas.is_empty(),
+        "Must discover schemas from models.py / schema.sql"
+    );
+    let names: Vec<&str> = schemas
+        .iter()
+        .map(|s| s["table_name"].as_str().unwrap_or(""))
+        .collect();
     assert!(names.contains(&"users") || names.contains(&"orders"));
 
     server.stop();
@@ -637,11 +709,23 @@ fn test_http_t1_12_standalone_exports() {
 
     let r_html = client.get("/api/export").expect("export html");
     assert_eq!(r_html.status(), 200);
-    assert!(r_html.headers().get("content-disposition").unwrap().to_str().unwrap().contains("attachment"));
+    assert!(r_html
+        .headers()
+        .get("content-disposition")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("attachment"));
 
     let r_md = client.get("/api/export-md").expect("export md");
     assert_eq!(r_md.status(), 200);
-    assert!(r_md.headers().get("content-disposition").unwrap().to_str().unwrap().contains("attachment"));
+    assert!(r_md
+        .headers()
+        .get("content-disposition")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("attachment"));
 
     server.stop();
 }
@@ -653,8 +737,13 @@ fn test_http_t1_13_sse_stream_ready_event() {
     let server = ExplorerServer::start(engine, 0).expect("server start");
     let sse = TarkikSseStream::connect(server.local_addr().port()).expect("connect sse");
 
-    let val = sse.expect_event("ready", Duration::from_secs(5)).expect("await ready event");
-    assert!(val["revision"].is_number(), "Initial SSE ready event revision must be a number");
+    let val = sse
+        .expect_event("ready", Duration::from_secs(5))
+        .expect("await ready event");
+    assert!(
+        val["revision"].is_number(),
+        "Initial SSE ready event revision must be a number"
+    );
 
     drop(sse);
     server.stop();
