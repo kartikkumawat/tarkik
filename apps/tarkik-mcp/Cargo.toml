@@ -38,7 +38,7 @@ tokio-util = { workspace = true, optional = true }
 
 [features]
 default = []
-async-server = ["dep:tokio", "dep:tokio-util"]
+async-server = ["dep:tokio", "dep:tokio-util", "tarkik-core/async-runtime"]
 
 [dev-dependencies]
 tempfile.workspace = true

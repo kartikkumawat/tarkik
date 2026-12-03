@@ -11,6 +11,7 @@ description = "Fundamental data types, identifiers, context levels, and invarian
 [features]
 default = []
 verify = ["dep:minisign-verify", "dep:sha2"]
+async-runtime = ["dep:tokio"]
 
 [dependencies]
 serde.workspace = true
@@ -20,7 +21,7 @@ smallvec.workspace = true
 blake3.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 libmimalloc-sys.workspace = true
 foldhash.workspace = true
 memmap2.workspace = true

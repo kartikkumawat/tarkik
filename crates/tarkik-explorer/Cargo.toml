@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Real-time Rust-hosted browser workflow explorer, schema inspector, and HTTP/SSE server for Tarkik Engine"
 
 [dependencies]
-tarkik-core.workspace = true
+tarkik-core = { workspace = true, features = ["async-runtime"] }
 tarkik-filesystem.workspace = true
 tarkik-language.workspace = true
 tarkik-parser.workspace = true
