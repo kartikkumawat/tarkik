@@ -16,6 +16,8 @@
 
 /// Semantic analyzer coordinating syntax trees, scopes, and symbols.
 pub mod analyzer;
+/// Config, environment, and deployment parity extraction (`READS_ENV` / `DECLARES_ENV` / `EXPOSES_PORT`).
+pub mod config_parity;
 /// Database schema, ORM model, SQL query, and schema correlation engine.
 pub mod database;
 /// Rich developer details (parameters, defaults, call args, control flow, routes).
@@ -34,6 +36,10 @@ pub mod scope;
 pub mod symbol_table;
 
 pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
+pub use config_parity::{
+    is_config_manifest_path, is_standard_runtime_env, ConfigParityFinding, ConfigParityIndex,
+    ParitySeverity,
+};
 pub use database::{
     correlate_db_operations, extract_file_database_artifacts, parse_sql_ddl_document, DbOperation,
     DbOperationKind, ExpectedFieldShape, FileDatabaseExtraction, SchemaField, SchemaKind,

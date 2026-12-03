@@ -298,7 +298,7 @@ impl StorageEngine {
     /// # Lock-Order Invariant
     /// Never hold an external `RwLock` (or `Mutex`) across a write/flush wait, as the
     /// writer thread or concurrent readers may contend on shared locks.
-    fn exec_write<F, T>(&self, f: F) -> StorageResult<T>
+    pub(crate) fn exec_write<F, T>(&self, f: F) -> StorageResult<T>
     where
         F: FnOnce(&mut Connection) -> StorageResult<T> + Send + 'static,
         T: Send + 'static,
@@ -339,7 +339,7 @@ impl StorageEngine {
     }
 
     /// Executes a read-only closure against a pooled reader connection (or the writer for in-memory DBs).
-    fn with_reader<F, T>(&self, f: F) -> StorageResult<T>
+    pub(crate) fn with_reader<F, T>(&self, f: F) -> StorageResult<T>
     where
         F: FnOnce(&Connection) -> StorageResult<T> + Send + 'static,
         T: Send + 'static,

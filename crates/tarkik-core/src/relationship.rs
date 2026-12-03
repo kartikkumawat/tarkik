@@ -29,6 +29,12 @@ pub enum RelationshipKind {
     TestedBy = 8,
     /// API routing or handler mapping (`source` route points to `target`).
     RoutesTo = 9,
+    /// Code reads an environment variable (`source` symbol reads `env::KEY`).
+    ReadsEnv = 10,
+    /// Config/deployment manifest declares an environment variable (`source` file declares `env::KEY`).
+    DeclaresEnv = 11,
+    /// Config/deployment manifest or service exposes a network port (`source` exposes `port::PORT`).
+    ExposesPort = 12,
 }
 
 impl RelationshipKind {
@@ -45,6 +51,9 @@ impl RelationshipKind {
             Self::UsesConfiguration => "USES_CONFIGURATION",
             Self::TestedBy => "TESTED_BY",
             Self::RoutesTo => "ROUTES_TO",
+            Self::ReadsEnv => "READS_ENV",
+            Self::DeclaresEnv => "DECLARES_ENV",
+            Self::ExposesPort => "EXPOSES_PORT",
         }
     }
 }

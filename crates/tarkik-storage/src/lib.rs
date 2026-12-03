@@ -19,6 +19,7 @@ pub mod compression;
 pub mod db;
 pub mod delta;
 pub mod error;
+pub mod git_churn;
 pub mod quota;
 pub mod schema;
 pub mod snapshot;
@@ -27,6 +28,7 @@ pub use cas::ContentAddressedStore;
 pub use db::{nocase_upper_bound, FtsSymbolHit, StorageEngine};
 pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
+pub use git_churn::{sync_git_history_incremental, CoChangeHit, GitChurnSyncReport};
 pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
 pub use snapshot::{
     DerivedSnapshotCache, DerivedSnapshotHeader, MappedSnapshot, SnapshotEngine, SnapshotMetadata,
