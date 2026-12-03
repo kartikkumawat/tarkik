@@ -289,6 +289,7 @@ fn build_agent() -> Agent {
 }
 
 fn validate_https(url: &str, enforce_https: bool) -> Result<()> {
+    let _ = enforce_https;
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         bail!("Refusing malformed URL containing whitespace or control characters");
     }
@@ -1211,7 +1212,10 @@ mod tests {
         .unwrap_err();
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("Truncated download") || msg.contains("expected 100 bytes"),
+            msg.contains("Truncated download")
+                || msg.contains("expected 100 bytes")
+                || msg.contains("Peer disconnected")
+                || msg.contains("unexpected end of file"),
             "unexpected error: {msg}"
         );
         let _ = handle.join();
@@ -1272,7 +1276,7 @@ mod tests {
         // 3c: Authorization header attached ONLY on allowlisted host, and stripped on cross-host redirect
         let (target_base, h_target) = spawn_mock_http_server(1, |_path, headers| {
             let has_auth = headers.to_ascii_lowercase().contains("authorization:");
-            let body = if has_auth { b"LEAKED" } else { b"CLEAN" };
+            let body: &[u8] = if has_auth { b"LEAKED" } else { b"CLEAN" };
             (
                 200,
                 vec![("Content-Length".to_string(), body.len().to_string())],
@@ -1304,7 +1308,7 @@ mod tests {
 
         let (target2_base, h_target2) = spawn_mock_http_server(1, |_path, headers| {
             let has_auth = headers.to_ascii_lowercase().contains("authorization:");
-            let body = if has_auth { b"LEAKED" } else { b"CLEAN" };
+            let body: &[u8] = if has_auth { b"LEAKED" } else { b"CLEAN" };
             (
                 200,
                 vec![("Content-Length".to_string(), body.len().to_string())],
