@@ -23,6 +23,7 @@ pub mod git_churn;
 pub mod quota;
 pub mod schema;
 pub mod snapshot;
+pub mod spec_gate;
 
 pub use cas::ContentAddressedStore;
 pub use db::{nocase_upper_bound, FtsSymbolHit, StorageEngine};
@@ -33,4 +34,8 @@ pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQu
 pub use snapshot::{
     DerivedSnapshotCache, DerivedSnapshotHeader, MappedSnapshot, SnapshotEngine, SnapshotMetadata,
     DERIVED_SCHEMA_HASH,
+};
+pub use spec_gate::{
+    compute_workspace_diff_hash, normalize_rel_path, SpecBoundaryViolation, SpecCheck,
+    SpecCheckRun, SpecConfig, SpecViolationKind,
 };

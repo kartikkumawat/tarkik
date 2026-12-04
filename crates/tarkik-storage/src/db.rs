@@ -1113,6 +1113,59 @@ impl StorageEngine {
             Ok(count as usize)
         })
     }
+
+    // --- Spec Check Attestation Runs ---
+
+    /// Records or updates an acceptance check execution result for `diff_hash`.
+    pub fn record_spec_check_run(
+        &self,
+        diff_hash: &str,
+        check_name: &str,
+        exit_code: i32,
+        timestamp_unix: i64,
+    ) -> StorageResult<()> {
+        let diff_hash = diff_hash.to_string();
+        let check_name = check_name.to_string();
+        self.exec_write(move |conn| {
+            conn.execute(
+                "INSERT INTO spec_check_runs (diff_hash, check_name, exit_code, timestamp_unix) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(diff_hash, check_name) DO UPDATE SET \
+                     exit_code = excluded.exit_code, \
+                     timestamp_unix = excluded.timestamp_unix",
+                params![diff_hash, check_name, exit_code, timestamp_unix],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Queries all recorded acceptance check runs for `diff_hash` (read-only).
+    pub fn get_spec_check_runs(
+        &self,
+        diff_hash: &str,
+    ) -> StorageResult<Vec<crate::spec_gate::SpecCheckRun>> {
+        let diff_hash = diff_hash.to_string();
+        self.with_reader(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT diff_hash, check_name, exit_code, timestamp_unix \
+                 FROM spec_check_runs WHERE diff_hash = ?1 \
+                 ORDER BY check_name ASC",
+            )?;
+            let rows = stmt.query_map([&diff_hash], |r| {
+                Ok(crate::spec_gate::SpecCheckRun {
+                    diff_hash: r.get(0)?,
+                    check_name: r.get(1)?,
+                    exit_code: r.get(2)?,
+                    timestamp_unix: r.get(3)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
 }
 
 #[cfg(test)]

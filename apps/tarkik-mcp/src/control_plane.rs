@@ -15,6 +15,7 @@ use tarkik_analyzer::{scan_security_rules, SecurityFinding, SecuritySeverity};
 use tarkik_core::{FileId, SymbolId};
 use tarkik_impact::{build_review_pack, collect_p2p_regression_tests, evaluate_escalation};
 use tarkik_semantic::is_config_manifest_path;
+use tarkik_storage::{compute_workspace_diff_hash, SpecConfig};
 
 use crate::security::{
     redact_secrets, strip_invisible_unicode, validate_workspace_path, AccessMode,
@@ -430,6 +431,36 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
     let modified_files = detect_modified_files_in_process(state, explicit_paths.as_deref());
     let modified_set: HashSet<String> = modified_files.iter().cloned().collect();
 
+    // Spec Gate (v2.2): fail immediately if .tarkik/spec.toml boundary rules are violated
+    let spec_config = match SpecConfig::load_from_repo(&state.root_path) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return Ok(CallToolResult::error(format!(
+                "Failed to parse .tarkik/spec.toml: {e}"
+            )));
+        }
+    };
+    if let Some(ref spec) = spec_config {
+        let spec_violations = spec.validate_changed_paths(&modified_files);
+        if !spec_violations.is_empty() {
+            let consecutive = state
+                .consecutive_hard_failures
+                .fetch_add(1, Ordering::Relaxed)
+                + 1;
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            return Ok(CallToolResult::json(&json!({
+                "mode": mode,
+                "passed": false,
+                "elapsed_ms": format!("{elapsed_ms:.2}"),
+                "modified_files": modified_files,
+                "hard_errors": spec_violations.len(),
+                "spec_violations": spec_violations,
+                "requires_human_checkpoint": consecutive >= state.policy.max_consecutive_hard_failures,
+                "consecutive_hard_failures": consecutive,
+            }))?);
+        }
+    }
+
     let mut security_findings: Vec<SecurityFinding> = Vec::new();
     for rel in &modified_files {
         if let Ok(full) = validate_workspace_path(&state.root_path, rel, AccessMode::Read) {
@@ -506,6 +537,24 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         &state.policy,
     );
 
+    // Spec Gate (v2.2): check read-only spec_check_runs attestation for current workspace diff_hash
+    let (diff_hash, checks_stale) = if let Some(ref spec) = spec_config {
+        if spec.acceptance_checks.is_empty() {
+            (None, false)
+        } else {
+            let hash = compute_workspace_diff_hash(&state.root_path)?;
+            let runs = state.storage.get_spec_check_runs(&hash).unwrap_or_default();
+            let stale = spec.acceptance_checks.iter().any(|check| {
+                !runs
+                    .iter()
+                    .any(|r| r.check_name == check.name && r.exit_code == 0)
+            });
+            (Some(hash), stale)
+        }
+    } else {
+        (None, false)
+    };
+
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     if mode == "review" {
@@ -521,30 +570,46 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             consecutive,
             &state.policy,
         );
-        return Ok(CallToolResult::json(&json!({
+        let mut resp = json!({
             "mode": "review",
             "elapsed_ms": format!("{elapsed_ms:.2}"),
             "hard_errors": hard_errors,
             "security_findings": security_findings,
             "config_parity_findings": parity_findings,
+            "checks_stale": checks_stale,
             "review_pack": pack,
             "markdown": pack.to_markdown(),
-        }))?);
+        });
+        if let Some(ref h) = diff_hash {
+            resp["diff_hash"] = json!(h);
+        }
+        if checks_stale {
+            resp["recommended_command"] = json!("tarkik check-spec");
+        }
+        return Ok(CallToolResult::json(&resp)?);
     }
 
-    Ok(CallToolResult::json(&json!({
+    let mut resp = json!({
         "mode": "verify",
         "elapsed_ms": format!("{elapsed_ms:.2}"),
         "modified_files": modified_files,
         "hard_errors": hard_errors,
         "security_findings": security_findings,
         "config_parity_findings": parity_findings,
+        "checks_stale": checks_stale,
         "p2p_regression_tests": p2p_tests,
         "untouched_coupled_files": untouched_coupled,
         "requires_human_checkpoint": requires_human_checkpoint,
         "escalation_reasons": escalation_reasons,
         "consecutive_hard_failures": consecutive,
-    }))?)
+    });
+    if let Some(ref h) = diff_hash {
+        resp["diff_hash"] = json!(h);
+    }
+    if checks_stale {
+        resp["recommended_command"] = json!("tarkik check-spec");
+    }
+    Ok(CallToolResult::json(&resp)?)
 }
 
 /// Emits a compact (`<= 600` tokens) priority-truncated session handoff snapshot.
@@ -557,6 +622,36 @@ pub fn handle_export_handoff(state: &McpState, args: &Value) -> Result<CallToolR
         });
     let modified_files = detect_modified_files_in_process(state, explicit_paths.as_deref());
     let modified_set: HashSet<String> = modified_files.iter().cloned().collect();
+
+    // Spec Gate (v2.2): fail immediately if .tarkik/spec.toml boundary rules are violated
+    let spec_config = match SpecConfig::load_from_repo(&state.root_path) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            return Ok(CallToolResult::error(format!(
+                "Failed to parse .tarkik/spec.toml: {e}"
+            )));
+        }
+    };
+    if let Some(ref spec) = spec_config {
+        let spec_violations = spec.validate_changed_paths(&modified_files);
+        if !spec_violations.is_empty() {
+            let consecutive = state
+                .consecutive_hard_failures
+                .fetch_add(1, Ordering::Relaxed)
+                + 1;
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            return Ok(CallToolResult::json(&json!({
+                "mode": mode,
+                "passed": false,
+                "elapsed_ms": format!("{elapsed_ms:.2}"),
+                "modified_files": modified_files,
+                "hard_errors": spec_violations.len(),
+                "spec_violations": spec_violations,
+                "requires_human_checkpoint": consecutive >= state.policy.max_consecutive_hard_failures,
+                "consecutive_hard_failures": consecutive,
+            }))?);
+        }
+    }
 
     // 1. Hard errors first (capped to top 10)
     let mut hard_errors = Vec::new();

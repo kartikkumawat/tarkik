@@ -141,6 +141,15 @@ CREATE TABLE IF NOT EXISTS co_changes (
     PRIMARY KEY (file_a_id, file_b_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_co_changes_b ON co_changes(file_b_id, file_a_id);
+
+-- Spec check attestation runs keyed by workspace diff hash
+CREATE TABLE IF NOT EXISTS spec_check_runs (
+    diff_hash TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    exit_code INTEGER NOT NULL,
+    timestamp_unix INTEGER NOT NULL,
+    PRIMARY KEY (diff_hash, check_name)
+);
 "#;
 
 /// SQL statements to drop FTS5 sync triggers before bulk symbol ingestion.

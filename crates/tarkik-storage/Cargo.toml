@@ -23,6 +23,8 @@ foldhash.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
+ignore.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 smallvec.workspace = true

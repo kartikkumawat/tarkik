@@ -907,3 +907,143 @@ fn test_v21_readonly_audit_fallback_manifest_hash_and_strict_schema() {
     let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(msg.contains("additionalProperties"));
 }
+
+#[test]
+fn test_v22_verify_diff_enforces_spec_toml_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::create_dir_all(root.join("secrets")).unwrap();
+    std::fs::create_dir_all(root.join(".tarkik")).unwrap();
+
+    std::fs::write(root.join("src/allowed.rs"), "pub fn ok() -> i32 { 1 }\n").unwrap();
+    std::fs::write(root.join("src/other.rs"), "pub fn other() -> i32 { 2 }\n").unwrap();
+    std::fs::write(root.join("secrets/key.rs"), "pub fn k() -> i32 { 3 }\n").unwrap();
+    std::fs::write(
+        root.join("tests/locked_test.rs"),
+        "#[test]\nfn locked() { assert_eq!(1, 1); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".tarkik/spec.toml"),
+        r#"
+allowed_paths = ["src/allowed.rs", "tests/**"]
+forbidden_paths = ["secrets/**"]
+immutable_tests = ["tests/locked_test.rs"]
+"#,
+    )
+    .unwrap();
+
+    let state = McpState::initialize(root, None).unwrap();
+    let server = McpServer::new(state);
+
+    let call_verify = |paths: &[&str]| -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 401,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_diff",
+                "arguments": { "mode": "verify", "paths": paths }
+            }
+        });
+        let resp: Value =
+            serde_json::from_str(&server.handle_line(&req.to_string()).unwrap()).unwrap();
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    // 1. Outside allowed_paths
+    let d1 = call_verify(&["src/other.rs"]);
+    assert_eq!(d1["passed"], false);
+    assert!(d1["hard_errors"].as_u64().unwrap() >= 1);
+    assert_eq!(d1["spec_violations"][0]["kind"], "outside_allowed_paths");
+
+    // 2. Inside forbidden_paths
+    let d2 = call_verify(&["secrets/key.rs"]);
+    assert_eq!(d2["passed"], false);
+    assert!(d2["spec_violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["kind"] == "forbidden_path"));
+
+    // 3. Touching immutable_tests
+    let d3 = call_verify(&["tests/locked_test.rs"]);
+    assert_eq!(d3["passed"], false);
+    assert!(d3["spec_violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["kind"] == "immutable_test_modified"));
+
+    // 4. Allowed file passes boundary gate
+    let d4 = call_verify(&["src/allowed.rs"]);
+    assert_eq!(d4["hard_errors"], 0);
+    assert!(d4.get("spec_violations").is_none());
+}
+
+#[test]
+fn test_v22_verify_diff_spec_check_runs_and_stale_after_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join(".tarkik")).unwrap();
+
+    std::fs::write(root.join("src/lib.rs"), "pub fn val() -> i32 { 1 }\n").unwrap();
+    std::fs::write(
+        root.join(".tarkik/spec.toml"),
+        r#"
+allowed_paths = ["src/**"]
+
+[[acceptance_checks]]
+name = "unit_tests"
+cmd = ["cargo", "test", "--offline"]
+"#,
+    )
+    .unwrap();
+
+    let db_path = root.join(".tarkik").join("tarkik.db");
+    let state = McpState::initialize(root, Some(&db_path)).unwrap();
+    let server = McpServer::new(state);
+
+    let call_verify = || -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 402,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_diff",
+                "arguments": { "mode": "verify", "paths": ["src/lib.rs"] }
+            }
+        });
+        let resp: Value =
+            serde_json::from_str(&server.handle_line(&req.to_string()).unwrap()).unwrap();
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    // 1. Before any attestation -> checks_stale: true + recommended_command
+    let before = call_verify();
+    assert_eq!(before["checks_stale"], true);
+    assert_eq!(before["recommended_command"], "tarkik check-spec");
+    let diff_hash = before["diff_hash"].as_str().unwrap().to_string();
+    assert_eq!(diff_hash.len(), 64);
+
+    // 2. Record passing attestation for current diff_hash -> checks_stale: false
+    let storage = tarkik_storage::StorageEngine::open(&db_path).unwrap();
+    storage
+        .record_spec_check_run(&diff_hash, "unit_tests", 0, 1_700_000_000)
+        .unwrap();
+    drop(storage);
+
+    let attested = call_verify();
+    assert_eq!(attested["checks_stale"], false);
+    assert!(attested.get("recommended_command").is_none());
+
+    // 3. Edit a file after attestation -> diff_hash changes -> checks_stale: true again
+    std::fs::write(root.join("src/lib.rs"), "pub fn val() -> i32 { 2 }\n").unwrap();
+    let after_edit = call_verify();
+    assert_eq!(after_edit["checks_stale"], true);
+    assert_eq!(after_edit["recommended_command"], "tarkik check-spec");
+    assert_ne!(after_edit["diff_hash"].as_str().unwrap(), diff_hash);
+}

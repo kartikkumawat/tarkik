@@ -17,6 +17,10 @@ pub enum StorageError {
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
+    /// TOML deserialization failure.
+    #[error("TOML parse error: {0}")]
+    Toml(#[from] toml::de::Error),
+
     /// Zstandard compression or decompression failure.
     #[error("Compression error: {0}")]
     Compression(String),
