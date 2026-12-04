@@ -404,7 +404,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release tarkik CLI and tarkik-explorer
-        run: cargo build --release -p tarkik-cli -p tarkik-explorer --bin tarkik-explorer
+        shell: bash
+        run: |
+          cargo build --release -p tarkik-cli
+          cargo build --release -p tarkik-explorer --bin tarkik-explorer
 
       - name: Clone & benchmark real-world public repositories
         shell: python
