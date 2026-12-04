@@ -357,17 +357,17 @@ jobs:
           TARKIK_MINISIGN_KEY_PASSWORD: ${{ secrets.TARKIK_MINISIGN_KEY_PASSWORD }}
           RELEASE_PUBKEY: ${{ vars.TARKIK_MINISIGN_PUBLIC_KEY }}
         run: |
+          if [ -z "${TARKIK_MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::warning::TARKIK_MINISIGN_SECRET_KEY secret is not set; skipping Minisign signing."
+            exit 0
+          fi
+
           TAG="${GITHUB_REF_NAME}"
           TRUSTED_COMMENT="tarkik:v${TAG#v}"
 
           if ! command -v minisign >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq minisign
-          fi
-
-          if [ -z "${TARKIK_MINISIGN_SECRET_KEY:-}" ]; then
-            echo "ERROR: TARKIK_MINISIGN_SECRET_KEY secret is not set" >&2
-            exit 1
           fi
 
           KEY_FILE="${RUNNER_TEMP}/tarkik-minisign.key"
