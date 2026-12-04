@@ -94,7 +94,7 @@ fn test_e2e_t4_04_ai_assistant_mcp_workload_flow() {
 
     // Step 2: Tools list
     let list_resp = client.tools_list().expect("tools_list");
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 13);
 
     // Step 3: Get project overview (Level 1)
     let ov_resp = client
