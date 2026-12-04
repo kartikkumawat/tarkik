@@ -25,6 +25,7 @@ tarkik-analyzer.workspace = true
 tarkik-mcp = { workspace = true, default-features = false }
 tarkik-explorer = { workspace = true, optional = true }
 serde_json.workspace = true
+quick-xml = { workspace = true }
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -1,4 +1,6 @@
+mod diagnose;
 mod installer;
+mod spec_check;
 
 use anyhow::{bail, Context, Result};
 use std::env;
@@ -83,6 +85,14 @@ enum CliAction {
     },
     LangList,
     Update(installer::UpdateOptions),
+    DiagnoseTrace {
+        trace_path: PathBuf,
+        repo_dir: Option<PathBuf>,
+    },
+    CheckSpec {
+        repo_dir: Option<PathBuf>,
+        yes: bool,
+    },
 }
 
 fn parse_severity(s: &str) -> Result<DiagnosticSeverity> {
@@ -458,6 +468,61 @@ where
         });
     }
 
+    if iter.peek().map(String::as_str) == Some("diagnose-trace") {
+        let _ = iter.next();
+        let mut trace_path: Option<PathBuf> = None;
+        let mut repo_dir: Option<PathBuf> = None;
+        for arg in iter.by_ref() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+            }
+            if trace_path.is_none() {
+                trace_path = Some(PathBuf::from(arg));
+            } else if repo_dir.is_none() {
+                repo_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage.");
+            }
+        }
+        let trace_path = trace_path.ok_or_else(|| {
+            anyhow::anyhow!("Missing <TRACE_OR_LOG_PATH>. Usage: tarkik diagnose-trace <TRACE_OR_LOG_PATH> [REPO]")
+        })?;
+        return Ok(CliAction::DiagnoseTrace {
+            trace_path,
+            repo_dir,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("check-spec") {
+        let _ = iter.next();
+        let mut repo_dir: Option<PathBuf> = None;
+        let mut yes = false;
+        for arg in iter.by_ref() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(CliAction::Help),
+                "-V" | "--version" => return Ok(CliAction::Version),
+                "--yes" | "-y" => yes = true,
+                _ if arg.starts_with('-') => {
+                    bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                }
+                _ => {
+                    if repo_dir.is_none() {
+                        repo_dir = Some(PathBuf::from(arg));
+                    } else {
+                        bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage.");
+                    }
+                }
+            }
+        }
+        return Ok(CliAction::CheckSpec { repo_dir, yes });
+    }
+
     if iter.peek().map(String::as_str) == Some("review-pack") {
         let _ = iter.next();
         let mut target_dir: Option<PathBuf> = None;
@@ -720,6 +785,8 @@ USAGE:
   tarkik update [--check] [--yes] [--version <VER> [--allow-downgrade]] [--force]
   tarkik profile-report [--log <PATH>]
   tarkik telemetry dump [--top-slow] [--top-mem] [--file <PATH>]
+  tarkik diagnose-trace <TRACE_OR_LOG_PATH> [REPO]
+  tarkik check-spec [REPO] [--yes]
   tarkik --help | -h
   tarkik --version | -V
 
@@ -1425,6 +1492,13 @@ fn main() -> Result<()> {
         }
         CliAction::LangList => run_lang_list(),
         CliAction::Update(opts) => installer::run_update(opts),
+        CliAction::DiagnoseTrace {
+            trace_path,
+            repo_dir,
+        } => diagnose::run_diagnose_trace(&trace_path, repo_dir.as_deref()),
+        CliAction::CheckSpec { repo_dir, yes } => {
+            spec_check::run_check_spec(repo_dir.as_deref(), yes)
+        }
         CliAction::ProfileReport { log_path } => run_profile_report(log_path),
         CliAction::TelemetryDump {
             file_path,
@@ -2617,6 +2691,22 @@ mod tests {
                 allow_downgrade: true,
                 force: true,
             })
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "diagnose-trace", "trace.ndjson", "."])).unwrap(),
+            CliAction::DiagnoseTrace {
+                trace_path: PathBuf::from("trace.ndjson"),
+                repo_dir: Some(PathBuf::from(".")),
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "check-spec", "./repo", "--yes"])).unwrap(),
+            CliAction::CheckSpec {
+                repo_dir: Some(PathBuf::from("./repo")),
+                yes: true,
+            }
         );
     }
 }
