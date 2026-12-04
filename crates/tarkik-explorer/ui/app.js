@@ -2858,7 +2858,7 @@
     const detailsMap = SNAPSHOT.symbolDetails || {};
     const schemas = (SNAPSHOT.schemas && SNAPSHOT.schemas.schemas) || [];
     const lines = [];
-    const cell = (v) => String(v ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+    const cell = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
     lines.push(`# ${ov.repo_name || 'Repository'} — Technical & Workflow Documentation`);
     lines.push('');
     lines.push(`> Revision \`r${ov.revision || 1}\` • Offline Snapshot Export`);
