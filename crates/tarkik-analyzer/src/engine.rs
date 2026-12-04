@@ -12,14 +12,20 @@ use tarkik_filesystem::{validate_repo_path, ContentHasher, RepositoryScanner};
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tarkik_parser::ParserPool;
 
+use crate::sql_analyzer::{DdlCatalog, SqlAnalyzer, SqlCallGraph, SqlFinding};
 use crate::types::{AnalysisReport, OptimizationSuggestion};
 use crate::visitor::AstOptimizationVisitor;
 
-/// High-performance static code analysis engine implementing the 12 compiler optimization rules.
+/// Type alias for [`StaticAnalyzer`] exposed as `AnalyzerEngine`.
+pub type AnalyzerEngine = StaticAnalyzer;
+
+/// High-performance static code analysis engine implementing the 12 compiler optimization rules
+/// and Schema-Aware Static SQL Analysis (`SQL-01..SQL-04`).
 pub struct StaticAnalyzer {
     registry: Arc<LanguageRegistry>,
     pool: Arc<ParserPool>,
     recursive_cycle_symbols: HashSet<String>,
+    sql_analyzer: SqlAnalyzer,
 }
 
 impl Default for StaticAnalyzer {
@@ -37,7 +43,19 @@ impl StaticAnalyzer {
             registry,
             pool,
             recursive_cycle_symbols: HashSet::new(),
+            sql_analyzer: SqlAnalyzer::new(),
         }
+    }
+
+    /// Configures a pre-built [`DdlCatalog`] for schema-aware SQL analysis (`SQL-01`, `SQL-04`).
+    pub fn with_ddl_catalog(mut self, catalog: DdlCatalog) -> Self {
+        self.sql_analyzer = SqlAnalyzer::with_catalog(catalog);
+        self
+    }
+
+    /// Returns a reference to the configured [`SqlAnalyzer`].
+    pub fn sql_analyzer(&self) -> &SqlAnalyzer {
+        &self.sql_analyzer
     }
 
     /// Returns a reference to the active language registry.
@@ -55,8 +73,34 @@ impl StaticAnalyzer {
         self
     }
 
+    /// Analyzes a single in-memory `.sql` file against the configured [`DdlCatalog`].
+    pub fn analyze_sql_source(&self, relative_path: &str, sql_source: &str) -> Vec<SqlFinding> {
+        self.sql_analyzer
+            .analyze_sql_file(relative_path, sql_source)
+    }
+
+    /// Analyzes embedded SQL and 1-hop N+1 loop calls in a Rust or Python source file.
+    pub fn analyze_sql_in_code(
+        &self,
+        relative_path: &str,
+        source: &str,
+        call_graph: Option<&SqlCallGraph<'_>>,
+    ) -> Vec<SqlFinding> {
+        self.sql_analyzer
+            .analyze_code_file(&self.pool, relative_path, source, call_graph)
+    }
+
     /// Analyzes a single in-memory source string with parser reuse from the thread-safe pool.
     pub fn analyze_source(&self, relative_path: &str, source: &str) -> Vec<OptimizationSuggestion> {
+        if relative_path.to_ascii_lowercase().ends_with(".sql") {
+            return self
+                .sql_analyzer
+                .analyze_sql_file(relative_path, source)
+                .into_iter()
+                .map(|f| f.to_optimization_suggestion())
+                .collect();
+        }
+
         let path = Path::new(relative_path);
         let lang = match SupportedLanguage::from_path(path) {
             Some(l) => l,
@@ -74,7 +118,16 @@ impl StaticAnalyzer {
             &self.recursive_cycle_symbols,
         );
         visitor.visit_node(parse_result.tree.root_node());
-        visitor.finish()
+        let mut suggestions = visitor.finish();
+
+        for sql_finding in
+            self.sql_analyzer
+                .analyze_code_file(&self.pool, relative_path, source, None)
+        {
+            suggestions.push(sql_finding.to_optimization_suggestion());
+        }
+
+        suggestions
     }
 
     /// Analyzes an entire repository directory on disk in parallel across CPU cores.
@@ -89,28 +142,71 @@ impl StaticAnalyzer {
             suggestions: Vec<OptimizationSuggestion>,
         }
 
-        // Single-pass parallel scan + parse + AST analysis: each worker reads a file once
-        // into its thread-local Vec<u8> scratch buffer and passes &[u8] directly.
+        // Collect .sql files first when building the repository DDL catalog automatically.
         let scanner = RepositoryScanner::new();
-        let results_mutex = Mutex::new(Vec::<FileAnalysis>::new());
+        let sql_files_mutex = Mutex::new(Vec::<(String, String)>::new());
+        let code_files_mutex = Mutex::new(Vec::<(String, String)>::new());
+
         scanner.scan_and_process_streaming(&canonical_root, |file, bytes| {
-            if SupportedLanguage::from_path(Path::new(&file.relative_path)).is_none() {
+            let is_sql = file.relative_path.to_ascii_lowercase().ends_with(".sql");
+            let is_code = SupportedLanguage::from_path(Path::new(&file.relative_path)).is_some();
+            if !is_sql && !is_code {
                 return;
             }
             let Ok(source) = ContentHasher::validate_utf8(bytes) else {
                 return;
             };
-            let line_count = source.lines().count();
-            let suggestions = self.analyze_source(&file.relative_path, source);
-            if let Ok(mut guard) = results_mutex.lock() {
-                guard.push(FileAnalysis {
-                    lines: line_count,
-                    suggestions,
-                });
+            if is_sql {
+                if let Ok(mut guard) = sql_files_mutex.lock() {
+                    guard.push((file.relative_path.clone(), source.to_string()));
+                }
+            } else if let Ok(mut guard) = code_files_mutex.lock() {
+                guard.push((file.relative_path.clone(), source.to_string()));
             }
         })?;
 
-        let results = results_mutex.into_inner().unwrap_or_default();
+        let sql_files = sql_files_mutex.into_inner().unwrap_or_default();
+        let code_files = code_files_mutex.into_inner().unwrap_or_default();
+
+        let repo_sql_analyzer =
+            if self.sql_analyzer.catalog().tables.is_empty() && !sql_files.is_empty() {
+                Some(SqlAnalyzer::with_catalog(DdlCatalog::from_sql_files(
+                    &sql_files,
+                )))
+            } else {
+                None
+            };
+        let active_sql = repo_sql_analyzer.as_ref().unwrap_or(&self.sql_analyzer);
+
+        let mut results = Vec::with_capacity(sql_files.len() + code_files.len());
+        for (rel_path, source) in &sql_files {
+            let line_count = source.lines().count();
+            let suggestions = active_sql
+                .analyze_sql_file(rel_path, source)
+                .into_iter()
+                .map(|f| f.to_optimization_suggestion())
+                .collect();
+            results.push(FileAnalysis {
+                lines: line_count,
+                suggestions,
+            });
+        }
+        for (rel_path, source) in &code_files {
+            let line_count = source.lines().count();
+            let mut suggestions = self.analyze_source(rel_path, source);
+            if repo_sql_analyzer.is_some() {
+                suggestions.extend(
+                    active_sql
+                        .analyze_code_file(&self.pool, rel_path, source, None)
+                        .into_iter()
+                        .map(|f| f.to_optimization_suggestion()),
+                );
+            }
+            results.push(FileAnalysis {
+                lines: line_count,
+                suggestions,
+            });
+        }
 
         let mut total_files = 0;
         let mut total_lines = 0;

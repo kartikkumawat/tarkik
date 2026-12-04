@@ -21,10 +21,15 @@
 pub mod engine;
 pub mod rules;
 pub mod security_rules;
+pub mod sql_analyzer;
 pub mod types;
 pub mod visitor;
 
 // Re-exports
-pub use engine::StaticAnalyzer;
+pub use engine::{AnalyzerEngine, StaticAnalyzer};
 pub use security_rules::{scan_security_rules, SecurityFinding, SecuritySeverity};
+pub use sql_analyzer::{
+    DdlCatalog, IndexDef, SqlAnalyzer, SqlCallGraph, SqlFinding, SqlSeverity, TableSchema,
+    SQL_TOUCHES_KIND_BITS,
+};
 pub use types::{AnalysisReport, DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};
