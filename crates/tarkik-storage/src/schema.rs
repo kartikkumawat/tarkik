@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS edges (
     target_id INTEGER NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
     relationship INTEGER NOT NULL,
     confidence INTEGER NOT NULL,
+    provenance INTEGER NOT NULL DEFAULT 0,
     call_site_start_byte INTEGER,
     call_site_end_byte INTEGER,
     revision_id TEXT REFERENCES revisions(revision_id) ON DELETE SET NULL,
@@ -150,6 +151,13 @@ CREATE TABLE IF NOT EXISTS spec_check_runs (
     timestamp_unix INTEGER NOT NULL,
     PRIMARY KEY (diff_hash, check_name)
 );
+
+-- SCIP compiler index file hashes for incremental import invalidation
+CREATE TABLE IF NOT EXISTS scip_file_hashes (
+    file_path TEXT PRIMARY KEY,
+    blake3_hash TEXT NOT NULL,
+    imported_at INTEGER NOT NULL
+);
 "#;
 
 /// SQL statements to drop FTS5 sync triggers before bulk symbol ingestion.
@@ -217,6 +225,28 @@ pub fn configure_sqlite_reader_pragmas(conn: &Connection) -> StorageResult<()> {
 pub fn initialize_schema(conn: &Connection) -> StorageResult<()> {
     configure_sqlite_pragmas(conn)?;
     conn.execute_batch(INIT_SCHEMA_SQL)?;
+    migrate_edges_provenance(conn)?;
     conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
+    Ok(())
+}
+
+/// Safely adds `provenance` column to pre-v2.3 `edges` tables if missing.
+fn migrate_edges_provenance(conn: &Connection) -> StorageResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(edges)")?;
+    let mut rows = stmt.query([])?;
+    let mut has_provenance = false;
+    while let Some(row) = rows.next()? {
+        let col_name: String = row.get(1)?;
+        if col_name == "provenance" {
+            has_provenance = true;
+            break;
+        }
+    }
+    if !has_provenance {
+        conn.execute(
+            "ALTER TABLE edges ADD COLUMN provenance INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }

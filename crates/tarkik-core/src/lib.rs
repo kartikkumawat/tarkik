@@ -42,7 +42,7 @@ pub mod telemetry;
 pub mod verify;
 
 // Re-exports for convenience
-pub use confidence::Confidence;
+pub use confidence::{Confidence, EdgeProvenance};
 pub use context::ContextLevel;
 pub use error::CoreError;
 pub use id::{FileId, RevisionId, SymbolId};

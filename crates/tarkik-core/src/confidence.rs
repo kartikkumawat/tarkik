@@ -76,6 +76,39 @@ impl fmt::Display for Confidence {
     }
 }
 
+/// Provenance source of a directed relationship edge in the code graph.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[repr(u8)]
+pub enum EdgeProvenance {
+    /// Edge extracted from Tree-sitter syntax / AST analysis.
+    #[default]
+    Syntax = 0,
+    /// Edge confirmed by a compiler or SCIP semantic index.
+    Compiler = 1,
+    /// Edge observed at runtime (e.g., dynamic dispatch trace).
+    RuntimeObserved = 2,
+}
+
+impl EdgeProvenance {
+    /// Converts a raw `u8` discriminant into [`EdgeProvenance`], defaulting unknown values to [`EdgeProvenance::Syntax`].
+    #[inline]
+    pub const fn from_u8(val: u8) -> Self {
+        match val {
+            1 => Self::Compiler,
+            2 => Self::RuntimeObserved,
+            _ => Self::Syntax,
+        }
+    }
+
+    /// Returns the `u8` representation for compact bit-packing and SQLite storage.
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

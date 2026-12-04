@@ -11,7 +11,7 @@ use crate::error::{StorageError, StorageResult};
 /// Magic bytes for the 64-byte aligned derived snapshot cache (`"TKS1"`).
 pub const DERIVED_SNAPSHOT_MAGIC: [u8; 4] = *b"TKS1";
 /// Current derived snapshot binary format version.
-pub const DERIVED_SNAPSHOT_VERSION: u16 = 1;
+pub const DERIVED_SNAPSHOT_VERSION: u16 = 2;
 /// Compile-time schema hash for Phase 2 derived snapshot layout.
 pub const DERIVED_SCHEMA_HASH: u64 = 0x544B_5331_5048_3032;
 
@@ -547,5 +547,38 @@ mod tests {
         assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 3).exists());
         assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 4).exists());
         assert!(DerivedSnapshotCache::snapshot_path(dir.path(), 5).exists());
+    }
+
+    #[test]
+    fn test_derived_snapshot_old_version_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let s1 = SymbolId::new(1);
+        let s2 = SymbolId::new(2);
+        let meta = PackedEdgeMeta::new(1, RelationshipKind::Calls, Confidence::Confirmed);
+        let csr = SoaCsrGraph::from_base(&[s1, s2], &[(0, 1, meta)]);
+
+        let path =
+            DerivedSnapshotCache::write_soa_slab_atomic(dir.path(), 9, DERIVED_SCHEMA_HASH, &csr)
+                .unwrap();
+
+        // Downgrade version field in the 64-byte header from 2 -> 1 (pre-v2.3 layout).
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[4..6].copy_from_slice(&1u16.to_le_bytes());
+        std::fs::write(&path, &raw).unwrap();
+
+        assert!(
+            DerivedSnapshotCache::open_mmap_fast(dir.path(), 9, DERIVED_SCHEMA_HASH)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            DerivedSnapshotCache::load_soa_csr_mmap(dir.path(), 9, DERIVED_SCHEMA_HASH)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            DerivedSnapshotCache::load_validated(dir.path(), 9, DERIVED_SCHEMA_HASH).unwrap(),
+            None
+        );
     }
 }

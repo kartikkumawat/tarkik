@@ -10,7 +10,7 @@ use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use tarkik_core::{FileId, SymbolId};
+use tarkik_core::{EdgeProvenance, FileId, SymbolId};
 use tarkik_graph::TarkikGraph;
 use tarkik_semantic::symbol_table::{
     confidence_to_u8, symbol_kind_from_u8, symbol_kind_to_u8, visibility_to_u8,
@@ -56,6 +56,21 @@ pub struct FtsSymbolHit {
     pub kind: String,
     /// Enclosing file identifier.
     pub file_id: FileId,
+}
+
+/// Input record for importing a compiler-confirmed (e.g., SCIP) relationship edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompilerEdgeInput {
+    /// Source symbol identifier.
+    pub source_symbol_id: u64,
+    /// Target symbol identifier.
+    pub target_symbol_id: u64,
+    /// 1-based source line number.
+    pub line: u32,
+    /// Encoded `RelationshipKind` (`u8`).
+    pub kind: u8,
+    /// Encoded `Confidence` (`u8`).
+    pub confidence: u8,
 }
 
 /// Computes the exclusive upper bound for a lowercased `COLLATE NOCASE` prefix range query
@@ -688,6 +703,116 @@ impl StorageEngine {
         })
     }
 
+    /// Returns the monotonic database revision counter from `git_meta` (`0` if unset).
+    pub fn current_db_revision(&self) -> StorageResult<u64> {
+        self.with_reader(|conn| {
+            let val: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM git_meta WHERE key = 'db_revision'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(val.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0))
+        })
+    }
+
+    /// Returns the recorded BLAKE3 hash for a SCIP-indexed file path, if present.
+    pub fn get_scip_file_hash(&self, file_path: &str) -> StorageResult<Option<String>> {
+        let file_path = file_path.to_string();
+        self.with_reader(move |conn| {
+            let hash: Option<String> = conn
+                .query_row(
+                    "SELECT blake3_hash FROM scip_file_hashes WHERE file_path = ?1",
+                    params![file_path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(hash)
+        })
+    }
+
+    /// Imports compiler-confirmed edges (e.g., from SCIP) and their file hashes inside a single
+    /// atomic SQLite transaction, bumping the DB revision counter so derived snapshots rebuild.
+    pub fn import_compiler_edges(
+        &self,
+        file_hashes: &[(String, String)],
+        edges: &[CompilerEdgeInput],
+    ) -> StorageResult<u64> {
+        let owned_hashes = file_hashes.to_vec();
+        let owned_edges = edges.to_vec();
+
+        self.exec_write(move |conn| {
+            let tx = conn.transaction()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+
+            let current_rev: u64 = tx
+                .query_row(
+                    "SELECT value FROM git_meta WHERE key = 'db_revision'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let new_rev = current_rev.saturating_add(1);
+            let rev_id = format!("scip-{new_rev}");
+
+            tx.execute(
+                "INSERT INTO git_meta (key, value) VALUES ('db_revision', ?1) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![new_rev.to_string()],
+            )?;
+
+            tx.execute(
+                "INSERT OR IGNORE INTO revisions (revision_id, timestamp, message, is_checkpoint) \
+                 VALUES (?1, ?2, ?3, 0)",
+                params![rev_id, now, "SCIP compiler edge import"],
+            )?;
+
+            {
+                let mut hash_stmt = tx.prepare_cached(
+                    "INSERT INTO scip_file_hashes (file_path, blake3_hash, imported_at) \
+                     VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(file_path) DO UPDATE SET \
+                         blake3_hash = excluded.blake3_hash, \
+                         imported_at = excluded.imported_at",
+                )?;
+                for (path, blake3_hash) in &owned_hashes {
+                    hash_stmt.execute(params![path, blake3_hash, now])?;
+                }
+            }
+
+            let compiler_prov = EdgeProvenance::Compiler.as_u8() as i32;
+            {
+                let mut edge_stmt = tx.prepare_cached(
+                    "INSERT INTO edges (source_id, target_id, relationship, confidence, provenance, revision_id) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT(source_id, target_id, relationship) DO UPDATE SET \
+                         confidence = excluded.confidence, \
+                         provenance = excluded.provenance, \
+                         revision_id = excluded.revision_id",
+                )?;
+                for edge in &owned_edges {
+                    edge_stmt.execute(params![
+                        edge.source_symbol_id as i64,
+                        edge.target_symbol_id as i64,
+                        edge.kind as i32,
+                        edge.confidence as i32,
+                        compiler_prov,
+                        rev_id,
+                    ])?;
+                }
+            }
+
+            tx.commit()?;
+            Ok(new_rev)
+        })
+    }
+
     /// Prunes stale file records not present in `active_paths` using a `TEMP TABLE _active_paths`
     /// inside a transaction (handles >40,000 paths without hitting `SQLITE_MAX_VARIABLE_NUMBER`).
     ///
@@ -945,6 +1070,116 @@ impl StorageEngine {
 
             tx.commit()?;
             Ok(count)
+        })
+    }
+
+    /// Returns the monotonic database revision counter from `git_meta` (`0` if unset).
+    pub fn current_db_revision(&self) -> StorageResult<u64> {
+        self.with_reader(|conn| {
+            let val: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM git_meta WHERE key = 'db_revision'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(val.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0))
+        })
+    }
+
+    /// Returns the recorded BLAKE3 hash for a SCIP-indexed file path, if present.
+    pub fn get_scip_file_hash(&self, file_path: &str) -> StorageResult<Option<String>> {
+        let file_path = file_path.to_string();
+        self.with_reader(move |conn| {
+            let hash: Option<String> = conn
+                .query_row(
+                    "SELECT blake3_hash FROM scip_file_hashes WHERE file_path = ?1",
+                    params![file_path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(hash)
+        })
+    }
+
+    /// Imports compiler-confirmed edges (e.g., from SCIP) and their file hashes inside a single
+    /// atomic SQLite transaction, bumping the DB revision counter so derived snapshots rebuild.
+    pub fn import_compiler_edges(
+        &self,
+        file_hashes: &[(String, String)],
+        edges: &[CompilerEdgeInput],
+    ) -> StorageResult<u64> {
+        let owned_hashes = file_hashes.to_vec();
+        let owned_edges = edges.to_vec();
+
+        self.exec_write(move |conn| {
+            let tx = conn.transaction()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+
+            let current_rev: u64 = tx
+                .query_row(
+                    "SELECT value FROM git_meta WHERE key = 'db_revision'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let new_rev = current_rev.saturating_add(1);
+            let rev_id = format!("scip-{new_rev}");
+
+            tx.execute(
+                "INSERT INTO git_meta (key, value) VALUES ('db_revision', ?1) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![new_rev.to_string()],
+            )?;
+
+            tx.execute(
+                "INSERT OR IGNORE INTO revisions (revision_id, timestamp, message, is_checkpoint) \
+                 VALUES (?1, ?2, ?3, 0)",
+                params![rev_id, now, "SCIP compiler edge import"],
+            )?;
+
+            {
+                let mut hash_stmt = tx.prepare_cached(
+                    "INSERT INTO scip_file_hashes (file_path, blake3_hash, imported_at) \
+                     VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(file_path) DO UPDATE SET \
+                         blake3_hash = excluded.blake3_hash, \
+                         imported_at = excluded.imported_at",
+                )?;
+                for (path, blake3_hash) in &owned_hashes {
+                    hash_stmt.execute(params![path, blake3_hash, now])?;
+                }
+            }
+
+            let compiler_prov = EdgeProvenance::Compiler.as_u8() as i32;
+            {
+                let mut edge_stmt = tx.prepare_cached(
+                    "INSERT INTO edges (source_id, target_id, relationship, confidence, provenance, revision_id) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT(source_id, target_id, relationship) DO UPDATE SET \
+                         confidence = excluded.confidence, \
+                         provenance = excluded.provenance, \
+                         revision_id = excluded.revision_id",
+                )?;
+                for edge in &owned_edges {
+                    edge_stmt.execute(params![
+                        edge.source_symbol_id as i64,
+                        edge.target_symbol_id as i64,
+                        edge.kind as i32,
+                        edge.confidence as i32,
+                        compiler_prov,
+                        rev_id,
+                    ])?;
+                }
+            }
+
+            tx.commit()?;
+            Ok(new_rev)
         })
     }
 
@@ -1512,5 +1747,131 @@ mod tests {
         // Both metrics are captured separately; steady-state RSS/USS must be finite and non-zero on Linux
         assert!(cold_mem.rss_bytes > 0);
         assert!(steady_mem.rss_bytes > 0);
+    }
+
+    #[test]
+    fn test_import_compiler_edges_transactional_revision_and_hashes() {
+        let engine = StorageEngine::open_in_memory().unwrap();
+        assert_eq!(engine.current_db_revision().unwrap(), 0);
+
+        // Seed file + two symbols to satisfy foreign key constraints on edges.
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let span = Span::new(Position::new(1, 1, 0), Position::new(5, 1, 50));
+        let file_id = FileId::new(1);
+        engine
+            .upsert_file(file_id, "src/lib.rs", "hash_a", 50, 5, "rust")
+            .unwrap();
+
+        let s1 = SymbolId::new(100);
+        let s2 = SymbolId::new(200);
+        for (id, name) in [(s1, "caller"), (s2, "callee")] {
+            let n = interner.intern(name);
+            table.insert(SymbolRecord {
+                id,
+                name: n,
+                qualified_name: n,
+                kind: SymbolKind::Function,
+                visibility: Visibility::Public,
+                file_id,
+                scope_id: ScopeId::new(0),
+                span,
+                confidence: Confidence::Confirmed,
+                is_async: false,
+                signature: None,
+                docstring: None,
+            });
+        }
+        engine.sync_symbols(&table, &interner).unwrap();
+
+        let rev1 = engine
+            .import_compiler_edges(
+                &[("src/lib.rs".to_string(), "blake3_lib_v1".to_string())],
+                &[CompilerEdgeInput {
+                    source_symbol_id: s1.as_u64(),
+                    target_symbol_id: s2.as_u64(),
+                    line: 12,
+                    kind: tarkik_core::RelationshipKind::Calls as u8,
+                    confidence: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(rev1, 1);
+        assert_eq!(engine.current_db_revision().unwrap(), 1);
+        assert_eq!(
+            engine.get_scip_file_hash("src/lib.rs").unwrap().as_deref(),
+            Some("blake3_lib_v1")
+        );
+
+        let prov: i64 = engine
+            .with_reader(|conn| {
+                let p: i64 = conn.query_row(
+                    "SELECT provenance FROM edges WHERE source_id = ?1 AND target_id = ?2",
+                    params![s1.as_u64() as i64, s2.as_u64() as i64],
+                    |r| r.get(0),
+                )?;
+                Ok(p)
+            })
+            .unwrap();
+        assert_eq!(prov, EdgeProvenance::Compiler.as_u8() as i64);
+
+        // Second import bumps revision atomically and updates scip_file_hashes.
+        let rev2 = engine
+            .import_compiler_edges(
+                &[("src/lib.rs".to_string(), "blake3_lib_v2".to_string())],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rev2, 2);
+        assert_eq!(engine.current_db_revision().unwrap(), 2);
+        assert_eq!(
+            engine.get_scip_file_hash("src/lib.rs").unwrap().as_deref(),
+            Some("blake3_lib_v2")
+        );
+    }
+
+    #[test]
+    fn test_schema_migration_adds_provenance_to_existing_edges_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy.db");
+
+        // Simulate a pre-v2.3 SQLite DB whose `edges` table lacks `provenance`.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE revisions (revision_id TEXT PRIMARY KEY, parent_revision_id TEXT, commit_hash TEXT, branch TEXT, timestamp INTEGER NOT NULL, author TEXT, message TEXT, is_checkpoint INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE files (file_id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL, size_bytes INTEGER NOT NULL, line_count INTEGER NOT NULL, language TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                CREATE TABLE symbols (symbol_id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, qualified_name TEXT NOT NULL COLLATE NOCASE, kind INTEGER NOT NULL, visibility INTEGER NOT NULL, file_id INTEGER NOT NULL REFERENCES files(file_id) ON DELETE CASCADE, start_line INTEGER NOT NULL, start_col INTEGER NOT NULL, start_byte INTEGER NOT NULL, end_line INTEGER NOT NULL, end_col INTEGER NOT NULL, end_byte INTEGER NOT NULL, confidence INTEGER NOT NULL, is_async INTEGER NOT NULL DEFAULT 0, signature TEXT, docstring TEXT);
+                CREATE TABLE edges (
+                    source_id INTEGER NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
+                    target_id INTEGER NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
+                    relationship INTEGER NOT NULL,
+                    confidence INTEGER NOT NULL,
+                    call_site_start_byte INTEGER,
+                    call_site_end_byte INTEGER,
+                    revision_id TEXT REFERENCES revisions(revision_id) ON DELETE SET NULL,
+                    PRIMARY KEY (source_id, target_id, relationship)
+                ) WITHOUT ROWID;
+                "#,
+            )
+            .unwrap();
+        }
+
+        let engine = StorageEngine::open(&db_path).unwrap();
+        let has_provenance: bool = engine
+            .with_reader(|conn| {
+                let mut stmt = conn.prepare("PRAGMA table_info(edges)")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let name: String = row.get(1)?;
+                    if name == "provenance" {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .unwrap();
+        assert!(has_provenance);
     }
 }

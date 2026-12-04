@@ -7,7 +7,7 @@
 use foldhash::HashMap;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use tarkik_core::{Confidence, RelationshipKind, SymbolId};
+use tarkik_core::{Confidence, EdgeProvenance, RelationshipKind, SymbolId};
 
 use crate::edge::CompactEdge;
 use crate::error::{GraphError, GraphResult};
@@ -280,33 +280,54 @@ impl CompactBitset {
     }
 }
 
-/// 4-byte packed edge metadata: `line: 24-bit | kind: 4-bit | conf: 4-bit`.
+/// 4-byte packed edge metadata: `line: 24-bit | kind: 4-bit | conf: 2-bit | prov: 2-bit`.
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PackedEdgeMeta(u32);
 
-const _: () = assert!(std::mem::size_of::<PackedEdgeMeta>() == 4);
-
 impl PackedEdgeMeta {
     const LINE_MASK: u32 = 0x00FF_FFFF;
+    const KIND_MASK: u32 = 0x0F;
     const KIND_SHIFT: u32 = 24;
+    const CONF_MASK: u32 = 0x03;
     const CONF_SHIFT: u32 = 28;
+    const PROV_MASK: u32 = 0x03;
+    const PROV_SHIFT: u32 = 30;
 
-    /// Packs `line` (clamped to 24 bits), `RelationshipKind` (4 bits), and `Confidence` (4 bits).
+    /// Packs `line` (clamped to 24 bits), `RelationshipKind` (4 bits), and `Confidence` (2 bits),
+    /// defaulting `EdgeProvenance` (2 bits) to [`EdgeProvenance::Syntax`].
     #[inline]
     pub const fn new(line: u32, kind: RelationshipKind, confidence: Confidence) -> Self {
+        Self::new_with_provenance(line, kind, confidence, EdgeProvenance::Syntax)
+    }
+
+    /// Packs `line` (clamped to 24 bits), `RelationshipKind` (4 bits), `Confidence` (2 bits),
+    /// and `EdgeProvenance` (2 bits) into 4 bytes.
+    #[inline]
+    pub const fn new_with_provenance(
+        line: u32,
+        kind: RelationshipKind,
+        confidence: Confidence,
+        provenance: EdgeProvenance,
+    ) -> Self {
         let line_bits = if line > Self::LINE_MASK {
             Self::LINE_MASK
         } else {
             line
         };
-        let kind_bits = ((kind as u8) as u32) & 0x0F;
+        let kind_bits = ((kind as u8) as u32) & Self::KIND_MASK;
         let conf_bits = match confidence {
             Confidence::Confirmed => 0u32,
             Confidence::Inferred => 1u32,
             Confidence::Unresolved => 2u32,
         };
-        Self(line_bits | (kind_bits << Self::KIND_SHIFT) | (conf_bits << Self::CONF_SHIFT))
+        let prov_bits = ((provenance as u8) as u32) & Self::PROV_MASK;
+        Self(
+            line_bits
+                | (kind_bits << Self::KIND_SHIFT)
+                | (conf_bits << Self::CONF_SHIFT)
+                | (prov_bits << Self::PROV_SHIFT),
+        )
     }
 
     /// Extracts the 24-bit source line number.
@@ -318,7 +339,7 @@ impl PackedEdgeMeta {
     /// Extracts the `RelationshipKind`.
     #[inline]
     pub const fn kind(self) -> RelationshipKind {
-        match (self.0 >> Self::KIND_SHIFT) & 0x0F {
+        match (self.0 >> Self::KIND_SHIFT) & Self::KIND_MASK {
             0 => RelationshipKind::Calls,
             1 => RelationshipKind::Imports,
             2 => RelationshipKind::Inherits,
@@ -339,10 +360,21 @@ impl PackedEdgeMeta {
     /// Extracts the `Confidence` tier.
     #[inline]
     pub const fn confidence(self) -> Confidence {
-        match (self.0 >> Self::CONF_SHIFT) & 0x0F {
+        match (self.0 >> Self::CONF_SHIFT) & Self::CONF_MASK {
             0 => Confidence::Confirmed,
             1 => Confidence::Inferred,
             _ => Confidence::Unresolved,
+        }
+    }
+
+    /// Extracts the `EdgeProvenance` source.
+    #[inline]
+    pub const fn provenance(self) -> EdgeProvenance {
+        match (self.0 >> Self::PROV_SHIFT) & Self::PROV_MASK {
+            0 => EdgeProvenance::Syntax,
+            1 => EdgeProvenance::Compiler,
+            2 => EdgeProvenance::RuntimeObserved,
+            _ => EdgeProvenance::Syntax,
         }
     }
 
@@ -358,6 +390,20 @@ impl PackedEdgeMeta {
         Self(raw)
     }
 }
+
+const LINE_FIELD: u32 = PackedEdgeMeta::LINE_MASK;
+const KIND_FIELD: u32 = PackedEdgeMeta::KIND_MASK << PackedEdgeMeta::KIND_SHIFT;
+const CONF_FIELD: u32 = PackedEdgeMeta::CONF_MASK << PackedEdgeMeta::CONF_SHIFT;
+const PROV_FIELD: u32 = PackedEdgeMeta::PROV_MASK << PackedEdgeMeta::PROV_SHIFT;
+
+const _: () = assert!(std::mem::size_of::<PackedEdgeMeta>() == 4);
+const _: () = assert!((LINE_FIELD & KIND_FIELD) == 0);
+const _: () = assert!((LINE_FIELD & CONF_FIELD) == 0);
+const _: () = assert!((LINE_FIELD & PROV_FIELD) == 0);
+const _: () = assert!((KIND_FIELD & CONF_FIELD) == 0);
+const _: () = assert!((KIND_FIELD & PROV_FIELD) == 0);
+const _: () = assert!((CONF_FIELD & PROV_FIELD) == 0);
+const _: () = assert!((LINE_FIELD | KIND_FIELD | CONF_FIELD | PROV_FIELD) == u32::MAX);
 
 /// Structure-of-Arrays (SoA) Compressed Sparse Row (CSR) graph with a single-bitmap
 /// `stale_sources` overlay for zero-ghost watch-mode incremental updates.
@@ -1192,13 +1238,28 @@ mod tests {
             Confidence::Inferred,
             Confidence::Unresolved,
         ];
+        let provs = [
+            EdgeProvenance::Syntax,
+            EdgeProvenance::Compiler,
+            EdgeProvenance::RuntimeObserved,
+        ];
         for (ki, &kind) in kinds.iter().enumerate() {
             for &conf in &confs {
                 let line = (ki as u32) * 1000 + 42;
-                let meta = PackedEdgeMeta::new(line, kind, conf);
-                assert_eq!(meta.line(), line);
-                assert_eq!(meta.kind(), kind);
-                assert_eq!(meta.confidence(), conf);
+                let default_meta = PackedEdgeMeta::new(line, kind, conf);
+                assert_eq!(default_meta.line(), line);
+                assert_eq!(default_meta.kind(), kind);
+                assert_eq!(default_meta.confidence(), conf);
+                assert_eq!(default_meta.provenance(), EdgeProvenance::Syntax);
+
+                for &prov in &provs {
+                    let meta = PackedEdgeMeta::new_with_provenance(line, kind, conf, prov);
+                    assert_eq!(meta.line(), line);
+                    assert_eq!(meta.kind(), kind);
+                    assert_eq!(meta.confidence(), conf);
+                    assert_eq!(meta.provenance(), prov);
+                    assert_eq!(PackedEdgeMeta::from_raw(meta.raw()), meta);
+                }
             }
         }
         // 24-bit clamping
