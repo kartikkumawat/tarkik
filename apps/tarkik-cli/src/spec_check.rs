@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(runs[0].check_name, "unit");
         assert_eq!(runs[0].exit_code, 0);
 
-        let storage = StorageEngine::open(&tmp.path().join(".tarkik").join("tarkik.db")).unwrap();
+        let storage = StorageEngine::open(tmp.path().join(".tarkik").join("tarkik.db")).unwrap();
         let stored = storage.get_spec_check_runs(&runs[0].diff_hash).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].check_name, "unit");
