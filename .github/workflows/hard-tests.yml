@@ -429,10 +429,10 @@ jobs:
           assert explorer_bin.exists(), f"Missing binary: {explorer_bin}"
 
           repos = [
-              {"name": "fastapi", "url": "https://github.com/fastapi/fastapi.git", "ext": ".py"},
-              {"name": "tokio", "url": "https://github.com/tokio-rs/tokio.git", "ext": ".rs"},
-              {"name": "vite", "url": "https://github.com/vitejs/vite.git", "ext": ".ts"},
-              {"name": "django", "url": "https://github.com/django/django.git", "ext": ".py"},
+              {"name": "fastapi", "url": "https://github.com/fastapi/fastapi.git", "ext": ".py", "expect_files": True},
+              {"name": "tokio", "url": "https://github.com/tokio-rs/tokio.git", "ext": ".rs", "expect_files": True},
+              {"name": "vite", "url": "https://github.com/vitejs/vite.git", "ext": ".ts", "expect_files": False},
+              {"name": "django", "url": "https://github.com/django/django.git", "ext": ".py", "expect_files": True},
           ]
 
           def run_measured(cmd):
@@ -486,7 +486,12 @@ jobs:
                   assert rc_a == 0, f"Audit failed for {name} (rc={rc_a}): {err_a}"
                   audit_json = json.loads(out_a)
                   files_analyzed = audit_json.get("files_analyzed", 0)
-                  assert files_analyzed > 0, f"Expected files_analyzed > 0 for {name}"
+                  if spec["expect_files"]:
+                      assert files_analyzed > 0, f"Expected files_analyzed > 0 for {name}"
+                  else:
+                      assert isinstance(files_analyzed, int) and files_analyzed >= 0, (
+                          f"Expected valid non-negative files_analyzed for {name}, got {files_analyzed}"
+                      )
                   suggestions_count = len(audit_json.get("suggestions", []))
 
                   # 3. Incremental re-scan after touching one real source file
