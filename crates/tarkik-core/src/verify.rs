@@ -25,7 +25,7 @@ pub const TARGET_TRIPLE: &str = env!("TARKIK_TARGET_TRIPLE");
 /// Replace with the production release signing key before cutting a release;
 /// tests may pass an explicit key to [`verify_manifest_bytes`] or
 /// [`verify_cached_artifact_with_pubkey`].
-pub const RELEASE_PUBKEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+pub const RELEASE_PUBKEY: &str = "RWSqIJ9p4l641Uar2ftThOUwaNJJb2vVZQCmDVHsA6EQfegcdQy5rEF6";
 
 /// Errors returned during manifest or artifact verification.
 #[derive(Debug, Error)]

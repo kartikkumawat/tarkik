@@ -78,4 +78,5 @@ crash.dump
 *.pem
 *.key
 *.cert
+tarkik-release.pub
 
