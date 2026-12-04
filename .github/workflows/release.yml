@@ -60,7 +60,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build release CLI, MCP, optional Explorer, and optional Grammar shared libraries
+      - name: Build release CLI, MCP, optional Explorer, optional SCIP plugin, and optional Grammar shared libraries
         shell: bash
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
@@ -69,6 +69,10 @@ jobs:
 
           if [ -f "crates/tarkik-explorer/src/bin/tarkik-explorer.rs" ] || grep -q 'name = "tarkik-explorer"' crates/tarkik-explorer/Cargo.toml; then
             cargo build --release --target ${{ matrix.target }} -p tarkik-explorer --bin tarkik-explorer
+          fi
+
+          if [ -f "apps/tarkik-scip/Cargo.toml" ]; then
+            cargo build --release --target ${{ matrix.target }} -p tarkik-scip --bin tarkik-scip
           fi
 
           for crate_dir in crates/tarkik-grammar-*; do
@@ -117,6 +121,17 @@ jobs:
             cp "${EXPLORER_BIN}" "${INNER_DIR}/"
             cp LICENSE NOTICE README.md "release-assets/${EXP_DIR}/"
             package_dir "${EXP_DIR}"
+          fi
+
+          # 2b. Optional SCIP plugin package: tarkik-scip-{tag}-{target}
+          SCIP_BIN="${REL_DIR}/tarkik-scip${{ matrix.ext }}"
+          if [ -f "${SCIP_BIN}" ]; then
+            SCIP_DIR="tarkik-scip-${TAG_NAME}-${{ matrix.target }}"
+            mkdir -p "release-assets/${SCIP_DIR}"
+            cp "${SCIP_BIN}" "release-assets/${SCIP_DIR}/"
+            cp "${SCIP_BIN}" "${INNER_DIR}/"
+            cp LICENSE NOTICE README.md "release-assets/${SCIP_DIR}/"
+            package_dir "${SCIP_DIR}"
           fi
 
           # 3. Optional Grammar shared libraries: tarkik-grammar-{lang}-{tag}-{target}

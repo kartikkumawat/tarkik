@@ -1,0 +1,30 @@
+[package]
+name = "tarkik-scip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional SCIP compiler index importer plugin for Tarkik Engine"
+
+[dependencies]
+scip.workspace = true
+protobuf = "3"
+tarkik-core.workspace = true
+tarkik-storage.workspace = true
+blake3.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tarkik-graph.workspace = true
+
+[[bin]]
+name = "tarkik-scip"
+path = "src/main.rs"
+
+[lib]
+name = "tarkik_scip"
+path = "src/lib.rs"

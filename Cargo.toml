@@ -16,6 +16,7 @@ members = [
     "crates/tarkik-python",
     "apps/tarkik-cli",
     "apps/tarkik-mcp",
+    "apps/tarkik-scip",
     "tests/e2e",
 ]
 
@@ -125,6 +126,9 @@ http = "1"
 
 # Testing & Property tests
 tempfile = "3.13"
+
+# SCIP Compiler Index Plugin (strictly isolated to apps/tarkik-scip)
+scip = "0.10"
 
 # Distribution, Verification & Self-Update
 ureq = { version = "~3.2", default-features = false, features = ["native-tls"] }
