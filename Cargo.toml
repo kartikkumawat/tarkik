@@ -95,6 +95,8 @@ memmap2 = "0.9"
 # Serialization & Deserialization
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+toml = "0.9"
+quick-xml = "0.37"
 
 # Memory optimization
 smallvec = { version = "1.13", features = ["serde"] }
