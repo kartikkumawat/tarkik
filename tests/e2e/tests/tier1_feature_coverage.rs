@@ -28,7 +28,7 @@ fn test_cli_t1_02_version_flag() {
     let runner = TarkikCliRunner::new();
     let out = runner.run(["--version"]);
     out.assert_success();
-    out.assert_stdout_contains("tarkik 0.1.0");
+    out.assert_stdout_contains("tarkik 0.2.0");
 }
 
 #[test]
@@ -157,9 +157,8 @@ fn test_cli_t1_10_file_impact_analysis() {
 fn test_cli_t1_11_standalone_html_export() {
     let fixture = FixtureRepo::minimal_python();
     let out_html = fixture.path().join("export.html");
-    let runner = TarkikCliRunner::new();
+    let runner = TarkikCliRunner::for_binary("tarkik-explorer");
     let out = runner.run([
-        "ui",
         fixture.path().to_str().unwrap(),
         "--export-html",
         out_html.to_str().unwrap(),
@@ -181,9 +180,8 @@ fn test_cli_t1_11_standalone_html_export() {
 fn test_cli_t1_12_markdown_doc_export() {
     let fixture = FixtureRepo::minimal_python();
     let out_md = fixture.path().join("export.md");
-    let runner = TarkikCliRunner::new();
+    let runner = TarkikCliRunner::for_binary("tarkik-explorer");
     let out = runner.run([
-        "ui",
         fixture.path().to_str().unwrap(),
         "--export-md",
         out_md.to_str().unwrap(),
@@ -561,7 +559,7 @@ fn test_http_t1_03_health_status() {
     let val: serde_json::Value = client.get_json("/health").expect("health");
     assert_eq!(val["is_alive"], true);
     assert_eq!(val["is_ready"], true);
-    assert_eq!(val["version"], "0.1.0");
+    assert_eq!(val["version"], "0.2.0");
 
     let val_api: serde_json::Value = client.get_json("/api/health").expect("api health");
     assert_eq!(val_api["is_alive"], true);

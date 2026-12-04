@@ -138,7 +138,12 @@ impl Default for TarkikCliRunner {
 impl TarkikCliRunner {
     /// Creates a new `TarkikCliRunner` pointing to the built `tarkik` executable.
     pub fn new() -> Self {
-        let bin_path = find_binary("tarkik");
+        Self::for_binary("tarkik")
+    }
+
+    /// Creates a new `TarkikCliRunner` pointing to the named workspace binary.
+    pub fn for_binary(bin_name: &str) -> Self {
+        let bin_path = find_binary(bin_name);
         Self { bin_path }
     }
 
