@@ -4,13 +4,14 @@ use std::time::{Duration, SystemTime};
 use protobuf::{EnumOrUnknown, Message};
 use scip::types::{Document, Index, Occurrence, PositionEncoding, SymbolRole};
 use tarkik_core::{
-    Confidence, EdgeProvenance, FileId, Position, RelationshipKind, ScopeId, Span, StringInterner,
-    SymbolId, SymbolKind, SymbolRecord, SymbolTable, Visibility,
+    Confidence, EdgeProvenance, FileId, Position, RelationshipKind, Span, StringInterner, SymbolId,
+    SymbolKind, Visibility,
 };
 use tarkik_scip::{
     import_scip_bytes, is_scip_file_fresh, line_col_to_byte_offset, normalize_scip_path,
     resolve_workspace_path,
 };
+use tarkik_semantic::{ScopeId, SymbolRecord, SymbolTable};
 use tarkik_storage::{DerivedSnapshotCache, StorageEngine, DERIVED_SCHEMA_HASH};
 
 fn seed_file_and_symbols(

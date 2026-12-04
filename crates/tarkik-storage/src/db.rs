@@ -1073,116 +1073,6 @@ impl StorageEngine {
         })
     }
 
-    /// Returns the monotonic database revision counter from `git_meta` (`0` if unset).
-    pub fn current_db_revision(&self) -> StorageResult<u64> {
-        self.with_reader(|conn| {
-            let val: Option<String> = conn
-                .query_row(
-                    "SELECT value FROM git_meta WHERE key = 'db_revision'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(val.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0))
-        })
-    }
-
-    /// Returns the recorded BLAKE3 hash for a SCIP-indexed file path, if present.
-    pub fn get_scip_file_hash(&self, file_path: &str) -> StorageResult<Option<String>> {
-        let file_path = file_path.to_string();
-        self.with_reader(move |conn| {
-            let hash: Option<String> = conn
-                .query_row(
-                    "SELECT blake3_hash FROM scip_file_hashes WHERE file_path = ?1",
-                    params![file_path],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(hash)
-        })
-    }
-
-    /// Imports compiler-confirmed edges (e.g., from SCIP) and their file hashes inside a single
-    /// atomic SQLite transaction, bumping the DB revision counter so derived snapshots rebuild.
-    pub fn import_compiler_edges(
-        &self,
-        file_hashes: &[(String, String)],
-        edges: &[CompilerEdgeInput],
-    ) -> StorageResult<u64> {
-        let owned_hashes = file_hashes.to_vec();
-        let owned_edges = edges.to_vec();
-
-        self.exec_write(move |conn| {
-            let tx = conn.transaction()?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-
-            let current_rev: u64 = tx
-                .query_row(
-                    "SELECT value FROM git_meta WHERE key = 'db_revision'",
-                    [],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            let new_rev = current_rev.saturating_add(1);
-            let rev_id = format!("scip-{new_rev}");
-
-            tx.execute(
-                "INSERT INTO git_meta (key, value) VALUES ('db_revision', ?1) \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![new_rev.to_string()],
-            )?;
-
-            tx.execute(
-                "INSERT OR IGNORE INTO revisions (revision_id, timestamp, message, is_checkpoint) \
-                 VALUES (?1, ?2, ?3, 0)",
-                params![rev_id, now, "SCIP compiler edge import"],
-            )?;
-
-            {
-                let mut hash_stmt = tx.prepare_cached(
-                    "INSERT INTO scip_file_hashes (file_path, blake3_hash, imported_at) \
-                     VALUES (?1, ?2, ?3) \
-                     ON CONFLICT(file_path) DO UPDATE SET \
-                         blake3_hash = excluded.blake3_hash, \
-                         imported_at = excluded.imported_at",
-                )?;
-                for (path, blake3_hash) in &owned_hashes {
-                    hash_stmt.execute(params![path, blake3_hash, now])?;
-                }
-            }
-
-            let compiler_prov = EdgeProvenance::Compiler.as_u8() as i32;
-            {
-                let mut edge_stmt = tx.prepare_cached(
-                    "INSERT INTO edges (source_id, target_id, relationship, confidence, provenance, revision_id) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                     ON CONFLICT(source_id, target_id, relationship) DO UPDATE SET \
-                         confidence = excluded.confidence, \
-                         provenance = excluded.provenance, \
-                         revision_id = excluded.revision_id",
-                )?;
-                for edge in &owned_edges {
-                    edge_stmt.execute(params![
-                        edge.source_symbol_id as i64,
-                        edge.target_symbol_id as i64,
-                        edge.kind as i32,
-                        edge.confidence as i32,
-                        compiler_prov,
-                        rev_id,
-                    ])?;
-                }
-            }
-
-            tx.commit()?;
-            Ok(new_rev)
-        })
-    }
-
     /// Queries symbols matching a name pattern.
     /// Searches symbols using `COLLATE NOCASE` range bounds for `< 3`-char queries and
     /// external-content FTS5 `trigram` `MATCH` for `>= 3`-char queries.
@@ -1804,7 +1694,7 @@ mod tests {
         );
 
         let prov: i64 = engine
-            .with_reader(|conn| {
+            .with_reader(move |conn| {
                 let p: i64 = conn.query_row(
                     "SELECT provenance FROM edges WHERE source_id = ?1 AND target_id = ?2",
                     params![s1.as_u64() as i64, s2.as_u64() as i64],
