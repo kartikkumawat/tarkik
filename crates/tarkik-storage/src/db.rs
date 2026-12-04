@@ -73,6 +73,127 @@ pub struct CompilerEdgeInput {
     pub confidence: u8,
 }
 
+/// Lightweight persisted file record returned by [`StorageEngine::list_persisted_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedFileMeta {
+    /// Numeric file identifier stored in SQLite.
+    pub file_id: u32,
+    /// Normalized repository-relative path.
+    pub path: String,
+    /// BLAKE3 content hash hex string from last persisted scan.
+    pub content_hash: String,
+    /// File byte size.
+    pub size_bytes: usize,
+    /// Source line count.
+    pub line_count: usize,
+    /// Language string identifier.
+    pub language: String,
+}
+
+/// Minimal symbol metadata loaded from SQLite for incremental reference resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedSymbolRef {
+    /// Authoritative `SymbolId` (`u64`).
+    pub symbol_id: u64,
+    /// Unqualified symbol name.
+    pub name: String,
+    /// Fully qualified symbol name.
+    pub qualified_name: String,
+    /// Encoded `SymbolKind` (`u8`).
+    pub kind: u8,
+    /// Encoded `Visibility` (`u8`).
+    pub visibility: u8,
+    /// Enclosing `FileId` (`u32`).
+    pub file_id: u32,
+    /// 1-based start line.
+    pub start_line: u32,
+    /// 1-based start column.
+    pub start_col: u32,
+    /// Byte offset start.
+    pub start_byte: usize,
+    /// 1-based end line.
+    pub end_line: u32,
+    /// 1-based end column.
+    pub end_col: u32,
+    /// Byte offset end.
+    pub end_byte: usize,
+    /// Encoded `Confidence` (`u8`).
+    pub confidence: u8,
+    /// Whether symbol is `async`.
+    pub is_async: bool,
+}
+
+/// Outgoing graph edge row passed to [`StorageEngine::apply_incremental_delta`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeltaEdgeRow {
+    /// Caller/source symbol ID.
+    pub source_id: i64,
+    /// Target/callee symbol ID.
+    pub target_id: i64,
+    /// Encoded `RelationshipKind` (`u8`).
+    pub relationship: i32,
+    /// Encoded `Confidence` (`u8`).
+    pub confidence: i32,
+    /// Optional call-site start byte offset.
+    pub call_site_start_byte: Option<i64>,
+    /// Optional call-site end byte offset.
+    pub call_site_end_byte: Option<i64>,
+}
+
+/// Owned symbol row passed to [`StorageEngine::apply_incremental_delta`].
+#[derive(Debug, Clone)]
+pub struct DeltaSymbolRow {
+    /// Symbol ID.
+    pub id: i64,
+    /// Unqualified name.
+    pub name: String,
+    /// Qualified name.
+    pub qualified_name: String,
+    /// Encoded `SymbolKind`.
+    pub kind: i32,
+    /// Encoded `Visibility`.
+    pub visibility: i32,
+    /// Enclosing `FileId`.
+    pub file_id: u32,
+    /// Start line.
+    pub start_line: u32,
+    /// Start column.
+    pub start_col: u32,
+    /// Start byte offset.
+    pub start_byte: usize,
+    /// End line.
+    pub end_line: u32,
+    /// End column.
+    pub end_col: u32,
+    /// End byte offset.
+    pub end_byte: usize,
+    /// Encoded `Confidence`.
+    pub confidence: i32,
+    /// Async flag (`0` or `1`).
+    pub is_async: i32,
+    /// Optional signature.
+    pub signature: Option<String>,
+    /// Optional docstring.
+    pub docstring: Option<String>,
+}
+
+/// Atomic delta payload applied by [`StorageEngine::apply_incremental_delta`].
+#[derive(Debug, Default)]
+pub struct IncrementalDbDelta {
+    /// Changed or added files `(file_id, path, content_hash, size_bytes, line_count, language)`.
+    pub upserted_files: Vec<(u32, String, String, usize, usize, String)>,
+    /// Symbol IDs removed from modified files.
+    pub deleted_symbol_ids: Vec<u64>,
+    /// Updated or newly inserted symbol rows belonging to `upserted_files`.
+    pub upserted_symbols: Vec<DeltaSymbolRow>,
+    /// Outgoing edges originating from `upserted_files`.
+    pub upserted_edges: Vec<DeltaEdgeRow>,
+    /// Repository-relative paths removed from disk since the last persisted scan.
+    pub deleted_file_paths: Vec<String>,
+    /// Optional revision label for newly inserted edges.
+    pub revision_id: Option<String>,
+}
+
 /// Computes the exclusive upper bound for a lowercased `COLLATE NOCASE` prefix range query
 /// (`WHERE name >= ?1 AND name < ?2`), operating on Unicode scalars rather than raw bytes.
 pub fn nocase_upper_bound(prefix: &str) -> Option<String> {
@@ -912,7 +1033,9 @@ impl StorageEngine {
         self.exec_write(move |conn| {
             let existing_count: i64 =
                 conn.query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get(0))?;
-            let use_bulk_rebuild = existing_count == 0 && !rows.is_empty();
+            let use_bulk_rebuild = !rows.is_empty()
+                && (existing_count == 0
+                    || (rows.len() > 500 && rows.len() >= (existing_count as usize) / 2));
 
             if use_bulk_rebuild {
                 conn.execute_batch(DROP_FTS_TRIGGERS_SQL)?;
@@ -1236,6 +1359,228 @@ impl StorageEngine {
         self.with_reader(|conn| {
             let count: i64 = conn.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?;
             Ok(count as usize)
+        })
+    }
+
+    /// Lists all persisted source files currently tracked in SQLite (`file_id > 0`).
+    pub fn list_persisted_files(&self) -> StorageResult<Vec<PersistedFileMeta>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT file_id, path, content_hash, size_bytes, line_count, language FROM files WHERE file_id > 0",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(PersistedFileMeta {
+                    file_id: r.get::<_, i64>(0)? as u32,
+                    path: r.get(1)?,
+                    content_hash: r.get(2)?,
+                    size_bytes: r.get::<_, i64>(3)?.max(0) as usize,
+                    line_count: r.get::<_, i64>(4)?.max(0) as usize,
+                    language: r.get(5)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Returns `(max_file_id, max_symbol_id)` currently persisted in SQLite (`(0, 0)` if empty).
+    pub fn max_persisted_ids(&self) -> StorageResult<(u32, u64)> {
+        self.with_reader(|conn| {
+            let max_fid: i64 =
+                conn.query_row("SELECT COALESCE(MAX(file_id), 0) FROM files", [], |r| {
+                    r.get(0)
+                })?;
+            let max_sid: i64 =
+                conn.query_row("SELECT COALESCE(MAX(symbol_id), 0) FROM symbols", [], |r| {
+                    r.get(0)
+                })?;
+            Ok((max_fid.max(0) as u32, max_sid.max(0) as u64))
+        })
+    }
+
+    /// Loads minimal symbol metadata for all persisted symbols (skipping `signature`/`docstring`)
+    /// so incremental CLI runs can resolve cross-file references without re-parsing unchanged files.
+    pub fn load_persisted_symbol_refs(&self) -> StorageResult<Vec<PersistedSymbolRef>> {
+        self.with_reader(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT symbol_id, name, qualified_name, kind, visibility, file_id, \
+                 start_line, start_col, start_byte, end_line, end_col, end_byte, confidence, is_async \
+                 FROM symbols",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(PersistedSymbolRef {
+                    symbol_id: r.get::<_, i64>(0)? as u64,
+                    name: r.get(1)?,
+                    qualified_name: r.get(2)?,
+                    kind: r.get::<_, i64>(3)? as u8,
+                    visibility: r.get::<_, i64>(4)? as u8,
+                    file_id: r.get::<_, i64>(5)? as u32,
+                    start_line: r.get::<_, i64>(6)? as u32,
+                    start_col: r.get::<_, i64>(7)? as u32,
+                    start_byte: r.get::<_, i64>(8)?.max(0) as usize,
+                    end_line: r.get::<_, i64>(9)? as u32,
+                    end_col: r.get::<_, i64>(10)? as u32,
+                    end_byte: r.get::<_, i64>(11)?.max(0) as usize,
+                    confidence: r.get::<_, i64>(12)? as u8,
+                    is_async: r.get::<_, i64>(13)? != 0,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Applies an incremental file/symbol/edge delta to SQLite inside a single atomic transaction
+    /// with `PRAGMA foreign_keys = ON` and active FTS5 triggers.
+    pub fn apply_incremental_delta(&self, delta: IncrementalDbDelta) -> StorageResult<()> {
+        self.exec_write(move |conn| {
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            conn.execute_batch(CREATE_FTS_TRIGGERS_SQL)?;
+
+            let tx = conn.transaction()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+
+            if !delta.upserted_files.is_empty() {
+                let mut file_stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO files (file_id, path, content_hash, size_bytes, line_count, language, updated_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    ON CONFLICT(file_id) DO UPDATE SET
+                        path = excluded.path,
+                        content_hash = excluded.content_hash,
+                        size_bytes = excluded.size_bytes,
+                        line_count = excluded.line_count,
+                        language = excluded.language,
+                        updated_at = excluded.updated_at
+                    "#,
+                )?;
+                for (fid, path, hash, sz, lc, lang) in &delta.upserted_files {
+                    file_stmt.execute(params![
+                        *fid,
+                        path,
+                        hash,
+                        *sz as i64,
+                        *lc as i64,
+                        lang,
+                        now,
+                    ])?;
+                }
+            }
+
+            if !delta.deleted_symbol_ids.is_empty() {
+                let mut del_sym_stmt =
+                    tx.prepare_cached("DELETE FROM symbols WHERE symbol_id = ?1")?;
+                for &sid in &delta.deleted_symbol_ids {
+                    del_sym_stmt.execute(params![sid as i64])?;
+                }
+            }
+
+            if !delta.upserted_symbols.is_empty() {
+                let mut sym_stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO symbols (
+                        symbol_id, name, qualified_name, kind, visibility, file_id,
+                        start_line, start_col, start_byte, end_line, end_col, end_byte,
+                        confidence, is_async, signature, docstring
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                    ON CONFLICT(symbol_id) DO UPDATE SET
+                        name = excluded.name,
+                        qualified_name = excluded.qualified_name,
+                        kind = excluded.kind,
+                        visibility = excluded.visibility,
+                        file_id = excluded.file_id,
+                        start_line = excluded.start_line,
+                        start_col = excluded.start_col,
+                        start_byte = excluded.start_byte,
+                        end_line = excluded.end_line,
+                        end_col = excluded.end_col,
+                        end_byte = excluded.end_byte,
+                        confidence = excluded.confidence,
+                        is_async = excluded.is_async,
+                        signature = excluded.signature,
+                        docstring = excluded.docstring
+                    "#,
+                )?;
+                for row in &delta.upserted_symbols {
+                    sym_stmt.execute(params![
+                        row.id,
+                        row.name,
+                        row.qualified_name,
+                        row.kind,
+                        row.visibility,
+                        row.file_id,
+                        row.start_line,
+                        row.start_col,
+                        row.start_byte as i64,
+                        row.end_line,
+                        row.end_col,
+                        row.end_byte as i64,
+                        row.confidence,
+                        row.is_async,
+                        row.signature.as_deref(),
+                        row.docstring.as_deref(),
+                    ])?;
+                }
+            }
+
+            if !delta.upserted_files.is_empty() {
+                let mut clear_edges_stmt = tx.prepare_cached(
+                    "DELETE FROM edges WHERE source_id IN (SELECT symbol_id FROM symbols WHERE file_id = ?1)",
+                )?;
+                for (fid, _, _, _, _, _) in &delta.upserted_files {
+                    clear_edges_stmt.execute(params![*fid])?;
+                }
+            }
+
+            if !delta.upserted_edges.is_empty() {
+                if let Some(ref rev) = delta.revision_id {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO revisions (revision_id, timestamp) VALUES (?1, ?2)",
+                        params![rev, now],
+                    )?;
+                }
+                let mut edge_stmt = tx.prepare_cached(
+                    r#"
+                    INSERT INTO edges (source_id, target_id, relationship, confidence, call_site_start_byte, call_site_end_byte, revision_id)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    ON CONFLICT(source_id, target_id, relationship) DO UPDATE SET
+                        confidence = excluded.confidence,
+                        call_site_start_byte = excluded.call_site_start_byte,
+                        call_site_end_byte = excluded.call_site_end_byte,
+                        revision_id = excluded.revision_id
+                    "#,
+                )?;
+                for e in &delta.upserted_edges {
+                    edge_stmt.execute(params![
+                        e.source_id,
+                        e.target_id,
+                        e.relationship,
+                        e.confidence,
+                        e.call_site_start_byte,
+                        e.call_site_end_byte,
+                        delta.revision_id.as_deref(),
+                    ])?;
+                }
+            }
+
+            if !delta.deleted_file_paths.is_empty() {
+                let mut del_file_stmt = tx.prepare_cached("DELETE FROM files WHERE path = ?1")?;
+                for path in &delta.deleted_file_paths {
+                    del_file_stmt.execute(params![path])?;
+                }
+            }
+
+            tx.commit()?;
+            Ok(())
         })
     }
 
@@ -1763,5 +2108,102 @@ mod tests {
             })
             .unwrap();
         assert!(has_provenance);
+    }
+
+    #[test]
+    fn test_incremental_delta_sync_and_cascade_delete() {
+        let engine = StorageEngine::open_in_memory().unwrap();
+        engine
+            .upsert_files_batch([
+                (FileId::new(1), "a.py", "hash_a1", 100, 5, "python"),
+                (FileId::new(2), "b.py", "hash_b1", 100, 5, "python"),
+            ])
+            .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = tarkik_core::StringInterner::new();
+        let s1 = table.next_symbol_id();
+        let s2 = table.next_symbol_id();
+        table.insert(tarkik_semantic::SymbolRecord {
+            id: s1,
+            name: interner.intern("alpha"),
+            qualified_name: interner.intern("alpha"),
+            kind: tarkik_core::SymbolKind::Function,
+            visibility: tarkik_core::Visibility::Public,
+            file_id: FileId::new(1),
+            scope_id: tarkik_semantic::ScopeId::new(0),
+            span: tarkik_core::Span::new(
+                tarkik_core::Position::new(1, 0, 0),
+                tarkik_core::Position::new(3, 0, 30),
+            ),
+            confidence: tarkik_core::Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        table.insert(tarkik_semantic::SymbolRecord {
+            id: s2,
+            name: interner.intern("beta_gone"),
+            qualified_name: interner.intern("beta_gone"),
+            kind: tarkik_core::SymbolKind::Function,
+            visibility: tarkik_core::Visibility::Public,
+            file_id: FileId::new(2),
+            scope_id: tarkik_semantic::ScopeId::new(0),
+            span: tarkik_core::Span::new(
+                tarkik_core::Position::new(1, 0, 0),
+                tarkik_core::Position::new(3, 0, 30),
+            ),
+            confidence: tarkik_core::Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        engine.sync_symbols(&table, &interner).unwrap();
+
+        let files = engine.list_persisted_files().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(engine.max_persisted_ids().unwrap(), (2, s2.as_u64()));
+        assert_eq!(engine.load_persisted_symbol_refs().unwrap().len(), 2);
+
+        // Update a.py (keep s1), delete b.py (cascades s2 + FTS)
+        engine
+            .apply_incremental_delta(IncrementalDbDelta {
+                upserted_files: vec![(
+                    1,
+                    "a.py".to_string(),
+                    "hash_a2".to_string(),
+                    120,
+                    6,
+                    "python".to_string(),
+                )],
+                deleted_symbol_ids: Vec::new(),
+                upserted_symbols: vec![DeltaSymbolRow {
+                    id: s1.as_u64() as i64,
+                    name: "alpha".to_string(),
+                    qualified_name: "alpha".to_string(),
+                    kind: symbol_kind_to_u8(tarkik_core::SymbolKind::Function) as i32,
+                    visibility: visibility_to_u8(tarkik_core::Visibility::Public) as i32,
+                    file_id: 1,
+                    start_line: 1,
+                    start_col: 0,
+                    start_byte: 0,
+                    end_line: 3,
+                    end_col: 0,
+                    end_byte: 30,
+                    confidence: confidence_to_u8(tarkik_core::Confidence::Confirmed) as i32,
+                    is_async: 0,
+                    signature: None,
+                    docstring: None,
+                }],
+                upserted_edges: Vec::new(),
+                deleted_file_paths: vec!["b.py".to_string()],
+                revision_id: Some("HEAD".to_string()),
+            })
+            .unwrap();
+
+        assert_eq!(engine.file_count().unwrap(), 1);
+        assert_eq!(engine.symbol_count().unwrap(), 1);
+        assert!(engine.search_symbols("beta_gone", 10).unwrap().is_empty());
+        assert_eq!(engine.search_symbols("alpha", 10).unwrap().len(), 1);
     }
 }

@@ -50,11 +50,16 @@ pub use details::{
     ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding, SymbolDetails,
 };
 pub use error::{SemanticError, SemanticResult};
-pub use pipeline::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
+pub use pipeline::{
+    DirtyProcessResult, DirtySourceFile, IncrementalDiscovery, ProcessedFileReport,
+    SemanticIngestionSummary, SemanticPipeline,
+};
 pub use reference::{Reference, ReferenceKind};
 pub use resolution::ReferenceResolver;
 pub use scope::{Scope, ScopeId, ScopeKind, ScopeTree};
-pub use symbol_table::{SymbolHotRecord, SymbolRecord, SymbolTable};
+pub use symbol_table::{
+    SymbolHotRecord, SymbolNameEntry, SymbolNameIndex, SymbolRecord, SymbolTable,
+};
 
 #[cfg(test)]
 mod tests {

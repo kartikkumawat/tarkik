@@ -96,6 +96,18 @@ impl SemanticAnalyzer {
         self.analyze_file_incremental(file_id, parsed, source, &[])
     }
 
+    /// Registers symbols, builds the scope tree, and extracts references without running
+    /// reference resolution (intended for multi-file batch pipelines that resolve all files
+    /// together once the full [`SymbolNameIndex`] is built).
+    pub fn analyze_file_symbols_only(
+        &self,
+        file_id: FileId,
+        parsed: &ParsedFile,
+        source: &[u8],
+    ) -> SemanticResult<SemanticFileSummary> {
+        self.analyze_file_internal(file_id, parsed, source, &[], false)
+    }
+
     /// Analyzes a parsed source file incrementally, matching and preserving `SymbolId`s
     /// for existing symbols in the file to prevent symbol identity churn and orphaned graph nodes.
     pub fn analyze_file_incremental(
@@ -104,6 +116,28 @@ impl SemanticAnalyzer {
         parsed: &ParsedFile,
         source: &[u8],
         existing_symbols: &[SymbolRecord],
+    ) -> SemanticResult<SemanticFileSummary> {
+        self.analyze_file_internal(file_id, parsed, source, existing_symbols, true)
+    }
+
+    /// Analyzes a parsed source file incrementally while optionally deferring reference resolution.
+    pub fn analyze_file_incremental_symbols_only(
+        &self,
+        file_id: FileId,
+        parsed: &ParsedFile,
+        source: &[u8],
+        existing_symbols: &[SymbolRecord],
+    ) -> SemanticResult<SemanticFileSummary> {
+        self.analyze_file_internal(file_id, parsed, source, existing_symbols, false)
+    }
+
+    fn analyze_file_internal(
+        &self,
+        file_id: FileId,
+        parsed: &ParsedFile,
+        source: &[u8],
+        existing_symbols: &[SymbolRecord],
+        resolve_references: bool,
     ) -> SemanticResult<SemanticFileSummary> {
         let root_node = parsed.tree.root_node();
         let file_span = node_span(&root_node);
@@ -199,25 +233,27 @@ impl SemanticAnalyzer {
         let mut references = Vec::new();
         self.extract_ast_references(&root_node, source, file_id, &scope_tree, &mut references);
 
-        // Phase 3.3: Scope-Aware Reference Resolution
-        let resolver = ReferenceResolver::new(&self.symbol_table);
-        resolver.resolve_all(
-            &mut references,
-            &scope_tree,
-            &parsed.imports,
-            &self.interner,
-        );
-
-        // Tabulate confidence metrics
+        // Phase 3.3: Scope-Aware Reference Resolution (deferred in batch repository pipelines)
         let mut confirmed = 0;
         let mut inferred = 0;
-        let mut unresolved = 0;
+        let mut unresolved = references.len();
 
-        for r in &references {
-            match r.confidence {
-                Confidence::Confirmed => confirmed += 1,
-                Confidence::Inferred => inferred += 1,
-                Confidence::Unresolved => unresolved += 1,
+        if resolve_references {
+            let resolver = ReferenceResolver::new(&self.symbol_table);
+            resolver.resolve_all(
+                &mut references,
+                &scope_tree,
+                &parsed.imports,
+                &self.interner,
+            );
+
+            unresolved = 0;
+            for r in &references {
+                match r.confidence {
+                    Confidence::Confirmed => confirmed += 1,
+                    Confidence::Inferred => inferred += 1,
+                    Confidence::Unresolved => unresolved += 1,
+                }
             }
         }
 

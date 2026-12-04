@@ -26,7 +26,10 @@ pub mod snapshot;
 pub mod spec_gate;
 
 pub use cas::ContentAddressedStore;
-pub use db::{nocase_upper_bound, CompilerEdgeInput, FtsSymbolHit, StorageEngine};
+pub use db::{
+    nocase_upper_bound, CompilerEdgeInput, DeltaEdgeRow, DeltaSymbolRow, FtsSymbolHit,
+    IncrementalDbDelta, PersistedFileMeta, PersistedSymbolRef, StorageEngine,
+};
 pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use git_churn::{sync_git_history_incremental, CoChangeHit, GitChurnSyncReport};

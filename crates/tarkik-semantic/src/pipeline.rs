@@ -112,6 +112,49 @@ impl SemanticIngestionSummary {
     }
 }
 
+/// Raw changed/added source file collected during incremental repository discovery.
+#[derive(Debug)]
+pub struct DirtySourceFile {
+    /// Normalized repository-relative path.
+    pub relative_path: String,
+    /// BLAKE3 revision hash.
+    pub revision: RevisionId,
+    /// Detected language.
+    pub language: SupportedLanguage,
+    /// File size in bytes.
+    pub size_bytes: u64,
+    /// Raw UTF-8 validated source bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Output of fast hash-based incremental repository discovery against persisted hashes.
+#[derive(Debug)]
+pub struct IncrementalDiscovery {
+    /// Total files visited by the scanner.
+    pub total_scanned_files: usize,
+    /// All active supported-language relative paths currently present on disk.
+    pub active_supported_paths: Vec<String>,
+    /// Files whose content hash differs from persisted state or that are newly added.
+    pub dirty_files: Vec<DirtySourceFile>,
+    /// Number of supported-language files whose content hash matched persisted state.
+    pub unchanged_files: usize,
+    /// Elapsed wall time for discovery + hashing.
+    pub scan_duration: Duration,
+}
+
+/// Output of parsing and cross-file resolving dirty files during an incremental delta sync.
+#[derive(Debug)]
+pub struct DirtyProcessResult {
+    /// Processed dirty file reports.
+    pub reports: Vec<ProcessedFileReport>,
+    /// Symbol IDs from modified files that were removed during re-analysis.
+    pub deleted_symbol_ids: Vec<tarkik_core::SymbolId>,
+    /// Time spent parsing dirty files.
+    pub parse_duration: Duration,
+    /// Time spent resolving references in dirty files.
+    pub resolution_duration: Duration,
+}
+
 /// Unified, three-phase semantic ingestion pipeline.
 pub struct SemanticPipeline {
     scanner: RepositoryScanner,
@@ -176,8 +219,168 @@ impl SemanticPipeline {
         &self.interner
     }
 
-    fn next_file_id(&self) -> FileId {
+    /// Ensures newly allocated `FileId`s start at least at `next_min`.
+    pub fn ensure_file_id_at_least(&self, next_min: u32) {
+        let _ = self.file_id_counter.fetch_max(next_min, Ordering::Relaxed);
+    }
+
+    /// Allocates the next monotonic `FileId`.
+    pub fn allocate_file_id(&self) -> FileId {
         FileId::new(self.file_id_counter.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn next_file_id(&self) -> FileId {
+        self.allocate_file_id()
+    }
+
+    /// Discovers supported files on disk and compares BLAKE3 content hashes against
+    /// `existing_hashes`, buffering raw bytes ONLY for added or modified files.
+    pub fn discover_incremental_changes(
+        &self,
+        repo_root: &Path,
+        existing_hashes: &std::collections::HashMap<String, String>,
+    ) -> SemanticResult<IncrementalDiscovery> {
+        if !repo_root.is_dir() {
+            return Err(SemanticError::ResolutionError(format!(
+                "Repository root '{}' is not a valid directory",
+                repo_root.display()
+            )));
+        }
+
+        let scan_start = Instant::now();
+        let active_paths = Mutex::new(Vec::new());
+        let dirty_files = Mutex::new(Vec::new());
+        let unchanged = std::sync::atomic::AtomicUsize::new(0);
+
+        let total_scanned = self
+            .scanner
+            .scan_and_process_streaming_with_arena(repo_root, |discovered, bytes, _arena| {
+                let Some(adapter) = self.registry.get_for_path(&discovered.absolute_path) else {
+                    return;
+                };
+                if ContentHasher::validate_utf8(bytes).is_err() {
+                    return;
+                }
+                let hash_hex = discovered.revision.as_str();
+                active_paths.lock().push(discovered.relative_path.clone());
+
+                if existing_hashes
+                    .get(&discovered.relative_path)
+                    .map(String::as_str)
+                    == Some(hash_hex)
+                {
+                    unchanged.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    dirty_files.lock().push(DirtySourceFile {
+                        relative_path: discovered.relative_path,
+                        revision: discovered.revision,
+                        language: adapter.language(),
+                        size_bytes: discovered.size_bytes,
+                        bytes: bytes.to_vec(),
+                    });
+                }
+            })
+            .map_err(|e| SemanticError::ResolutionError(e.to_string()))?;
+
+        Ok(IncrementalDiscovery {
+            total_scanned_files: total_scanned,
+            active_supported_paths: active_paths.into_inner(),
+            dirty_files: dirty_files.into_inner(),
+            unchanged_files: unchanged.load(Ordering::Relaxed),
+            scan_duration: scan_start.elapsed(),
+        })
+    }
+
+    /// Parses and analyzes a batch of dirty source files against a seeded [`SymbolTable`],
+    /// preserving matched `SymbolId`s and resolving references across the repository.
+    pub fn process_dirty_files(
+        &self,
+        dirty: Vec<(FileId, DirtySourceFile, Vec<crate::SymbolRecord>)>,
+    ) -> DirtyProcessResult {
+        let parse_start = Instant::now();
+        let reports_mutex = Mutex::new(Vec::with_capacity(dirty.len()));
+        let deleted_syms_mutex = Mutex::new(Vec::new());
+
+        dirty
+            .into_par_iter()
+            .for_each(|(file_id, src, existing_syms)| {
+                let Ok(source_str) = std::str::from_utf8(&src.bytes) else {
+                    return;
+                };
+                let Ok(parsed) = self.pool.parse_source(src.language, source_str) else {
+                    return;
+                };
+                let line_count = count_source_lines(source_str);
+                if let Ok(semantic) = self.analyzer.analyze_file_incremental_symbols_only(
+                    file_id,
+                    &parsed,
+                    &src.bytes,
+                    &existing_syms,
+                ) {
+                    let mut kept = std::collections::HashSet::with_capacity(semantic.symbols.len());
+                    for s in &semantic.symbols {
+                        kept.insert(s.id);
+                    }
+                    {
+                        let mut del_guard = deleted_syms_mutex.lock();
+                        for old in &existing_syms {
+                            if !kept.contains(&old.id) {
+                                del_guard.push(old.id);
+                            }
+                        }
+                    }
+                    reports_mutex.lock().push(ProcessedFileReport {
+                        relative_path: src.relative_path,
+                        revision: src.revision,
+                        language: src.language,
+                        size_bytes: src.size_bytes,
+                        line_count,
+                        semantic,
+                        imports: parsed.imports,
+                        syntax_errors_count: parsed.syntax_errors.len(),
+                    });
+                }
+            });
+
+        let parse_duration = parse_start.elapsed();
+        let mut reports = reports_mutex.into_inner();
+        reports.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+        let res_start = Instant::now();
+        let name_index = self.symbol_table.build_name_index();
+        let resolver = ReferenceResolver::with_index(&self.symbol_table, &name_index);
+        let interner = &self.interner;
+
+        reports.par_iter_mut().for_each(|file_report| {
+            resolver.resolve_all(
+                &mut file_report.semantic.references,
+                &file_report.semantic.scope_tree,
+                &file_report.imports,
+                interner,
+            );
+            let mut conf = 0;
+            let mut inf = 0;
+            let mut unres = 0;
+            for r in &file_report.semantic.references {
+                match r.confidence {
+                    Confidence::Confirmed => conf += 1,
+                    Confidence::Inferred => inf += 1,
+                    Confidence::Unresolved => unres += 1,
+                }
+            }
+            file_report.semantic.confirmed_references = conf;
+            file_report.semantic.inferred_references = inf;
+            file_report.semantic.unresolved_references = unres;
+            file_report.semantic.scope_tree = Default::default();
+        });
+        let resolution_duration = res_start.elapsed();
+
+        DirtyProcessResult {
+            reports,
+            deleted_symbol_ids: deleted_syms_mutex.into_inner(),
+            parse_duration,
+            resolution_duration,
+        }
     }
 
     /// Freezes all interned strings into a versioned `cold_<rev>.bin` table in `cold_dir`,
@@ -255,7 +458,10 @@ impl SemanticPipeline {
                 let line_count = count_source_lines(source);
                 let file_id = self.next_file_id();
 
-                if let Ok(semantic) = self.analyzer.analyze_file(file_id, &parsed, bytes) {
+                if let Ok(semantic) = self
+                    .analyzer
+                    .analyze_file_symbols_only(file_id, &parsed, bytes)
+                {
                     let report = ProcessedFileReport {
                         relative_path: discovered.relative_path,
                         revision: discovered.revision,
@@ -278,9 +484,10 @@ impl SemanticPipeline {
         // Sort deterministically by relative path
         processed_files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
-        // Phase 3.2: Parallel Cross-File Reference Resolution
+        // Phase 3.2: Parallel Cross-File Reference Resolution using ephemeral sorted name index
         let res_start = Instant::now();
-        let resolver = ReferenceResolver::new(&self.symbol_table);
+        let name_index = self.symbol_table.build_name_index();
+        let resolver = ReferenceResolver::with_index(&self.symbol_table, &name_index);
         let interner = &self.interner;
 
         processed_files.par_iter_mut().for_each(|file_report| {

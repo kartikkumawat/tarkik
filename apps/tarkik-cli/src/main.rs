@@ -3,24 +3,33 @@ mod installer;
 mod spec_check;
 
 use anyhow::{bail, Context, Result};
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
-#[cfg(feature = "bundled-explorer")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tarkik_analyzer::{AnalysisReport, DiagnosticSeverity, StaticAnalyzer};
-use tarkik_core::SymbolId;
+use tarkik_core::{FileId, Position, Span, SymbolId};
 #[cfg(feature = "bundled-explorer")]
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::{build_review_pack, ControlPlanePolicy, ImpactAnalyzer};
 use tarkik_language::LanguageRegistry;
-use tarkik_semantic::{ProcessedFileReport, SemanticIngestionSummary, SemanticPipeline};
-use tarkik_storage::{sync_git_history_incremental, SnapshotMetadata, StorageEngine};
+use tarkik_semantic::symbol_table::{
+    confidence_from_u8, confidence_to_u8, symbol_kind_from_u8, symbol_kind_to_u8,
+    visibility_from_u8, visibility_to_u8,
+};
+use tarkik_semantic::{
+    DirtySourceFile, ProcessedFileReport, ScopeId, SemanticIngestionSummary, SemanticPipeline,
+    SymbolRecord,
+};
+use tarkik_storage::{
+    sync_git_history_incremental, DeltaEdgeRow, DeltaSymbolRow, IncrementalDbDelta,
+    PersistedFileMeta, SnapshotMetadata, StorageEngine,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
@@ -1585,6 +1594,17 @@ fn run_pipeline(
     let registry = Arc::new(LanguageRegistry::new());
     let mut pipeline = SemanticPipeline::new(registry);
 
+    if impact_target.is_none() {
+        if let Some(ref path) = db_path {
+            if path.exists()
+                && try_incremental_persist(&target_dir, path, storage_quota_mb, &pipeline)?
+            {
+                reclaim_mimalloc_pages();
+                return Ok(());
+            }
+        }
+    }
+
     // Phases 1-3: Streaming Ingestion, Parsing & Semantic Resolution
     let summary = pipeline
         .ingest_repository(&target_dir)
@@ -1691,6 +1711,276 @@ fn run_pipeline(
     }
 
     Ok(())
+}
+
+/// Fast incremental `--persist` delta path: hashes files in parallel, skips re-parsing all
+/// unchanged files when `<= 25%` (and `<= 256` files) changed, and applies an atomic SQLite delta.
+/// Returns `Ok(true)` if handled incrementally, or `Ok(false)` to fall back to the full pipeline.
+fn try_incremental_persist(
+    target_dir: &Path,
+    db_path: &Path,
+    storage_quota_mb: Option<u64>,
+    pipeline: &SemanticPipeline,
+) -> Result<bool> {
+    let total_start = Instant::now();
+    let mut storage =
+        StorageEngine::open(db_path).context("failed to open existing persistent database")?;
+    if let Some(quota_mb) = storage_quota_mb {
+        let quota_cfg = tarkik_storage::StorageQuotaConfig {
+            total_quota_bytes: quota_mb.max(1).saturating_mul(1024 * 1024),
+            ..tarkik_storage::StorageQuotaConfig::default()
+        };
+        storage.set_quota_config(quota_cfg);
+    }
+
+    let persisted_files = storage.list_persisted_files()?;
+    if persisted_files.is_empty() || storage.symbol_count()? == 0 {
+        return Ok(false);
+    }
+
+    let mut existing_hashes: HashMap<String, String> =
+        HashMap::with_capacity(persisted_files.len());
+    let mut existing_by_path: HashMap<&str, &PersistedFileMeta> =
+        HashMap::with_capacity(persisted_files.len());
+    for f in &persisted_files {
+        existing_hashes.insert(f.path.clone(), f.content_hash.clone());
+        existing_by_path.insert(f.path.as_str(), f);
+    }
+
+    let discovery = pipeline
+        .discover_incremental_changes(target_dir, &existing_hashes)
+        .context("failed incremental discovery")?;
+
+    let active_set: HashSet<&str> = discovery
+        .active_supported_paths
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut removed_paths = Vec::new();
+    let mut removed_file_ids = HashSet::new();
+    for f in &persisted_files {
+        if !active_set.contains(f.path.as_str()) {
+            removed_paths.push(f.path.clone());
+            removed_file_ids.insert(f.file_id);
+        }
+    }
+
+    let dirty_count = discovery.dirty_files.len();
+    if dirty_count > 256 || (dirty_count * 4 > persisted_files.len() && persisted_files.len() >= 10)
+    {
+        return Ok(false);
+    }
+
+    let storage_start = Instant::now();
+    let mut parse_duration = Duration::ZERO;
+    let mut resolution_duration = Duration::ZERO;
+    let mut synced_symbols = 0usize;
+    let mut synced_edges = 0usize;
+
+    if dirty_count == 0 && removed_paths.is_empty() {
+        let _ = storage.enforce_quota();
+    } else if dirty_count == 0 {
+        storage
+            .apply_incremental_delta(IncrementalDbDelta {
+                deleted_file_paths: removed_paths,
+                ..Default::default()
+            })
+            .context("failed to prune removed files")?;
+        let _ = storage.enforce_quota();
+    } else {
+        let (max_fid, max_sid) = storage.max_persisted_ids()?;
+        pipeline.ensure_file_id_at_least(max_fid.saturating_add(1));
+        pipeline
+            .symbol_table()
+            .ensure_counter_at_least(max_sid.saturating_add(1));
+
+        let mut dirty_inputs_meta: Vec<(FileId, DirtySourceFile)> = Vec::with_capacity(dirty_count);
+        let mut dirty_file_ids: HashSet<u32> = HashSet::with_capacity(dirty_count);
+        for src in discovery.dirty_files {
+            let fid = existing_by_path
+                .get(src.relative_path.as_str())
+                .map(|m| FileId::new(m.file_id))
+                .unwrap_or_else(|| pipeline.allocate_file_id());
+            dirty_file_ids.insert(fid.as_u32());
+            dirty_inputs_meta.push((fid, src));
+        }
+
+        let persisted_syms = storage.load_persisted_symbol_refs()?;
+        let interner = pipeline.interner();
+        let sym_table = pipeline.symbol_table();
+        let mut existing_by_dirty_fid: HashMap<u32, Vec<SymbolRecord>> =
+            HashMap::with_capacity(dirty_count);
+
+        for ps in persisted_syms {
+            if removed_file_ids.contains(&ps.file_id) {
+                continue;
+            }
+            let rec = SymbolRecord {
+                id: SymbolId::new(ps.symbol_id),
+                name: interner.intern(&ps.name),
+                qualified_name: interner.intern(&ps.qualified_name),
+                kind: symbol_kind_from_u8(ps.kind),
+                visibility: visibility_from_u8(ps.visibility),
+                file_id: FileId::new(ps.file_id),
+                scope_id: ScopeId::new(0),
+                span: Span::new(
+                    Position::new(ps.start_line, ps.start_col, ps.start_byte),
+                    Position::new(ps.end_line, ps.end_col, ps.end_byte),
+                ),
+                confidence: confidence_from_u8(ps.confidence),
+                is_async: ps.is_async,
+                signature: None,
+                docstring: None,
+            };
+            if dirty_file_ids.contains(&ps.file_id) {
+                existing_by_dirty_fid
+                    .entry(ps.file_id)
+                    .or_default()
+                    .push(rec);
+            } else {
+                sym_table.insert(rec);
+            }
+        }
+
+        let dirty_inputs: Vec<(FileId, DirtySourceFile, Vec<SymbolRecord>)> = dirty_inputs_meta
+            .into_iter()
+            .map(|(fid, src)| {
+                let existing = existing_by_dirty_fid
+                    .remove(&fid.as_u32())
+                    .unwrap_or_default();
+                (fid, src, existing)
+            })
+            .collect();
+
+        let proc_res = pipeline.process_dirty_files(dirty_inputs);
+        parse_duration = proc_res.parse_duration;
+        resolution_duration = proc_res.resolution_duration;
+
+        let mut delta = IncrementalDbDelta {
+            deleted_symbol_ids: proc_res
+                .deleted_symbol_ids
+                .into_iter()
+                .map(|id| id.as_u64())
+                .collect(),
+            deleted_file_paths: removed_paths,
+            revision_id: Some("HEAD".to_string()),
+            ..Default::default()
+        };
+
+        for report in &proc_res.reports {
+            delta.upserted_files.push((
+                report.semantic.file_id.as_u32(),
+                report.relative_path.clone(),
+                report.revision.as_str().to_string(),
+                report.size_bytes as usize,
+                report.line_count,
+                report.language.as_str().to_string(),
+            ));
+
+            for sym_span in &report.semantic.symbols {
+                if let Some(rec) = sym_table.get(sym_span.id) {
+                    let name = interner
+                        .resolve_cow(rec.name)
+                        .unwrap_or_default()
+                        .into_owned();
+                    let qualified_name = interner
+                        .resolve_cow(rec.qualified_name)
+                        .unwrap_or_default()
+                        .into_owned();
+                    delta.upserted_symbols.push(DeltaSymbolRow {
+                        id: rec.id.as_u64() as i64,
+                        name,
+                        qualified_name,
+                        kind: symbol_kind_to_u8(rec.kind) as i32,
+                        visibility: visibility_to_u8(rec.visibility) as i32,
+                        file_id: rec.file_id.as_u32(),
+                        start_line: rec.span.start.line,
+                        start_col: rec.span.start.column,
+                        start_byte: rec.span.start.byte_offset,
+                        end_line: rec.span.end.line,
+                        end_col: rec.span.end.column,
+                        end_byte: rec.span.end.byte_offset,
+                        confidence: confidence_to_u8(rec.confidence) as i32,
+                        is_async: rec.is_async as i32,
+                        signature: rec.signature,
+                        docstring: rec.docstring,
+                    });
+                }
+            }
+
+            let file_edges = GraphBuilder::extract_edges_slice(
+                &report.revision,
+                &report.semantic.symbols,
+                &report.semantic.references,
+            );
+            for (src, tgt, edge) in file_edges {
+                let (cs_start, cs_end) = edge
+                    .call_site_span
+                    .map(|s| {
+                        (
+                            Some(s.start.byte_offset as i64),
+                            Some(s.end.byte_offset as i64),
+                        )
+                    })
+                    .unwrap_or((None, None));
+                delta.upserted_edges.push(DeltaEdgeRow {
+                    source_id: src.as_u64() as i64,
+                    target_id: tgt.as_u64() as i64,
+                    relationship: edge.relationship as u8 as i32,
+                    confidence: confidence_to_u8(edge.confidence) as i32,
+                    call_site_start_byte: cs_start,
+                    call_site_end_byte: cs_end,
+                });
+            }
+        }
+
+        synced_symbols = delta.upserted_symbols.len();
+        synced_edges = delta.upserted_edges.len();
+        storage
+            .apply_incremental_delta(delta)
+            .context("failed to apply incremental storage delta")?;
+        let _ = storage.enforce_quota();
+    }
+
+    let cache_dir = target_dir.join(".tarkik").join("cache");
+    let _ = tarkik_storage::DerivedSnapshotCache::cleanup_stale_temps(&cache_dir);
+    let storage_duration = storage_start.elapsed();
+
+    let total_files = storage.file_count().unwrap_or(0);
+    let total_symbols = storage.symbol_count().unwrap_or(0);
+    let total_edges = storage.edge_count().unwrap_or(0);
+
+    println!(
+        "Phase 1 (Filesystem):  {} files discovered in {:.2?} (incremental: {} unchanged, {} dirty)",
+        discovery.total_scanned_files,
+        discovery.scan_duration,
+        discovery.unchanged_files,
+        dirty_count
+    );
+    println!(
+        "Phase 2 (AST Parser):  {} dirty files parsed in {:.2?}",
+        dirty_count, parse_duration
+    );
+    println!(
+        "Phase 3 (Semantics):   delta references resolved in {:.2?}",
+        resolution_duration
+    );
+    println!("Phase 4 (Graph Engine):delta edges updated cleanly");
+    println!(
+        "Phase 5 (Storage/WAL): incremental delta persisted in {:.2?} ({} sym, {} edge synced)",
+        storage_duration, synced_symbols, synced_edges
+    );
+    println!("------------------------------------------------------------");
+    println!(
+        "Relational Entities:   {} files, {} symbols, {} edges (total elapsed {:.2?})",
+        total_files,
+        total_symbols,
+        total_edges,
+        total_start.elapsed()
+    );
+    println!("============================================================");
+
+    Ok(true)
 }
 
 struct PipelineStats<'a> {

@@ -474,7 +474,8 @@ impl ExplorerEngine {
                     return;
                 };
                 let file_id = FileId::new(file_id_counter.fetch_add(1, Ordering::Relaxed));
-                let Ok(semantic) = analyzer.analyze_file(file_id, &parsed, bytes) else {
+                let Ok(semantic) = analyzer.analyze_file_symbols_only(file_id, &parsed, bytes)
+                else {
                     return;
                 };
                 let rich = extract_rich_file_details(
@@ -509,7 +510,8 @@ impl ExplorerEngine {
         let mut parsed_entries = parsed_entries_mutex.into_inner();
 
         // Cross-file reference resolution once all symbols are registered in SymbolTable
-        let resolver = ReferenceResolver::new(&symbol_table);
+        let name_index = symbol_table.build_name_index();
+        let resolver = ReferenceResolver::with_index(&symbol_table, &name_index);
         let interner_ref = &interner;
         parse_pool.install(|| {
             parsed_entries.par_iter_mut().for_each(|entry| {
@@ -844,7 +846,7 @@ impl ExplorerEngine {
                 Err(_) => continue,
             };
 
-            let semantic = match analyzer.analyze_file_incremental(
+            let semantic = match analyzer.analyze_file_incremental_symbols_only(
                 fid,
                 &parsed,
                 content.as_bytes(),
@@ -889,7 +891,8 @@ impl ExplorerEngine {
         }
 
         // Re-resolve references on modified files inside the bounded background Rayon pool.
-        let resolver = ReferenceResolver::new(&self.symbol_table);
+        let name_index = self.symbol_table.build_name_index();
+        let resolver = ReferenceResolver::with_index(&self.symbol_table, &name_index);
         let touched_set: HashSet<FileId> = touched_file_ids.iter().copied().collect();
         self.bg_pool.install(|| {
             files_map.par_iter_mut().for_each(|(fid, entry)| {

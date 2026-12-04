@@ -286,6 +286,56 @@ impl TableInner {
     }
 }
 
+/// Compact 24-byte entry in an ephemeral [`SymbolNameIndex`] for $O(\log S)$ candidate lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SymbolNameEntry {
+    /// Interned identifier name (`StringId::as_u32()`).
+    pub name: u32,
+    /// Enclosing source file identifier.
+    pub file_id: FileId,
+    /// Enclosing lexical scope identifier.
+    pub scope_id: ScopeId,
+    /// Authoritative symbol identifier.
+    pub symbol_id: SymbolId,
+    /// Interned qualified name.
+    pub qualified_name: StringId,
+}
+
+/// Ephemeral sorted lookup index over live [`SymbolHotRecord`] entries.
+///
+/// Built in $O(S \log S)$ once before batch reference resolution and dropped immediately
+/// afterward so steady-state RAM does not retain a permanent `by_name` hash map.
+#[derive(Debug)]
+pub struct SymbolNameIndex {
+    entries: Vec<SymbolNameEntry>,
+}
+
+impl SymbolNameIndex {
+    /// Returns all live symbol candidates matching `name` in $O(\log S)$ time with zero allocations.
+    #[inline]
+    pub fn candidates_for_name(&self, name: StringId) -> &[SymbolNameEntry] {
+        let target = name.as_u32();
+        let start = self.entries.partition_point(|e| e.name < target);
+        if start >= self.entries.len() || self.entries[start].name != target {
+            return &[];
+        }
+        let len = self.entries[start..].partition_point(|e| e.name == target);
+        &self.entries[start..start + len]
+    }
+
+    /// Returns the number of indexed live symbol records.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if no live symbols were indexed.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Concurrent, memory-bounded symbol table backed by 32-byte `SymbolHotRecord`s and a free-list.
 pub struct SymbolTable {
     inner: RwLock<TableInner>,
@@ -304,6 +354,12 @@ impl SymbolTable {
     /// Allocates a new monotonically increasing `SymbolId`.
     pub fn next_symbol_id(&self) -> SymbolId {
         SymbolId::new(self.counter.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Advances the internal ID counter to at least `next_min` to avoid collisions when resuming
+    /// incrementally from persisted storage.
+    pub fn ensure_counter_at_least(&self, next_min: u64) {
+        let _ = self.counter.fetch_max(next_min, Ordering::Relaxed);
     }
 
     /// Inserts or updates a symbol record in the table and updates `by_id` and `by_file`.
@@ -516,6 +572,26 @@ impl SymbolTable {
             }
         }
         out
+    }
+
+    /// Builds an ephemeral sorted [`SymbolNameIndex`] over all live records for lock-free
+    /// $O(\log S)$ reference resolution across Rayon workers.
+    pub fn build_name_index(&self) -> SymbolNameIndex {
+        let inner = self.inner.read();
+        let mut entries = Vec::with_capacity(inner.by_id.len());
+        for rec in &inner.records {
+            if !rec.is_deleted() {
+                entries.push(SymbolNameEntry {
+                    name: rec.name,
+                    file_id: rec.file_id(),
+                    scope_id: rec.scope_id(),
+                    symbol_id: rec.symbol_id(),
+                    qualified_name: rec.qualified_name_id(),
+                });
+            }
+        }
+        entries.sort_unstable_by_key(|e| (e.name, e.symbol_id.as_u64()));
+        SymbolNameIndex { entries }
     }
 
     /// Iterates over all live registered symbol records under a single read lock.

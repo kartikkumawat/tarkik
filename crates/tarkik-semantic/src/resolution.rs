@@ -7,22 +7,40 @@
 //! - `Inferred` for single unambiguous repository-wide symbol candidates.
 //! - `Unresolved` for missing or ambiguous targets (Principle 5: unknown stays unknown).
 
-use tarkik_core::Confidence;
+use smallvec::SmallVec;
+use std::borrow::Cow;
+use tarkik_core::{Confidence, FileId, StringId, SymbolId};
 use tarkik_language::ImportInfo;
 
 use crate::reference::Reference;
 use crate::scope::ScopeTree;
-use crate::symbol_table::SymbolTable;
+use crate::symbol_table::{SymbolNameEntry, SymbolNameIndex, SymbolTable};
 
 /// Scope-aware reference resolution engine.
 pub struct ReferenceResolver<'a> {
     symbol_table: &'a SymbolTable,
+    name_index: Option<&'a SymbolNameIndex>,
 }
 
 impl<'a> ReferenceResolver<'a> {
-    /// Creates a new `ReferenceResolver` backed by the repository `SymbolTable`.
+    /// Creates a new `ReferenceResolver` backed by the live repository `SymbolTable`.
     pub const fn new(symbol_table: &'a SymbolTable) -> Self {
-        Self { symbol_table }
+        Self {
+            symbol_table,
+            name_index: None,
+        }
+    }
+
+    /// Creates a lock-free, $O(\log S)$-indexed `ReferenceResolver` backed by an ephemeral
+    /// [`SymbolNameIndex`] built after all declarations have been registered.
+    pub const fn with_index(
+        symbol_table: &'a SymbolTable,
+        name_index: &'a SymbolNameIndex,
+    ) -> Self {
+        Self {
+            symbol_table,
+            name_index: Some(name_index),
+        }
     }
 
     /// Resolves an unresolved reference within its enclosing file's scope tree and imports.
@@ -33,6 +51,37 @@ impl<'a> ReferenceResolver<'a> {
         imports: &[ImportInfo],
         interner: &tarkik_core::StringInterner,
     ) {
+        let mut qname_scratch: Vec<Option<String>> = Vec::new();
+        self.resolve_reference_with_scratch(
+            reference,
+            scope_tree,
+            imports,
+            interner,
+            &mut qname_scratch,
+        );
+    }
+
+    fn resolve_reference_with_scratch(
+        &self,
+        reference: &mut Reference,
+        scope_tree: &ScopeTree,
+        imports: &[ImportInfo],
+        interner: &tarkik_core::StringInterner,
+        qname_scratch: &mut Vec<Option<String>>,
+    ) {
+        if let Some(index) = self.name_index {
+            self.resolve_indexed(
+                index,
+                reference,
+                scope_tree,
+                imports,
+                interner,
+                qname_scratch,
+            );
+            return;
+        }
+
+        // Fallback path for callers using live `SymbolTable` without a prebuilt `SymbolNameIndex`.
         // Step 1: Lexical Scope Ancestor Walk (Innermost to Global, O(1) indexed)
         let ancestors = scope_tree.ancestor_chain(reference.scope_id);
         for &ancestor_scope_id in &ancestors {
@@ -51,47 +100,24 @@ impl<'a> ReferenceResolver<'a> {
         }
 
         // Step 2: Explicit File Imports Check
-        if let Some(name_str) = interner.resolve(reference.name) {
-            for import in imports {
-                // Check if symbol was explicitly imported (e.g. `from foo import bar`)
-                let matches_direct = import
-                    .imported_symbols
-                    .iter()
-                    .any(|sym| sym.as_str() == name_str.as_ref())
-                    || import.alias.as_deref() == Some(name_str.as_ref());
-
-                if matches_direct {
-                    let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
-                    for (cand_id, cand_file_id, _) in candidates {
-                        if cand_file_id != reference.file_id {
-                            reference.resolve(cand_id, Confidence::Confirmed);
-                            return;
-                        }
-                    }
-                }
-
-                // Check if symbol belongs to an imported module or class (Rust `::` or Python `.`)
-                let imported_module = import
-                    .module_path
-                    .split("::")
-                    .last()
-                    .and_then(|segment| segment.rsplit('.').next())
-                    .unwrap_or(&import.module_path);
-
-                let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
-                for (cand_id, cand_file_id, qname_id) in candidates {
-                    if cand_file_id != reference.file_id {
-                        if let Some(qname) = interner.resolve(qname_id) {
-                            if qname.starts_with(imported_module)
-                                || import
-                                    .imported_symbols
-                                    .iter()
-                                    .any(|s| qname.starts_with(s.as_str()))
-                            {
-                                reference.resolve(cand_id, Confidence::Confirmed);
-                                return;
-                            }
-                        }
+        if !imports.is_empty() {
+            let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
+            if let Some(first_cross) = candidates
+                .iter()
+                .find(|(_, cand_file_id, _)| *cand_file_id != reference.file_id)
+            {
+                if let Some(name_str) = interner.resolve_cow(reference.name) {
+                    if let Some(sym_id) = resolve_via_imports(
+                        candidates.iter().map(|&(id, fid, qid)| (id, fid, qid)),
+                        first_cross.0,
+                        reference.file_id,
+                        name_str.as_ref(),
+                        imports,
+                        interner,
+                        qname_scratch,
+                    ) {
+                        reference.resolve(sym_id, Confidence::Confirmed);
+                        return;
                     }
                 }
             }
@@ -117,6 +143,94 @@ impl<'a> ReferenceResolver<'a> {
         }
     }
 
+    fn resolve_indexed(
+        &self,
+        index: &SymbolNameIndex,
+        reference: &mut Reference,
+        scope_tree: &ScopeTree,
+        imports: &[ImportInfo],
+        interner: &tarkik_core::StringInterner,
+        qname_scratch: &mut Vec<Option<String>>,
+    ) {
+        let candidates = index.candidates_for_name(reference.name);
+        if candidates.is_empty() {
+            reference.confidence = Confidence::Unresolved;
+            return;
+        }
+
+        // Partition same-file candidates once (typically 0..3 entries) to avoid repeated scans.
+        let mut same_file: SmallVec<[SymbolNameEntry; 4]> = SmallVec::new();
+        let mut first_cross_file: Option<SymbolId> = None;
+        for &c in candidates {
+            if c.file_id == reference.file_id {
+                same_file.push(c);
+            } else if first_cross_file.is_none() {
+                first_cross_file = Some(c.symbol_id);
+            }
+        }
+
+        // Step 1: Lexical Scope Ancestor Walk (Innermost to Global)
+        if !same_file.is_empty() {
+            let ancestors = scope_tree.ancestor_chain(reference.scope_id);
+            for &ancestor_scope_id in &ancestors {
+                let mut matched_id: Option<SymbolId> = None;
+                let mut count = 0usize;
+                for c in &same_file {
+                    if c.scope_id == ancestor_scope_id {
+                        matched_id = Some(c.symbol_id);
+                        count += 1;
+                        if count > 1 {
+                            break;
+                        }
+                    }
+                }
+                if count == 1 {
+                    if let Some(id) = matched_id {
+                        reference.resolve(id, Confidence::Confirmed);
+                        return;
+                    }
+                } else if count > 1 {
+                    break;
+                }
+            }
+        }
+
+        // Step 2: Explicit File Imports Check
+        if !imports.is_empty() {
+            if let Some(first_cross_id) = first_cross_file {
+                if let Some(name_str) = interner.resolve_cow(reference.name) {
+                    if let Some(sym_id) = resolve_via_imports(
+                        candidates
+                            .iter()
+                            .map(|c| (c.symbol_id, c.file_id, c.qualified_name)),
+                        first_cross_id,
+                        reference.file_id,
+                        name_str.as_ref(),
+                        imports,
+                        interner,
+                        qname_scratch,
+                    ) {
+                        reference.resolve(sym_id, Confidence::Confirmed);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Step 3: Same-File Global Declaration Lookup
+        if same_file.len() == 1 {
+            reference.resolve(same_file[0].symbol_id, Confidence::Confirmed);
+            return;
+        }
+
+        // Step 4: Repository-Wide Lookup (Unambiguous Single Candidate)
+        if candidates.len() == 1 {
+            reference.resolve(candidates[0].symbol_id, Confidence::Inferred);
+        } else {
+            reference.confidence = Confidence::Unresolved;
+        }
+    }
+
     /// Resolves a slice of references in-place.
     pub fn resolve_all(
         &self,
@@ -125,12 +239,91 @@ impl<'a> ReferenceResolver<'a> {
         imports: &[ImportInfo],
         interner: &tarkik_core::StringInterner,
     ) {
+        let mut qname_scratch: Vec<Option<String>> = Vec::new();
         for reference in references.iter_mut() {
             if !reference.is_resolved() {
-                self.resolve_reference(reference, scope_tree, imports, interner);
+                self.resolve_reference_with_scratch(
+                    reference,
+                    scope_tree,
+                    imports,
+                    interner,
+                    &mut qname_scratch,
+                );
             }
         }
     }
+}
+
+fn import_matches_direct(import: &ImportInfo, name_str: &str) -> bool {
+    import
+        .imported_symbols
+        .iter()
+        .any(|sym| sym.as_str() == name_str)
+        || import.alias.as_deref() == Some(name_str)
+}
+
+fn import_module_segment(import: &ImportInfo) -> &str {
+    import
+        .module_path
+        .split("::")
+        .last()
+        .and_then(|segment| segment.rsplit('.').next())
+        .unwrap_or(&import.module_path)
+}
+
+fn qname_matches_import(qname: &str, imported_module: &str, import: &ImportInfo) -> bool {
+    qname.starts_with(imported_module)
+        || import
+            .imported_symbols
+            .iter()
+            .any(|s| qname.starts_with(s.as_str()))
+}
+
+fn resolve_via_imports<I>(
+    candidates: I,
+    first_cross_id: SymbolId,
+    ref_file_id: FileId,
+    name_str: &str,
+    imports: &[ImportInfo],
+    interner: &tarkik_core::StringInterner,
+    qname_scratch: &mut Vec<Option<String>>,
+) -> Option<SymbolId>
+where
+    I: IntoIterator<Item = (SymbolId, FileId, StringId)> + Clone,
+{
+    let mut resolved_cands: SmallVec<[(SymbolId, FileId, StringId); 8]> = SmallVec::new();
+    let mut populated = false;
+    qname_scratch.clear();
+
+    for import in imports {
+        if import_matches_direct(import, name_str) {
+            return Some(first_cross_id);
+        }
+
+        let imported_module = import_module_segment(import);
+        if !populated {
+            resolved_cands.extend(candidates.clone());
+            qname_scratch.reserve(resolved_cands.len());
+            for &(_, cand_file_id, qname_id) in &resolved_cands {
+                if cand_file_id != ref_file_id {
+                    let s = interner.resolve_cow(qname_id).map(Cow::into_owned);
+                    qname_scratch.push(s);
+                } else {
+                    qname_scratch.push(None);
+                }
+            }
+            populated = true;
+        }
+
+        for ((cand_id, _, _), qname_opt) in resolved_cands.iter().zip(qname_scratch.iter()) {
+            if let Some(qname) = qname_opt {
+                if qname_matches_import(qname, imported_module, import) {
+                    return Some(*cand_id);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -216,5 +409,140 @@ mod tests {
 
         assert!(!reference.is_resolved());
         assert_eq!(reference.confidence, Confidence::Unresolved);
+    }
+
+    #[test]
+    fn test_indexed_and_live_resolver_parity() {
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let root_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 1000));
+        let scope_tree = ScopeTree::new(root_span);
+
+        let helper_name = interner.intern("helper");
+        let helper_qname = interner.intern("mod_b::helper");
+        let unique_name = interner.intern("unique_global");
+        let local_name = interner.intern("same_file_fn");
+        let builtin_name = interner.intern("len");
+
+        let s_helper = table.next_symbol_id();
+        table.insert(SymbolRecord {
+            id: s_helper,
+            name: helper_name,
+            qualified_name: helper_qname,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: FileId::new(2),
+            scope_id: scope_tree.root(),
+            span: Span::new(Position::new(1, 1, 0), Position::new(2, 1, 20)),
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+
+        let s_unique = table.next_symbol_id();
+        table.insert(SymbolRecord {
+            id: s_unique,
+            name: unique_name,
+            qualified_name: unique_name,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: FileId::new(3),
+            scope_id: scope_tree.root(),
+            span: Span::new(Position::new(1, 1, 0), Position::new(2, 1, 20)),
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+
+        let s_local = table.next_symbol_id();
+        table.insert(SymbolRecord {
+            id: s_local,
+            name: local_name,
+            qualified_name: local_name,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Private,
+            file_id: FileId::new(1),
+            scope_id: scope_tree.root(),
+            span: Span::new(Position::new(1, 1, 0), Position::new(2, 1, 20)),
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+
+        let imports = vec![ImportInfo {
+            module_path: "pkg.mod_b".to_string(),
+            imported_symbols: smallvec::smallvec!["helper".to_string()],
+            alias: None,
+            is_glob: false,
+        }];
+
+        let base_refs = vec![
+            Reference::unresolved(
+                1,
+                helper_name,
+                ReferenceKind::Call,
+                FileId::new(1),
+                scope_tree.root(),
+                root_span,
+            ),
+            Reference::unresolved(
+                2,
+                local_name,
+                ReferenceKind::Call,
+                FileId::new(1),
+                scope_tree.root(),
+                root_span,
+            ),
+            Reference::unresolved(
+                3,
+                unique_name,
+                ReferenceKind::Call,
+                FileId::new(1),
+                scope_tree.root(),
+                root_span,
+            ),
+            Reference::unresolved(
+                4,
+                builtin_name,
+                ReferenceKind::Call,
+                FileId::new(1),
+                scope_tree.root(),
+                root_span,
+            ),
+        ];
+
+        let mut live_refs = base_refs.clone();
+        ReferenceResolver::new(&table).resolve_all(
+            &mut live_refs,
+            &scope_tree,
+            &imports,
+            &interner,
+        );
+
+        let name_index = table.build_name_index();
+        let mut idx_refs = base_refs;
+        ReferenceResolver::with_index(&table, &name_index).resolve_all(
+            &mut idx_refs,
+            &scope_tree,
+            &imports,
+            &interner,
+        );
+
+        assert_eq!(live_refs.len(), idx_refs.len());
+        for (l, r) in live_refs.iter().zip(idx_refs.iter()) {
+            assert_eq!(l.resolved_symbol, r.resolved_symbol);
+            assert_eq!(l.confidence, r.confidence);
+        }
+        assert_eq!(idx_refs[0].resolved_symbol, Some(s_helper));
+        assert_eq!(idx_refs[0].confidence, Confidence::Confirmed);
+        assert_eq!(idx_refs[1].resolved_symbol, Some(s_local));
+        assert_eq!(idx_refs[1].confidence, Confidence::Confirmed);
+        assert_eq!(idx_refs[2].resolved_symbol, Some(s_unique));
+        assert_eq!(idx_refs[2].confidence, Confidence::Inferred);
+        assert_eq!(idx_refs[3].resolved_symbol, None);
+        assert_eq!(idx_refs[3].confidence, Confidence::Unresolved);
     }
 }

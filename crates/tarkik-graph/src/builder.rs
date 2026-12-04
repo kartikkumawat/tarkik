@@ -81,6 +81,43 @@ impl GraphBuilder {
         symbols: &[SymbolSpan],
         references: &[Reference],
     ) {
+        Self::for_each_resolved_edge(
+            revision,
+            symbols,
+            references,
+            |caller_id, target_id, edge| {
+                let _ = graph.add_edge(caller_id, target_id, edge);
+            },
+        );
+    }
+
+    /// Extracts `(caller_id, target_id, GraphEdge)` tuples for a slice of symbols and references
+    /// without constructing a full `TarkikGraph`.
+    pub fn extract_edges_slice(
+        revision: &RevisionId,
+        symbols: &[SymbolSpan],
+        references: &[Reference],
+    ) -> Vec<(SymbolId, SymbolId, GraphEdge)> {
+        let mut out = Vec::new();
+        Self::for_each_resolved_edge(
+            revision,
+            symbols,
+            references,
+            |caller_id, target_id, edge| {
+                out.push((caller_id, target_id, edge));
+            },
+        );
+        out
+    }
+
+    fn for_each_resolved_edge<F>(
+        revision: &RevisionId,
+        symbols: &[SymbolSpan],
+        references: &[Reference],
+        mut emit: F,
+    ) where
+        F: FnMut(SymbolId, SymbolId, GraphEdge),
+    {
         for reference in references {
             // Principle 5: Unknown stays unknown. Skip unresolved references with no target.
             let Some(target_id) = reference.resolved_symbol else {
@@ -97,12 +134,11 @@ impl GraphBuilder {
                     ReferenceKind::VariableAccess => RelationshipKind::ReadsFrom,
                 };
 
-                let mut edge = GraphEdge::new(relationship, reference.confidence)
-                    .with_call_site(reference.span);
+                let edge = GraphEdge::new(relationship, reference.confidence)
+                    .with_call_site(reference.span)
+                    .with_revision(revision.clone());
 
-                edge = edge.with_revision(revision.clone());
-
-                let _ = graph.add_edge(caller_id, target_id, edge);
+                emit(caller_id, target_id, edge);
             }
         }
     }
