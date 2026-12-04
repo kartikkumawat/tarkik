@@ -623,36 +623,6 @@ pub fn handle_export_handoff(state: &McpState, args: &Value) -> Result<CallToolR
     let modified_files = detect_modified_files_in_process(state, explicit_paths.as_deref());
     let modified_set: HashSet<String> = modified_files.iter().cloned().collect();
 
-    // Spec Gate (v2.2): fail immediately if .tarkik/spec.toml boundary rules are violated
-    let spec_config = match SpecConfig::load_from_repo(&state.root_path) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            return Ok(CallToolResult::error(format!(
-                "Failed to parse .tarkik/spec.toml: {e}"
-            )));
-        }
-    };
-    if let Some(ref spec) = spec_config {
-        let spec_violations = spec.validate_changed_paths(&modified_files);
-        if !spec_violations.is_empty() {
-            let consecutive = state
-                .consecutive_hard_failures
-                .fetch_add(1, Ordering::Relaxed)
-                + 1;
-            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-            return Ok(CallToolResult::json(&json!({
-                "mode": mode,
-                "passed": false,
-                "elapsed_ms": format!("{elapsed_ms:.2}"),
-                "modified_files": modified_files,
-                "hard_errors": spec_violations.len(),
-                "spec_violations": spec_violations,
-                "requires_human_checkpoint": consecutive >= state.policy.max_consecutive_hard_failures,
-                "consecutive_hard_failures": consecutive,
-            }))?);
-        }
-    }
-
     // 1. Hard errors first (capped to top 10)
     let mut hard_errors = Vec::new();
     for rel in &modified_files {

@@ -99,7 +99,7 @@ pub fn execute_spec_checks(repo_root: &Path, auto_yes: bool) -> Result<Vec<SpecC
 
     let tarkik_dir = canonical.join(".tarkik");
     fs::create_dir_all(&tarkik_dir)?;
-    let storage = StorageEngine::open(&tarkik_dir.join("tarkik.db"))?;
+    let storage = StorageEngine::open(tarkik_dir.join("tarkik.db"))?;
     for run in &runs {
         storage.record_spec_check_run(
             &run.diff_hash,

@@ -2091,6 +2091,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.37.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2912,10 +2921,12 @@ dependencies = [
  "flate2",
  "libmimalloc-sys",
  "mimalloc",
+ "quick-xml",
  "rayon",
  "rusqlite",
  "self-replace",
  "semver",
+ "serde",
  "serde_json",
  "tar",
  "tarkik-analyzer",
@@ -3238,6 +3249,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "foldhash 0.1.5",
+ "ignore",
  "lz4_flex 0.11.6",
  "memmap2",
  "parking_lot",
@@ -3251,6 +3263,7 @@ dependencies = [
  "tarkik-semantic",
  "tempfile",
  "thiserror 2.0.21",
+ "toml",
  "zstd 0.13.4",
 ]
 

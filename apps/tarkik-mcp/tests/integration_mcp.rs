@@ -936,7 +936,7 @@ immutable_tests = ["tests/locked_test.rs"]
     .unwrap();
 
     let state = McpState::initialize(root, None).unwrap();
-    let server = McpServer::new(state);
+    let server = McpServer::new(std::sync::Arc::new(state));
 
     let call_verify = |paths: &[&str]| -> Value {
         let req = json!({
@@ -1005,7 +1005,7 @@ cmd = ["cargo", "test", "--offline"]
 
     let db_path = root.join(".tarkik").join("tarkik.db");
     let state = McpState::initialize(root, Some(&db_path)).unwrap();
-    let server = McpServer::new(state);
+    let server = McpServer::new(std::sync::Arc::new(state));
 
     let call_verify = || -> Value {
         let req = json!({

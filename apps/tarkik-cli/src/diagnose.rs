@@ -86,12 +86,14 @@ pub struct DiagnoseReport {
 /// and transcodes the byte slice to UTF-8.
 pub fn transcode_to_utf8(bytes: &[u8]) -> Result<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             bail!("Invalid UTF-16LE byte stream: odd byte length after BOM");
         }
         let units = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]));
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c));
         let decoded: String = char::decode_utf16(units)
             .map(|r| r.unwrap_or('\u{FFFD}'))
             .collect();
@@ -99,12 +101,14 @@ pub fn transcode_to_utf8(bytes: &[u8]) -> Result<String> {
     }
 
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             bail!("Invalid UTF-16BE byte stream: odd byte length after BOM");
         }
         let units = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]));
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c));
         let decoded: String = char::decode_utf16(units)
             .map(|r| r.unwrap_or('\u{FFFD}'))
             .collect();
@@ -209,6 +213,7 @@ fn collapse_in_lists(sql: &str) -> String {
 }
 
 struct RepoContext {
+    #[allow(dead_code)]
     summary: SemanticIngestionSummary,
     pipeline: SemanticPipeline,
     soa_csr: SoaCsrGraph,
@@ -259,7 +264,7 @@ impl RepoContext {
         if short_name.is_empty() {
             return None;
         }
-        let name_id = self.pipeline.interner().get(short_name)?;
+        let name_id = self.pipeline.interner().lookup(short_name)?;
         let candidates = self.pipeline.symbol_table().find_by_name(name_id);
         if candidates.is_empty() {
             return None;
@@ -282,13 +287,9 @@ impl RepoContext {
 
         let rec = self.pipeline.symbol_table().get(chosen)?;
         let rel_path = self.file_id_to_rel.get(&rec.file_id.as_u32())?.clone();
-        let start_line = rec.span.start.line.saturating_add(1);
-        let end_line = rec
-            .span
-            .end
-            .line
-            .saturating_add(1)
-            .min(start_line.saturating_add(14));
+        let start_line = rec.span.start.line.saturating_add(1) as usize;
+        let end_line =
+            (rec.span.end.line.saturating_add(1) as usize).min(start_line.saturating_add(14));
         let content = fs::read_to_string(self.repo_root.join(&rel_path)).unwrap_or_default();
         let hashline_slice = format_lines_with_hashes(&content, start_line, end_line);
 
@@ -314,7 +315,7 @@ impl RepoContext {
             .pipeline
             .interner()
             .resolve(rec.qualified_name)
-            .map(str::to_string)
+            .map(|s| s.to_string())
             .unwrap_or_else(|| short_name.to_string());
 
         Some(SymbolMapping {

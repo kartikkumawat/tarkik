@@ -1200,25 +1200,25 @@ fn check_sql_02_query_local(
     }
 
     // 2. Un-WHEREd UPDATE / DELETE
-    if starts_with_keyword(upper, "UPDATE") || starts_with_keyword(upper, "DELETE") {
-        if find_top_level_keyword(query, "WHERE").is_none() {
-            let op = if starts_with_keyword(upper, "UPDATE") {
-                "UPDATE"
-            } else {
-                "DELETE"
-            };
-            findings.push(SqlFinding {
-                rule_id: "SQL-02".to_string(),
-                severity: SqlSeverity::Error,
-                file_path: file_path.to_string(),
-                line,
-                column: 1,
-                table_name: None,
-                message: format!("Un-WHEREd {op} statement will affect every row in the table"),
-                recommended_fix: format!("Add an explicit WHERE clause to this {op} statement."),
-                confidence: Confidence::Confirmed,
-            });
-        }
+    if (starts_with_keyword(upper, "UPDATE") || starts_with_keyword(upper, "DELETE"))
+        && find_top_level_keyword(query, "WHERE").is_none()
+    {
+        let op = if starts_with_keyword(upper, "UPDATE") {
+            "UPDATE"
+        } else {
+            "DELETE"
+        };
+        findings.push(SqlFinding {
+            rule_id: "SQL-02".to_string(),
+            severity: SqlSeverity::Error,
+            file_path: file_path.to_string(),
+            line,
+            column: 1,
+            table_name: None,
+            message: format!("Un-WHEREd {op} statement will affect every row in the table"),
+            recommended_fix: format!("Add an explicit WHERE clause to this {op} statement."),
+            confidence: Confidence::Confirmed,
+        });
     }
 }
 
@@ -2015,14 +2015,15 @@ fn find_top_level_keyword(s: &str, kw: &str) -> Option<usize> {
             b'"' => in_double = true,
             b'(' => depth += 1,
             b')' => depth = depth.saturating_sub(1),
-            _ if depth == 0 && i + kbytes.len() <= bytes.len() => {
-                if &bytes[i..i + kbytes.len()] == kbytes {
-                    let left_ok = i == 0 || !is_ident_char(bytes[i - 1]);
-                    let right_ok =
-                        i + kbytes.len() == bytes.len() || !is_ident_char(bytes[i + kbytes.len()]);
-                    if left_ok && right_ok {
-                        return Some(i);
-                    }
+            _ if depth == 0
+                && i + kbytes.len() <= bytes.len()
+                && &bytes[i..i + kbytes.len()] == kbytes =>
+            {
+                let left_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+                let right_ok =
+                    i + kbytes.len() == bytes.len() || !is_ident_char(bytes[i + kbytes.len()]);
+                if left_ok && right_ok {
+                    return Some(i);
                 }
             }
             _ => {}
