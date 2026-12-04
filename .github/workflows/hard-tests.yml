@@ -388,3 +388,168 @@ jobs:
           name: torture-logs-${{ matrix.os }}
           path: ci-logs/
           retention-days: 14
+
+  # 4. Real-World Public Repositories Stress, Memory & Correctness Suite
+  real-world-repos:
+    name: Real-World Public Repos (Rust, Python, TS, Large Monorepo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release tarkik CLI and tarkik-explorer
+        run: cargo build --release -p tarkik-cli -p tarkik-explorer --bin tarkik-explorer
+
+      - name: Clone & benchmark real-world public repositories
+        shell: python
+        run: |
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import tempfile
+          import time
+
+          ci_logs = pathlib.Path("ci-logs")
+          ci_logs.mkdir(exist_ok=True)
+          report_path = ci_logs / "real-world-report.json"
+
+          tarkik_bin = pathlib.Path("target/release/tarkik").resolve()
+          explorer_bin = pathlib.Path("target/release/tarkik-explorer").resolve()
+          assert tarkik_bin.exists(), f"Missing binary: {tarkik_bin}"
+          assert explorer_bin.exists(), f"Missing binary: {explorer_bin}"
+
+          repos = [
+              {"name": "fastapi", "url": "https://github.com/fastapi/fastapi.git", "ext": ".py"},
+              {"name": "tokio", "url": "https://github.com/tokio-rs/tokio.git", "ext": ".rs"},
+              {"name": "vite", "url": "https://github.com/vitejs/vite.git", "ext": ".ts"},
+              {"name": "django", "url": "https://github.com/django/django.git", "ext": ".py"},
+          ]
+
+          def run_measured(cmd):
+              t0 = time.perf_counter()
+              proc = subprocess.Popen(
+                  cmd,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+                  text=True,
+              )
+              _, status, rusage = os.wait4(proc.pid, 0)
+              elapsed = round(time.perf_counter() - t0, 3)
+              stdout = proc.stdout.read()
+              stderr = proc.stderr.read()
+              proc.stdout.close()
+              proc.stderr.close()
+              rc = os.waitstatus_to_exitcode(status)
+              peak_rss_mb = round(rusage.ru_maxrss / 1024.0, 2)
+              return rc, stdout, stderr, elapsed, peak_rss_mb
+
+          results = []
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = pathlib.Path(tmp)
+              for spec in repos:
+                  name = spec["name"]
+                  repo_dir = tmp_path / name
+                  print(f"=== Cloning {name} ({spec['url']}) ===")
+                  clone = subprocess.run(
+                      ["git", "clone", "--depth", "1", "--single-branch", spec["url"], str(repo_dir)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  assert clone.returncode == 0, f"Clone failed for {name}: {clone.stderr}"
+
+                  # 1. Persistent scan with 64 MiB quota
+                  rc, out, err, scan_s, scan_rss_mb = run_measured(
+                      [str(tarkik_bin), str(repo_dir), "--persist", "--storage-quota-mb", "64"]
+                  )
+                  (ci_logs / f"{name}-scan.stdout.log").write_text(out, encoding="utf-8")
+                  (ci_logs / f"{name}-scan.stderr.log").write_text(err, encoding="utf-8")
+                  assert rc == 0, f"Scan failed for {name} (rc={rc}): {err}"
+
+                  db_path = repo_dir / ".tarkik" / "tarkik.db"
+                  assert db_path.exists() and db_path.stat().st_size > 0, f"Missing/empty DB for {name}"
+                  db_mb = round(db_path.stat().st_size / (1024.0 * 1024.0), 2)
+
+                  # 2. Static code audit (JSON)
+                  rc_a, out_a, err_a, audit_s, audit_rss_mb = run_measured(
+                      [str(tarkik_bin), "audit", str(repo_dir), "--json"]
+                  )
+                  assert rc_a == 0, f"Audit failed for {name} (rc={rc_a}): {err_a}"
+                  audit_json = json.loads(out_a)
+                  files_analyzed = audit_json.get("files_analyzed", 0)
+                  assert files_analyzed > 0, f"Expected files_analyzed > 0 for {name}"
+                  suggestions_count = len(audit_json.get("suggestions", []))
+
+                  # 3. Incremental re-scan after touching one real source file
+                  sample_file = next(
+                      (p for p in repo_dir.rglob(f"*{spec['ext']}") if ".tarkik" not in p.parts),
+                      None,
+                  )
+                  inc_s = None
+                  if sample_file is not None:
+                      comment = "# tarkik-ci-incremental-touch\n" if spec["ext"] == ".py" else "// tarkik-ci-incremental-touch\n"
+                      sample_file.write_text(
+                          sample_file.read_text(encoding="utf-8", errors="ignore") + "\n" + comment,
+                          encoding="utf-8",
+                      )
+                      rc_i, _, err_i, inc_s, _ = run_measured(
+                          [str(tarkik_bin), str(repo_dir), "--persist", "--storage-quota-mb", "64"]
+                      )
+                      assert rc_i == 0, f"Incremental re-scan failed for {name}: {err_i}"
+
+                  # 4. Explorer HTML & Markdown export smoke test on fastapi
+                  if name == "fastapi":
+                      out_md = ci_logs / "fastapi-export.md"
+                      out_html = ci_logs / "fastapi-export.html"
+                      rc_md, _, err_md, _, _ = run_measured(
+                          [str(explorer_bin), str(repo_dir), "--export-md", str(out_md)]
+                      )
+                      assert rc_md == 0 and out_md.exists() and out_md.stat().st_size > 1000, f"MD export failed: {err_md}"
+                      rc_html, _, err_html, _, _ = run_measured(
+                          [str(explorer_bin), str(repo_dir), "--export-html", str(out_html)]
+                      )
+                      assert rc_html == 0 and out_html.exists() and out_html.stat().st_size > 1000, f"HTML export failed: {err_html}"
+
+                  entry = {
+                      "repo": name,
+                      "files_analyzed": files_analyzed,
+                      "scan_s": scan_s,
+                      "scan_peak_rss_mb": scan_rss_mb,
+                      "incremental_s": inc_s,
+                      "db_mb": db_mb,
+                      "audit_s": audit_s,
+                      "audit_peak_rss_mb": audit_rss_mb,
+                      "audit_findings": suggestions_count,
+                      "health_score": audit_json.get("health_score"),
+                  }
+                  print(json.dumps(entry))
+                  results.append(entry)
+
+          report_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_file:
+              with open(summary_file, "a", encoding="utf-8") as sf:
+                  sf.write("### Real-World Public Repositories Benchmark\n\n")
+                  sf.write("| Repo | Files | Scan (s) | Peak RSS (MiB) | Incremental (s) | DB (MiB) | Audit (s) | Findings | Health |\n")
+                  sf.write("|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+                  for r in results:
+                      sf.write(
+                          f"| `{r['repo']}` | {r['files_analyzed']} | {r['scan_s']} | {r['scan_peak_rss_mb']} | "
+                          f"{r['incremental_s']} | {r['db_mb']} | {r['audit_s']} | {r['audit_findings']} | {r['health_score']} |\n"
+                      )
+                  sf.write("\n")
+
+      - name: Upload real-world repository benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-world-repos-logs
+          path: ci-logs/
+          retention-days: 14
