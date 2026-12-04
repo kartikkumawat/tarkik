@@ -414,6 +414,43 @@ fn detect_modified_files_in_process(
     modified
 }
 
+/// Scans file content for dynamic dispatch constructs where static/Tree-sitter call edges may be incomplete.
+fn scan_dynamic_dispatch_warnings(rel_path: &str, content: &str) -> Vec<Value> {
+    const PATTERNS: &[&str] = &[
+        "getattr(",
+        "__import__(",
+        "importlib.import_module",
+        "eval(",
+        "exec(",
+        "Box<dyn ",
+        "Arc<dyn ",
+        "Rc<dyn ",
+        "dyn ",
+    ];
+    let mut warnings = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let mut matched_wrapper = false;
+        for &pattern in PATTERNS {
+            if pattern == "dyn " && matched_wrapper {
+                continue;
+            }
+            if line.contains(pattern) {
+                if matches!(pattern, "Box<dyn " | "Arc<dyn " | "Rc<dyn ") {
+                    matched_wrapper = true;
+                }
+                warnings.push(json!({
+                    "file_path": rel_path,
+                    "line": line_no,
+                    "pattern": pattern,
+                    "code": "DYNAMIC_UNKNOWN",
+                }));
+            }
+        }
+    }
+    warnings
+}
+
 /// Runs `< 10 ms` in-process verification (`mode: "verify" | "review"`).
 pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let started = Instant::now();
@@ -462,10 +499,12 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
     }
 
     let mut security_findings: Vec<SecurityFinding> = Vec::new();
+    let mut dynamic_unknown_warnings: Vec<Value> = Vec::new();
     for rel in &modified_files {
         if let Ok(full) = validate_workspace_path(&state.root_path, rel, AccessMode::Read) {
             if let Ok(content) = std::fs::read_to_string(&full) {
                 security_findings.extend(scan_security_rules(rel, &content));
+                dynamic_unknown_warnings.extend(scan_dynamic_dispatch_warnings(rel, &content));
             }
         }
     }
@@ -576,6 +615,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "hard_errors": hard_errors,
             "security_findings": security_findings,
             "config_parity_findings": parity_findings,
+            "dynamic_unknown_warnings": dynamic_unknown_warnings,
             "checks_stale": checks_stale,
             "review_pack": pack,
             "markdown": pack.to_markdown(),
@@ -596,6 +636,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "hard_errors": hard_errors,
         "security_findings": security_findings,
         "config_parity_findings": parity_findings,
+        "dynamic_unknown_warnings": dynamic_unknown_warnings,
         "checks_stale": checks_stale,
         "p2p_regression_tests": p2p_tests,
         "untouched_coupled_files": untouched_coupled,

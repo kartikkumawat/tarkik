@@ -1047,3 +1047,79 @@ cmd = ["cargo", "test", "--offline"]
     assert_eq!(after_edit["recommended_command"], "tarkik check-spec");
     assert_ne!(after_edit["diff_hash"].as_str().unwrap(), diff_hash);
 }
+
+#[test]
+fn test_v23_verify_diff_emits_dynamic_unknown_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+
+    std::fs::write(
+        root.join("src/loader.py"),
+        "import importlib\n\ndef load_handler(obj, name):\n    mod = importlib.import_module(name)\n    return getattr(obj, name)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/clean.rs"),
+        "pub fn static_fn() -> i32 { 42 }\n",
+    )
+    .unwrap();
+
+    let state = McpState::initialize(root, None).unwrap();
+    let server = McpServer::new(Arc::new(state));
+
+    for mode in ["verify", "review"] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 501,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_diff",
+                "arguments": { "mode": mode, "paths": ["src/loader.py"] }
+            }
+        });
+        let resp: Value =
+            serde_json::from_str(&server.handle_line(&req.to_string()).unwrap()).unwrap();
+        let data: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+
+        let warnings = data["dynamic_unknown_warnings"]
+            .as_array()
+            .expect("dynamic_unknown_warnings array must be present");
+        assert_eq!(warnings.len(), 2, "expected 2 warnings in mode={mode}");
+        assert!(warnings.iter().any(|w| {
+            w["file_path"] == "src/loader.py"
+                && w["line"] == 4
+                && w["pattern"] == "importlib.import_module"
+                && w["code"] == "DYNAMIC_UNKNOWN"
+        }));
+        assert!(warnings.iter().any(|w| {
+            w["file_path"] == "src/loader.py"
+                && w["line"] == 5
+                && w["pattern"] == "getattr("
+                && w["code"] == "DYNAMIC_UNKNOWN"
+        }));
+    }
+
+    // Clean file produces empty dynamic_unknown_warnings
+    let clean_req = json!({
+        "jsonrpc": "2.0",
+        "id": 502,
+        "method": "tools/call",
+        "params": {
+            "name": "verify_diff",
+            "arguments": { "mode": "verify", "paths": ["src/clean.rs"] }
+        }
+    });
+    let clean_resp: Value =
+        serde_json::from_str(&server.handle_line(&clean_req.to_string()).unwrap()).unwrap();
+    let clean_data: Value =
+        serde_json::from_str(clean_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        clean_data["dynamic_unknown_warnings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
