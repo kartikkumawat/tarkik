@@ -22,6 +22,7 @@ pub mod error;
 pub mod git_churn;
 pub mod quota;
 pub mod schema;
+pub mod slab;
 pub mod snapshot;
 pub mod spec_gate;
 
@@ -34,6 +35,12 @@ pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use git_churn::{sync_git_history_incremental, CoChangeHit, GitChurnSyncReport};
 pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
+pub use slab::{
+    append_delta_frame, assign_stable_symbol_ids, lazy_gc_old_revisions, read_delta_frames,
+    should_compact_delta, write_graph_slab, write_graph_slab_from_edges, AlignedBlock,
+    CurrentManifest, GraphSlabHeader, GraphSlabReader, SlabDeltaFrame, SlabWriteLock,
+    TempFileGuard,
+};
 pub use snapshot::{
     DerivedSnapshotCache, DerivedSnapshotHeader, MappedSnapshot, SnapshotEngine, SnapshotMetadata,
     DERIVED_SCHEMA_HASH,

@@ -87,8 +87,10 @@ parking_lot = "0.12"
 foldhash = "0.1"
 
 # Allocator & Low-level Primitives
-mimalloc = "0.1"
+mimalloc = { version = "0.1", features = ["v2"] }
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
+bytemuck = { version = "1.25.2", features = ["derive", "min_const_generics"] }
+roaring = "0.10"
 simdutf8 = "0.1"
 memchr = "2.7"
 memmap2 = "0.9"

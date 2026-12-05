@@ -59,6 +59,7 @@ enum CliAction {
         impact_target: Option<String>,
         persist: bool,
         storage_quota_mb: Option<u64>,
+        no_fts: bool,
     },
     Ui {
         target_dir: Option<PathBuf>,
@@ -704,6 +705,7 @@ where
     }
 
     let mut persist = false;
+    let mut no_fts = false;
     let mut storage_quota_mb: Option<u64> = None;
     let mut positionals: Vec<String> = Vec::new();
 
@@ -712,6 +714,7 @@ where
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),
             "--persist" => persist = true,
+            "--no-fts" => no_fts = true,
             "--profile" => {}
             "--storage-quota-mb" => {
                 let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
@@ -759,6 +762,7 @@ where
             impact_target: Some(impact_target),
             persist,
             storage_quota_mb,
+            no_fts,
         })
     } else {
         if positionals.len() > 1 {
@@ -773,6 +777,7 @@ where
             impact_target: None,
             persist,
             storage_quota_mb,
+            no_fts,
         })
     }
 }
@@ -1552,7 +1557,8 @@ fn main() -> Result<()> {
             impact_target,
             persist,
             storage_quota_mb,
-        } => run_pipeline(target_dir, impact_target, persist, storage_quota_mb),
+            no_fts,
+        } => run_pipeline(target_dir, impact_target, persist, storage_quota_mb, no_fts),
     }
 }
 
@@ -1561,6 +1567,7 @@ fn run_pipeline(
     impact_target: Option<String>,
     persist_flag: bool,
     storage_quota_mb: Option<u64>,
+    no_fts: bool,
 ) -> Result<()> {
     tracing_subscriber::fmt::init();
 
@@ -1619,79 +1626,113 @@ fn run_pipeline(
     // Graph Intelligence: Detect cycles & recursive loops
     let cycles = detect_cycles(&graph);
 
-    // Phase 5: Storage & History Layer (WAL SQLite, Zstandard Compression)
+    // Phase 5: Storage & History Layer (GraphSlab fast path when `--no-fts`, else WAL SQLite)
     let storage_start = Instant::now();
-    let mut storage = if let Some(ref path) = db_path {
-        StorageEngine::open(path).context("failed to open persistent database")?
-    } else {
-        StorageEngine::open_in_memory().context("failed to initialize in-memory storage")?
-    };
-
-    if let Some(quota_mb) = storage_quota_mb {
-        let quota_cfg = tarkik_storage::StorageQuotaConfig {
-            total_quota_bytes: quota_mb.max(1).saturating_mul(1024 * 1024),
-            ..tarkik_storage::StorageQuotaConfig::default()
-        };
-        storage.set_quota_config(quota_cfg);
-    }
-
-    // Upsert discovered files in a single transaction
-    storage
-        .upsert_files_batch(summary.files.iter().map(|f| {
-            (
-                f.semantic.file_id,
-                f.relative_path.as_str(),
-                f.revision.as_str(),
-                f.size_bytes as usize,
-                f.line_count,
-                f.language.as_str(),
-            )
-        }))
-        .context("failed to batch upsert files")?;
-
-    let active_paths: Vec<&str> = summary
-        .files
-        .iter()
-        .map(|f| f.relative_path.as_str())
-        .collect();
-    let _ = storage.prune_stale_files(&active_paths);
-
-    // Sync relational symbols and graph edges
-    let synced_symbols = storage
-        .sync_symbols(pipeline.symbol_table(), pipeline.interner())
-        .context("failed to sync symbol table")?;
-    let synced_edges = storage
-        .sync_graph_edges(&graph, Some("HEAD"))
-        .context("failed to sync graph edges")?;
-
-    // Create compressed checkpoint snapshot (Zstandard L7)
-    let snapshot_meta = storage
-        .save_snapshot("HEAD", &graph)
-        .context("failed to save snapshot checkpoint")?;
-    let _ = storage.enforce_quota();
-
-    if db_path.is_some() {
-        let cache_dir = target_dir.join(".tarkik").join("cache");
-        let _ = tarkik_storage::DerivedSnapshotCache::cleanup_stale_temps(&cache_dir);
+    let (synced_symbols, synced_edges, snapshot_meta) = if persist_flag && no_fts {
+        let tarkik_dir = target_dir.join(".tarkik");
+        let lock = tarkik_storage::SlabWriteLock::acquire(&tarkik_dir)
+            .context("failed to acquire .tarkik/write.lock")?;
         let csr = graph.build_soa_csr();
-        let _ = tarkik_storage::DerivedSnapshotCache::write_soa_slab_atomic(
-            &cache_dir,
-            snapshot_meta.created_at,
-            tarkik_storage::DERIVED_SCHEMA_HASH,
-            &csr,
-        );
-        let _ = tarkik_storage::DerivedSnapshotCache::prune_old_revisions(
-            &cache_dir,
-            3,
-            Some(snapshot_meta.created_at),
-        );
+        let node_count = csr.total_node_count();
+        let edge_count = csr.raw_base_slices().2.len();
+        let rev_id = format!("r{}", summary.files.len());
+        tarkik_storage::write_graph_slab(&tarkik_dir, &rev_id, &csr, &lock)
+            .context("failed to write graph.<rev>.slab")?;
+        drop(lock);
 
-        let cold_dir = target_dir.join(".tarkik").join("cold");
-        let _ = pipeline.freeze_and_evict_cold(&cold_dir, snapshot_meta.created_at);
-    } else {
+        let slab_bytes = tarkik_dir
+            .join(format!("graph.{rev_id}.slab"))
+            .metadata()
+            .map(|m| m.len() as usize)
+            .unwrap_or(0);
         pipeline.symbol_table().evict_cold_metadata();
-    }
-    reclaim_mimalloc_pages();
+        reclaim_mimalloc_pages();
+        (
+            node_count,
+            edge_count,
+            SnapshotMetadata {
+                revision_id: rev_id,
+                uncompressed_size: slab_bytes,
+                compressed_size: slab_bytes,
+                node_count,
+                edge_count,
+                created_at: 0,
+            },
+        )
+    } else {
+        let mut storage = if let Some(ref path) = db_path {
+            StorageEngine::open(path).context("failed to open persistent database")?
+        } else {
+            StorageEngine::open_in_memory().context("failed to initialize in-memory storage")?
+        };
+
+        if let Some(quota_mb) = storage_quota_mb {
+            let quota_cfg = tarkik_storage::StorageQuotaConfig {
+                total_quota_bytes: quota_mb.max(1).saturating_mul(1024 * 1024),
+                ..tarkik_storage::StorageQuotaConfig::default()
+            };
+            storage.set_quota_config(quota_cfg);
+        }
+
+        // Upsert discovered files in a single transaction
+        storage
+            .upsert_files_batch(summary.files.iter().map(|f| {
+                (
+                    f.semantic.file_id,
+                    f.relative_path.as_str(),
+                    f.revision.as_str(),
+                    f.size_bytes as usize,
+                    f.line_count,
+                    f.language.as_str(),
+                )
+            }))
+            .context("failed to batch upsert files")?;
+
+        let active_paths: Vec<&str> = summary
+            .files
+            .iter()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        let _ = storage.prune_stale_files(&active_paths);
+
+        // Sync relational symbols and graph edges
+        let synced_symbols = storage
+            .sync_symbols(pipeline.symbol_table(), pipeline.interner())
+            .context("failed to sync symbol table")?;
+        let synced_edges = storage
+            .sync_graph_edges(&graph, Some("HEAD"))
+            .context("failed to sync graph edges")?;
+
+        // Create compressed checkpoint snapshot (Zstandard L7)
+        let snapshot_meta = storage
+            .save_snapshot("HEAD", &graph)
+            .context("failed to save snapshot checkpoint")?;
+        let _ = storage.enforce_quota();
+
+        if db_path.is_some() {
+            let cache_dir = target_dir.join(".tarkik").join("cache");
+            let _ = tarkik_storage::DerivedSnapshotCache::cleanup_stale_temps(&cache_dir);
+            let csr = graph.build_soa_csr();
+            let _ = tarkik_storage::DerivedSnapshotCache::write_soa_slab_atomic(
+                &cache_dir,
+                snapshot_meta.created_at,
+                tarkik_storage::DERIVED_SCHEMA_HASH,
+                &csr,
+            );
+            let _ = tarkik_storage::DerivedSnapshotCache::prune_old_revisions(
+                &cache_dir,
+                3,
+                Some(snapshot_meta.created_at),
+            );
+
+            let cold_dir = target_dir.join(".tarkik").join("cold");
+            let _ = pipeline.freeze_and_evict_cold(&cold_dir, snapshot_meta.created_at);
+        } else {
+            pipeline.symbol_table().evict_cold_metadata();
+        }
+        reclaim_mimalloc_pages();
+        (synced_symbols, synced_edges, snapshot_meta)
+    };
 
     let storage_duration = storage_start.elapsed();
 
@@ -2539,6 +2580,7 @@ mod tests {
                 impact_target: None,
                 persist: true,
                 storage_quota_mb: None,
+                no_fts: false,
             }
         );
         assert_eq!(
@@ -2555,6 +2597,7 @@ mod tests {
                 impact_target: None,
                 persist: true,
                 storage_quota_mb: Some(512),
+                no_fts: false,
             }
         );
     }
@@ -2568,6 +2611,7 @@ mod tests {
                 impact_target: Some("save_snapshot".to_string()),
                 persist: false,
                 storage_quota_mb: None,
+                no_fts: false,
             }
         );
         assert!(parse_args(to_args(&["tarkik", "impact"])).is_err());

@@ -20,6 +20,8 @@ tracing = { workspace = true }
 rayon = { workspace = true }
 parking_lot = { workspace = true }
 foldhash = { workspace = true }
+bytemuck = { workspace = true }
+roaring = { workspace = true }
 
 [dev-dependencies]
 tarkik-language = { workspace = true }

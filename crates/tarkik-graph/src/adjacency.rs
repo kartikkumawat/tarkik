@@ -4,7 +4,9 @@
 //! relationships in contiguous, cache-friendly `SmallVec<[CompactEdge; 8]>` buffers.
 //! For functions with 8 or fewer connections, operations require zero secondary heap allocations.
 
+use bytemuck::{Pod, Zeroable};
 use foldhash::HashMap;
+use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use tarkik_core::{Confidence, EdgeProvenance, RelationshipKind, SymbolId};
@@ -282,7 +284,7 @@ impl CompactBitset {
 
 /// 4-byte packed edge metadata: `line: 24-bit | kind: 4-bit | conf: 2-bit | prov: 2-bit`.
 #[repr(transparent)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Pod, Zeroable)]
 pub struct PackedEdgeMeta(u32);
 
 impl PackedEdgeMeta {
@@ -422,6 +424,8 @@ pub struct SoaCsrGraph {
     in_meta: Vec<PackedEdgeMeta>,
     // Single-bitmap invalidation + delta overlay
     stale_sources: CompactBitset,
+    #[serde(skip, default)]
+    deleted_symbols: RoaringBitmap,
     delta_out: HashMap<NodeIdx, SmallVec<[(NodeIdx, PackedEdgeMeta); 4]>>,
     delta_in: HashMap<NodeIdx, SmallVec<[(NodeIdx, PackedEdgeMeta); 4]>>,
 }
@@ -497,9 +501,66 @@ impl SoaCsrGraph {
             in_sources,
             in_meta,
             stale_sources: CompactBitset::with_capacity_bits(n),
+            deleted_symbols: RoaringBitmap::new(),
             delta_out: HashMap::default(),
             delta_in: HashMap::default(),
         }
+    }
+
+    /// Marks `u` as a deleted-symbol tombstone in the delta overlay and clears its outgoing edges.
+    pub fn mark_deleted(&mut self, u: NodeIdx) {
+        self.deleted_symbols.insert(u);
+        self.clear_outgoing(u);
+    }
+
+    /// Returns `true` if `u` has been tombstoned as deleted in the delta overlay.
+    #[inline]
+    pub fn is_deleted(&self, u: NodeIdx) -> bool {
+        self.deleted_symbols.contains(u)
+    }
+
+    /// Returns the `RoaringBitmap` of deleted-symbol tombstones.
+    #[inline]
+    pub fn deleted_symbols(&self) -> &RoaringBitmap {
+        &self.deleted_symbols
+    }
+
+    /// Returns active `(src_node, deleted_dst_node, meta)` edges whose target is tombstoned,
+    /// allowing `verify_diff` to surface broken callers without panicking on missing metadata.
+    pub fn dangling_callers(&self) -> Vec<(NodeIdx, NodeIdx, PackedEdgeMeta)> {
+        let mut broken = Vec::new();
+        for dst in self.deleted_symbols.iter() {
+            self.for_each_incoming(dst, |src, meta| {
+                if !self.is_deleted(src) {
+                    broken.push((src, dst, meta));
+                }
+            });
+        }
+        broken
+    }
+
+    /// Returns raw immutable base CSR slices for zero-copy slab serialization.
+    #[allow(clippy::type_complexity)]
+    pub fn raw_base_slices(
+        &self,
+    ) -> (
+        &[SymbolId],
+        &[u32],
+        &[NodeIdx],
+        &[PackedEdgeMeta],
+        &[u32],
+        &[NodeIdx],
+        &[PackedEdgeMeta],
+    ) {
+        (
+            &self.node_to_symbol,
+            &self.out_offsets,
+            &self.out_targets,
+            &self.out_meta,
+            &self.in_offsets,
+            &self.in_sources,
+            &self.in_meta,
+        )
     }
 
     /// Registers a symbol in the graph, allocating a new `NodeIdx >= base_node_count` if absent.
@@ -1011,9 +1072,42 @@ impl SoaCsrGraph {
             in_sources,
             in_meta,
             stale_sources: CompactBitset::with_capacity_bits(n),
+            deleted_symbols: RoaringBitmap::new(),
             delta_out: HashMap::default(),
             delta_in: HashMap::default(),
         })
+    }
+
+    /// Constructs a `SoaCsrGraph` from validated zero-copy CSR slices (e.g. from `graph.<rev>.slab`).
+    pub fn from_base_slices(
+        node_to_symbol: &[SymbolId],
+        out_offsets: &[u32],
+        out_targets: &[NodeIdx],
+        out_meta: &[PackedEdgeMeta],
+        in_offsets: &[u32],
+        in_sources: &[NodeIdx],
+        in_meta: &[PackedEdgeMeta],
+    ) -> Self {
+        let n = node_to_symbol.len();
+        let mut symbol_to_node = HashMap::with_capacity_and_hasher(n, Default::default());
+        for (i, &sym) in node_to_symbol.iter().enumerate() {
+            symbol_to_node.insert(sym, i as NodeIdx);
+        }
+        Self {
+            base_node_count: n as u32,
+            node_to_symbol: node_to_symbol.to_vec(),
+            symbol_to_node,
+            out_offsets: out_offsets.to_vec(),
+            out_targets: out_targets.to_vec(),
+            out_meta: out_meta.to_vec(),
+            in_offsets: in_offsets.to_vec(),
+            in_sources: in_sources.to_vec(),
+            in_meta: in_meta.to_vec(),
+            stale_sources: CompactBitset::with_capacity_bits(n),
+            deleted_symbols: RoaringBitmap::new(),
+            delta_out: HashMap::default(),
+            delta_in: HashMap::default(),
+        }
     }
 }
 

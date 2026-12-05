@@ -28,6 +28,8 @@ ignore.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 smallvec.workspace = true
+bytemuck.workspace = true
+roaring.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
