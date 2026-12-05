@@ -245,7 +245,7 @@ jobs:
 
               t0 = time.perf_counter()
               scan1 = subprocess.run(
-                  [str(tarkik_bin), str(repo), "--persist", "--storage-quota-mb", "16"],
+                  [str(tarkik_bin), str(repo), "--persist", "--full-text", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
               )
@@ -288,7 +288,7 @@ jobs:
                   (sub / f"lib_{i}.rs").unlink()
 
               scan2 = subprocess.run(
-                  [str(tarkik_bin), str(repo), "--persist", "--storage-quota-mb", "16"],
+                  [str(tarkik_bin), str(repo), "--persist", "--full-text", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
               )
@@ -345,7 +345,7 @@ jobs:
                   for run_idx in range(4):
                       (repo / f"churn_{run_idx}.py").write_text(f"def churn_{run_idx}(): pass\n")
                       churn = subprocess.run(
-                          [str(tarkik_bin), str(repo), "--persist", "--storage-quota-mb", "16"],
+                          [str(tarkik_bin), str(repo), "--persist", "--full-text", "--storage-quota-mb", "16"],
                           capture_output=True,
                           text=True,
                       )
@@ -361,7 +361,7 @@ jobs:
 
               # 5. Final uncontested scan with --profile enabled to capture telemetry artifact
               final_scan = subprocess.run(
-                  [str(tarkik_bin), str(repo), "--persist", "--profile", "--storage-quota-mb", "16"],
+                  [str(tarkik_bin), str(repo), "--persist", "--full-text", "--profile", "--storage-quota-mb", "16"],
                   capture_output=True,
                   text=True,
               )

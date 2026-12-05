@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use tarkik_core::{FileId, SymbolId};
 
-use crate::error::{StorageError, StorageResult};
+use crate::error::StorageResult;
 use crate::slab::{CurrentManifest, SlabWriteLock};
 
 /// Racy-git safety window (2 seconds in nanoseconds).
@@ -315,7 +315,7 @@ fn read_exact_at_cross_os(file: &File, mut offset: u64, mut buf: &mut [u8]) -> S
     while !buf.is_empty() {
         let n = file.seek_read(buf, offset)?;
         if n == 0 {
-            return Err(StorageError::CorruptedData(
+            return Err(crate::error::StorageError::CorruptedData(
                 "unexpected EOF during Windows seek_read".into(),
             ));
         }
