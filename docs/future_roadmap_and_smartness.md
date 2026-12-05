@@ -8,40 +8,49 @@ Recent 2025–2026 empirical studies and engineering benchmarks show that the bo
 
 ## 1. Next-Gen Speed & Memory Architecture (`v0.3`)
 
-Moving beyond Phase 5 batching targets **sub-1.0s cold scans** and **under 120 MiB peak RSS** on `django`-scale repositories (500k+ LOC), while making incremental re-indexing effectively instantaneous.
+In `v0.2.0`, `django` (2,941 files, 532k LOC, 44k symbols, 99k edges) scans in `3.57s` total (`1.60s` Phases 1–4 + `1.97s` Phase 5 SQLite WAL) at `315.3 MiB` peak RSS.
+- **`v0.3` Phase 5 Target:** Replace SQLite hot-path writes with `graph.slab` + `mmap` search segments to cut Phase 5 from `1.97s` to **`<150ms`**, bringing `django` cold scans to **`<1.6s`** (`~1.75s` baseline before Phase 1–4 cuts) and peak RSS **`<120 MiB`**.
+- **Follow-on `<1.0s` Cold-Scan Target:** Requires shaving `~0.75s` from Phases 1–4 via zero-allocation Tree-sitter cursor reuse, single-pass symbol/edge extraction, and arena interning during parsing.
 
+### Core Storage & Pipeline Upgrades
 - **Split Hot Graph (`mmap` Slab) vs. Cold Metadata (SQLite):**
-  Keep SQLite exclusively as an optional cold store/export target for queryable metadata, `co_changes` history, and audit caches, while serializing `SoaCsrGraph` directly to a page-aligned, zero-copy binary slab (`.tarkik/graph.slab` using `rkyv` or flat `#[repr(C)]` arrays). Bypassing SQLite row encoding for 99k+ edges eliminates the largest Phase 5 bottleneck (`1.97s` on `django`) and makes query startup $O(1)$ via `mmap`.
+  Keep SQLite exclusively as an optional cold store/export target for queryable metadata, `co_changes` history, and audit caches, while serializing `SoaCsrGraph` directly to a page-aligned, zero-copy binary slab.
 - **Eliminate SQLite FTS5 From the Hot Path (`mmap` FST + Trigram + BM25 Segments):**
-  Rather than paying SQLite B-tree page-write overhead even with deferred FTS5 rebuilds, write immutable memory-mapped search segments beside `graph.slab` combining dense integer IDs, string pools, bidirectional CSR edges, and prebuilt **FST (Finite State Transducer) + trigram + BM25** indexes. This pushes cold Phase 5 latency from `~0.35s` down toward **under `150ms`** with near-zero startup memory.
+  Write immutable memory-mapped search segments beside the graph slab combining dense integer IDs, string pools, bidirectional CSR edges, and prebuilt **FST (Finite State Transducer) + trigram + BM25** indexes — eliminating SQLite B-tree page-write overhead on cold scans.
+- **`SIGBUS`-Safe Base + Delta (LSM-Style) Layout for Instant Incremental Updates:**
+  Because CSR arrays and FSTs are immutable flat structures, mutating one file cannot mutate a live `mmap` in place without risking `SIGBUS` or full rewrites:
+  - Publish immutable versioned base segments (`graph.<rev>.slab` + `search.<rev>.fst`) via atomic `write-temp → fsync → rename` with header magic + BLAKE3 checksum verification.
+  - Overlay a small append-only `delta.log` in memory for dirty files (`<150ms` updates); compact `base + delta` only when dirty files exceed a threshold (e.g., `>5%` of files or `>200` files).
 - **Arena String Interning & Dense `u32` IDs:**
   Replace heap-allocated `String` paths, qualified names, and symbol kinds in worker threads with thread-local bump arenas (`bumpalo`) flushed into a global deduplicated byte table (`FileId(u32)`, `SymbolId(u32)`). Eliminating millions of short-lived heap allocations directly attacks the `1.1k` `mimalloc` arena purges and `471 MiB` churn observed on `django`.
 - **Two-Stage Dirty Filtering (`stat` Fast-Path + Content-Addressed Cache):**
   Short-circuit unchanged files using `(inode, mtime_ns, byte_len)` before running BLAKE3 hashing. Key extracted file-level symbol/edge summaries by `BLAKE3(file_bytes)` in a shared local cache (`.git/tarkik-blobs` or user cache) so branch switches and `git worktree` checkouts reuse already-parsed blobs with zero re-parsing.
 - **Roaring Bitmaps for Graph Traversals:**
-  Replace `HashSet<u64>` allocations inside `impact`, `verify_diff`, and SCC traversals with `RoaringBitmap` bitsets. Set operations (`blast_radius ∩ test_nodes`, `changed_nodes ∩ security_sinks`) drop to microseconds with negligible memory overhead.
+  Replace `HashSet<u64>` allocations inside `impact`, `verify_diff`, and SCC traversals with `RoaringBitmap` bitsets (`blast_radius ∩ test_nodes`, `changed_nodes ∩ security_sinks`) in microseconds.
 - **Streaming Bounded-Channel Pipeline:**
   Replace collect-then-flush worker phases with a backpressured ring buffer (`crossbeam-channel` bounded to `2 × num_cpus` batches) so worker parse memory stays flat regardless of repository size.
 
 ---
 
-## 2. AI Compact Context, FlowPlan & Token Economics (`v0.3`–`v0.4`)
+## 2. AI Compact Context, FlowPlan & Token Economics (`v0.3`–`v0.5`)
 
-Achieving **70–90% token reduction** without hurting resolution rates requires solving both *pre-edit retrieval economics* and *post-edit thrashing*.
+Achieving **70–90% token reduction** without hurting resolution rates requires solving *both* pre-edit retrieval economics and post-edit thrashing.
 
 - **Thin Progressive-Disclosure MCP + Compound Query Mode (`v0.3`):**
-  Connecting multiple standard MCP servers injects 55k–143k tokens of static JSON tool schemas on turn one and degrades tool selection. Instead of exposing 25–40 fine-grained tools, ship **3 high-leverage primitives** (`tarkik_explore`, `tarkik_expand`, `tarkik_verify`) backed by a compact batched query DSL so an agent retrieves graph traversal, skeletons, and impact proofs in one round-trip.
+  Apideck (Mar 2026) measured 55k tokens injected by 3 standard MCP servers (up to 143k in heavier setups), and Scalekit (Mar 2026) measured 4x–32x token overhead on GitHub's 43-tool MCP vs. CLI equivalents (note: Scalekit's 28% failure rate stemmed from remote TCP timeouts, which do not apply to local stdio Tarkik, and deferred tool search recovers ~90% of schema cost). Rather than exposing 25–40 fine-grained tools, ship **3 high-leverage primitives** (`tarkik_explore`, `tarkik_expand`, `tarkik_verify`) backed by a compact batched query DSL so an agent retrieves graph traversal, skeletons, and impact proofs in one round-trip.
 - **Multi-LOD Budgeted Graph Packing (`tarkik pack --budget 4000`, `v0.4`):**
   Rank nodes around a task target using Personalized PageRank weighted by `EdgeProvenance` and git `co_changes`, then emit code at distance-decaying detail tiers until the exact token budget fills:
   - **Hop 0 (Edit Targets):** Full implementation with short line-hash anchors for safe `edit_lines` patching.
   - **Hop 1 (Direct Callers, Callees, Interfaces):** AST skeletons — signatures, decorators, struct/class fields, type constraints, and docstrings with bodies collapsed to `/* ... 38 lines, 3 calls: [validate, save, emit] */`.
   - **Hop 2+ (Boundary Context):** Single-line symbol signatures and provenance tags only.
-- **Append-Only Prefix-Cache-Safe Packing (`v0.4`):**
-  Naive graph retrieval can reduce search commands while *increasing* total API cost by 33–42% if changing chunks near the top of the prompt invalidate KV prefix caches. Enforce append-only packing in `tarkik pack`:
-  `[REPO_INVARIANTS (Frozen)] → [SHARED_TYPES (Frozen)] → [HOP_1_SKELETONS] → [HOP_0_BODIES] → [TAIL: tarkik_expand & WORKING_DIFF]`
-  Combine with AgentDiet-style dead-step trajectory compaction (39.9% input token reduction at FSE 2026) to sustain **85–95% LLM prompt-cache hit rates**.
-- **CFG/DFG Plan-and-Verify (`tarkik flow <symbol>` + `verify_plan`, `v0.4`):**
-  Trajectory studies (FlowPlan, Nov 2026) show ~66% of coding-agent tokens are burned *after* the first substantive edit via repeated file re-reading and trial-and-error test runs. Add lazy per-function Control Flow Graph (CFG) / Data Flow Graph (DFG) extraction and a `verify_plan` check inside `verify_diff` so agents state intended edits as explicit graph deltas (e.g., adding a guard or modifying a branch condition) and verify structural equivalence mechanically.
+- **Cache-Price-Aware Append-Only Packing (`v0.4`):**
+  *Context Has a Price* (`arXiv:2611.22238`, Nov 2026) showed naive graph retrieval increased total API cost by 33–42% under prefix caching, and mutating/compacting earlier turns invalidates KV prefixes (turning 19–36% uncached token savings into a 38–116% net cost increase at `0.1x` cached pricing). Meanwhile, AgentDiet (`FSE 2026`) achieved 39.9%–59.7% uncached input token reduction. To avoid contradicting prefix caching:
+  - **Cached endpoints (`cached_ratio <= 0.25x`):** Run strictly append-only (`[REPO_INVARIANTS (Frozen)] → [SHARED_TYPES (Frozen)] → [HOP_1_SKELETONS] → [HOP_0_BODIES] → [TAIL: tarkik_expand & WORKING_DIFF]`) until a task boundary or context-rot threshold (`~60k–80k` tokens), then perform a single epoch compaction.
+  - **Uncached / low-discount endpoints:** Enable continuous AgentDiet-style dead-step trajectory pruning.
+- **Intra-Procedural CFG (`v0.4`) → Full DFG (`v0.5`) Plan-and-Verify (`tarkik flow`):**
+  *FlowPlan* (`arXiv:2611.13241`, Nov 2026) found ~2/3 of baseline tokens on SWE-bench Pro (Haiku 4.5) are burned *after* the first substantive edit, and CFG/DFG plan verification cut usage to `0.46–0.47x` on Haiku 4.5 (with smaller gains on shorter-trajectory tasks like SecBench; statistically significant in 5 of 6 settings).
+  - **`v0.4` Scope:** Lazy intra-procedural **CFG-only** extraction (branches, loops, guards, early returns, exception edges) for Python, Rust, and TS/JS + `verify_plan` in `verify_diff` to validate structural edit intent mechanically.
+  - **`v0.5` Scope:** Cross-construct **DFG** def-use tracking (closures, async/await, exceptions, Rust macros, dynamic Python attributes).
 - **Handle-Based Lazy Expansion, Shared-Type Hoisting & Semantic Diffs:**
   - Compact columnar/alias wire format (`@f14` for file path, `@s209` for symbol) with `tarkik expand @s209` handles.
   - Hoist shared DTOs/models/traits once into `[TYPES]`.
@@ -52,25 +61,30 @@ Achieving **70–90% token reduction** without hurting resolution rates requires
 
 ## 3. Solving 2025–2026 Real-World Engineering Blind Spots
 
-### The Review & Validation Crisis — "Comprehension Debt" (`tarkik review-proof`, `v0.5`)
-- **Problem:** AI-assisted teams open +23% more PRs and +30% more LOC while PR merge times rise +49% and changes-requested rates nearly double (~13% → ~25%), with ~1.7x more issues per PR and 19% developer slowdown from comprehension debt.
+### The Review, Quality & Comprehension Crisis (`tarkik review-proof`, `v0.5`)
+- **Empirical Evidence:**
+  - *Review Bottleneck:* Fiona Chen & James Stratton's Oct 2026 observational working paper (700+ firms via Jellyfish, 2021–Mar 2026) found `+30%` LOC and `+23%` PRs without proportional ticket completion, alongside `+49%` PR merge times (`+3.45` days) and changes-requested rates rising from `13%` to `~25%`.
+  - *Defect Density:* CodeRabbit's 470-repo analysis measured `~1.7x` more issues in AI-co-authored PRs than human-only PRs.
+  - *Developer Slowdown & Comprehension:* METR's 2025 RCT measured a `19%` task-time slowdown for experienced developers on familiar 1M+ LOC repos; Anthropic's comprehension study measured a `17`-point drop (`50%` vs `67%`) on comprehension tests.
 - **Tarkik Solution:** Upgrade `verify_diff` into a deterministic PR evidence bundle (`tarkik review-proof`) attaching blast-radius risk scores, behavioral/CFG deltas, invariant proof status, and reviewer-triage priority to every PR so human scrutiny concentrates on high-risk architectural boundaries.
 
 ### "Duplicative Reinvention" & Collapsing Code Reuse (`tarkik find-reusable` + Clone Gate, `v0.4`)
-- **Problem:** Duplicated code blocks surged +81% (2023–2026) while refactoring fell from 21% to 3.8% and function connectivity dropped 35%, leaving agents appending isolated "perpetual V1" helpers.
-- **Tarkik Solution:** Index structural AST-fingerprints / MinHash signatures in the slab (`tarkik find-reusable`) so agents query existing utilities before writing new ones, and emit a `verify_diff` warning whenever newly added functions exhibit near-zero graph connectivity or duplicate an existing 5+ line AST subtree.
+- **Problem:** GitClear's *The Maintainability Gap* (2026, 623M changes) documented 5+ line duplicated blocks surging `+81%` (`40.3 → 73.0` per million changed lines), refactoring ("moved" lines) falling from `21%` (2022) to `3.8%` (2026 YTD), and function connectivity dropping `35%` (`343 → 223` per 1k lines).
+- **Tarkik Solution:** Index structural AST-fingerprints / MinHash signatures in the slab (`tarkik find-reusable`) so agents query existing utilities before writing new ones. To avoid false positives on boilerplate (`serde`/trait impls, test setup, FastAPI headers), trigger the `verify_diff` Clone Gate only at **`≥40–60` normalized AST nodes** (excluding test files and macro idioms) **and** when paired with near-zero graph connectivity.
 
-### Multi-Agent Concurrency & Semantic Merge Conflicts (`Symbol-Level OCC Leases`, `v0.5`)
-- **Problem:** Isolated `git worktree` runs fail at integration time when Agent A renames a symbol while Agent B adds callers to the old name (STORM / CAID, 2026).
-- **Tarkik Solution:** Track per-agent read-sets (`(SymbolId, revision_hash)`) in `.tarkik/` using Optimistic Concurrency Control (OCC) and reject or flag stale edits at write time whenever another concurrent agent or branch alters an upstream signature or dependency in `SoaCsrGraph`.
+### Multi-Agent Concurrency & Semantic Merge Conflicts (`Stateless Symbol OCC`, `v0.5`)
+- **Problem:** Isolated `git worktree` runs fail at integration time when Agent A renames a symbol while Agent B adds callers to the old name (*STORM*, `arXiv:2605.20563`, May 2026: `82.5%` macro / `46.2%` weighted on Commit0-Lite vs. `63.8%` / `24.6%` for `GitWorktree`; *CAID*, `arXiv:2603.21489`, Mar 2026).
+- **Tarkik Solution:** Implement OCC as **stateless hash preconditions** (`expected_symbol_hashes` checked against current BLAKE3 hashes in `SoaCsrGraph` at `edit_lines` / `tarkik_verify` time) rather than stateful lock/lease files that leak when agents crash or miss raw shell edits.
 
-### Context Rot & Silent Drift in `AGENTS.md` / `CLAUDE.md` (`tarkik context-lint`, `v0.4`)
-- **Problem:** LLM accuracy degrades continuously past 50K–150K tokens, while 62% of `AGENTS.md` / `CLAUDE.md` files suffer from "Lint Leakage" and 35% from "Skill Leakage" or stale paths/rules.
-- **Tarkik Solution:** Parse `AGENTS.md`, `CLAUDE.md`, and `.cursorrules` during indexing, cross-check every referenced path, symbol, and architectural constraint against `SoaCsrGraph`, flag stale/superseded rules via `tarkik context-lint`, and serve path-scoped rules on demand.
+### Context Rot & Drift in `AGENTS.md` / `CLAUDE.md` (`tarkik context-lint`, `v0.4`)
+- **Problem:** LLM accuracy degrades past 50K–150K tokens, while a June 2026 audit (`arXiv:2606.15828`, 100 OSS repos) found `62%` Lint Leakage, `42%` Context Bloat, `35%` Skill Leakage, `28%` Conflicting Instructions, and `16%` Blind References (using an LLM classifier).
+- **Tarkik Solution:** Parse `AGENTS.md`, `CLAUDE.md`, and `.cursorrules` during indexing to **deterministically** catch **Blind References (`16%`)**, stale paths/symbols, config/linter overlap, and token bloat statically via `SoaCsrGraph` (with an optional LLM pass for semantic Skill Leakage), and serve path-scoped rules on demand.
 
-### Slopsquatting & Hallucinated Dependencies (`Offline Dependency & Lockfile Guard`, `v0.3`)
-- **Problem:** 19.7% of LLM-suggested packages do not exist on npm/PyPI and 43% repeat deterministically, enabling pre-registered malware packages.
-- **Tarkik Solution:** Validate every newly introduced import and manifest dependency (`Cargo.toml`, `package.json`, `pyproject.toml`) in `verify_diff` against the repo's verified lockfile, offline registry index, or org allowlist before any install command executes.
+### Slopsquatting & Hallucinated Dependencies (`Offline + Optional --online Guard`, `v0.3`)
+- **Problem:** USENIX Security 2025 (*We Have a Package for You!*, 576k samples across early-2024 models) found `19.7%` hallucinated packages (`5.2%` commercial vs. `21.7%` open-source) with `43%` repeating deterministically; the vector remains active in 2026 (e.g., `react-codeshift` across 237 repos via agent skills).
+- **Tarkik Solution (Two Modes):**
+  - **Offline Default (`verify_diff`):** Fail-closed against the repo's verified lockfile/org allowlist (blocking autonomous agents from silently adding unpinned deps) plus offline typosquat/conflation similarity checks against a bundled top-$N$ package corpus.
+  - **Optional `--online` CI Gate:** Query registry metadata for newly added packages (flagging freshly registered `<14` days, single-version, or zero-repo packages).
 
 ### Predictive Test Slicing (`tarkik impact --tests`, `v0.4`)
 - **Problem:** Full test suites (10–40 min) break tight edit → verify loops.
@@ -83,8 +97,8 @@ Achieving **70–90% token reduction** without hurting resolution rates requires
 - **Dead-Code SCC Archaeology:** Flag zero-fan-in strongly connected components disconnected from entrypoints, routers, CLI registries, and `RuntimeObserved` traces.
 
 ### 4-Tier Internet-Exposure CVE Reachability & Upgrade Impact (`v0.6`)
-- **Problem:** With 48,000+ CVEs/year and <10% exploitable in practice, basic call-graph reachability still lacks entrypoint exposure context and upgrade-breaking checks.
-- **Tarkik Solution:** Tag CVEs across four deterministic tiers — `INTERNET_REACHABLE`, `INTERNAL_REACHABLE`, `PHANTOM_UNDECLARED`, `UNREACHABLE` — via `CALLS_HTTP` / CLI / FFI entrypoint reachability, and surface breaking-signature deltas for candidate patch versions.
+- **Problem:** With >48,000 CVEs published in 2025 (up from >40,000 in 2024) and <10% exploitable in practice (Endor Labs 2026), basic call-graph reachability lacks entrypoint exposure context and upgrade-breaking checks, while eager third-party indexing blows past `<120 MiB` RSS.
+- **Tarkik Solution:** Use **on-demand advisory-scoped indexing** — parse only third-party packages sitting on the lockfile path of an active CVE — to tag CVEs across four deterministic tiers (`INTERNET_REACHABLE`, `INTERNAL_REACHABLE`, `PHANTOM_UNDECLARED`, `UNREACHABLE`) and surface breaking-signature deltas for candidate patch versions.
 
 ---
 
@@ -92,25 +106,25 @@ Achieving **70–90% token reduction** without hurting resolution rates requires
 
 | Upgrade | Primary Bottleneck / Study Addressed | Target Metric (`django` 532k LOC / Agent Loops) | Phase |
 |---|---|---|---|
-| **Zero-Copy `graph.slab` + `mmap` FST/Trigram/BM25** | SQLite WAL + FTS5 write overhead (`1.97s` Phase 5) | Phase 5 under `150ms`; cold scan under `1.0s` | `v0.3` |
+| **Base+Delta `graph.slab` + `mmap` FST/Trigram/BM25** | SQLite WAL + FTS5 write overhead (`1.97s` Phase 5) | Phase 5 under `150ms`; cold scan `<1.6s` (`<1.0s` w/ Phase 1–4 cuts) | `v0.3` |
 | **Arena Interning + Bounded Streaming** | Peak RSS (`315 MiB`) & `1.1k` `mimalloc` purges | Peak RSS under `120 MiB`; flat scaling on 1M+ LOC | `v0.3` |
 | **BLAKE3 Blob Cache + `stat` Fast-Path** | Branch-switch & worktree re-index stalls | Incremental branch switch under `150ms` | `v0.3` |
 | **Thin 3-Tool MCP + Compound Query DSL** | 55k–143k MCP schema bloat; 4–32x token penalty | ~85% tool-schema reduction; 1-call compound retrieval | `v0.3` |
-| **Offline Lockfile & Slopsquatting Guard** | 19.7% hallucinated deps; 43% repeatable | Zero unverified package installs past `verify_diff` | `v0.3` |
-| **CFG/DFG Plan-and-Verify (`tarkik flow`)** | ~66% of agent tokens burned post-edit (FlowPlan) | ~50% fewer post-edit tokens & repair turns | `v0.4` |
-| **Multi-LOD + Append-Only Cache-Safe Packer** | Context bloat & 33–42% cache-invalidation penalty | 70–85% fewer tokens; 85–95% prefix cache hits | `v0.4` |
-| **Pre-Write Reuse & Clone Gate (`find-reusable`)** | +81% block duplication; -35% function connectivity | AST MinHash reuse + zero-connectivity clone warnings | `v0.4` |
-| **Context-Drift Linter (`tarkik context-lint`)** | 62% Lint Leakage & stale `AGENTS.md` / `CLAUDE.md` | Zero stale doc refs; on-demand path-scoped rules | `v0.4` |
+| **Offline Lockfile + Optional `--online` Guard** | 19.7% hallucinated deps; 43% repeatable (USENIX '25) | Zero unverified package installs past `verify_diff` | `v0.3` |
+| **Intra-Procedural CFG Plan-and-Verify (`tarkik flow`)** | ~2/3 of agent tokens burned post-edit (FlowPlan '26) | ~50% fewer post-edit tokens & repair turns (`v0.5` adds DFG) | `v0.4` |
+| **Multi-LOD + Cache-Price-Aware Append-Only Packer** | Context bloat & 33–42% cache-invalidation penalty | 70–85% fewer tokens; 85–95% prefix cache hits | `v0.4` |
+| **Pre-Write Reuse & Clone Gate (`find-reusable`)** | +81% block duplication; -35% connectivity (GitClear '26) | `≥40–60` AST-node MinHash reuse + low-connectivity gate | `v0.4` |
+| **Context-Drift Linter (`tarkik context-lint`)** | 16% Blind Refs, 42% Bloat, 62% Lint Leakage (`arXiv:2606.15828`) | Zero stale doc refs; on-demand path-scoped rules | `v0.4` |
 | **Predictive Test Slicing (`tarkik impact --tests`)** | 10–40 min full-suite agent verify loops | 80–95% reduction in local verification runtime | `v0.4` |
-| **PR Evidence & Risk Triage (`review-proof`)** | +49% PR merge latency; ~2x changes-requested rate | Deterministic risk/invariant bundle per PR | `v0.5` |
-| **Multi-Agent Symbol OCC Leases** | Worktree semantic merge conflicts (STORM, CAID) | Reject stale upstream edits before merge time | `v0.5` |
+| **PR Evidence & Risk Triage (`review-proof`)** | +49% merge time, ~2x changes req., 1.7x issues | Deterministic risk/invariant bundle per PR | `v0.5` |
+| **Stateless Symbol OCC Hash Preconditions** | Worktree semantic merge conflicts (STORM, CAID '26) | Reject stale upstream edits at `edit_lines` / `verify_diff` | `v0.5` |
 | **Generated-Code, Config/Flag & Schema Graph** | Wrong-file patches, config drift & cross-stack breaks | Zero generated-file patches in `.tarkik/spec.toml` | `v0.5` |
-| **4-Tier CVE Exposure + Upgrade Impact** | 48k+ CVEs/yr; <10% exploitable | 60–80% reduction in non-actionable CVE noise | `v0.6` |
+| **On-Demand 4-Tier CVE Exposure + Upgrade Impact** | >48k CVEs/yr; <10% exploitable (Endor Labs '26) | 60–80% reduction in non-actionable CVE noise | `v0.6` |
 
 ---
 
 ## 5. Highest-Leverage Sequencing
 
-1. **Win the Storage & Retrieval Hot Path (`v0.3`):** Replacing SQLite FTS5 with `graph.slab` + `mmap` FST/trigram/BM25 segments, shipping a 3-tool progressive-disclosure MCP server, and adding the offline lockfile guard immediately differentiates Tarkik from both heavy SQLite indexers and token-bloated MCP wrappers.
-2. **Attack Post-Edit Token Burn & Code Duplication (`v0.4`):** Pairing FlowPlan-style CFG/DFG delta verification with append-only cache-safe packing, `find-reusable` clone prevention, and `context-lint` directly solves the largest measured 2026 agent failure modes.
-3. **Own Verification & Multi-Agent State (`v0.5`–`v0.6`):** As teams hit the human review wall and run 3–10 parallel coding agents per repo, `review-proof` PR bundles, symbol-level OCC read-dependency leases, and 4-tier CVE reachability shift Tarkik from a code search helper into core infrastructure for trustworthy agentic engineering.
+1. **Win the Storage & Retrieval Hot Path (`v0.3`):** Replacing SQLite FTS5 with Base+Delta `graph.slab` + `mmap` FST/trigram/BM25 segments, shipping a 3-tool progressive-disclosure MCP server, and adding the offline lockfile guard immediately differentiates Tarkik from both heavy SQLite indexers and token-bloated MCP wrappers.
+2. **Attack Post-Edit Token Burn & Code Duplication (`v0.4`):** Pairing FlowPlan-style intra-procedural CFG delta verification with cache-price-aware append-only packing, `≥40–60`-node `find-reusable` clone prevention, and `context-lint` directly solves the largest measured 2026 agent failure modes.
+3. **Own Verification & Multi-Agent State (`v0.5`–`v0.6`):** As teams hit the human review wall and run 3–10 parallel coding agents per repo, `review-proof` PR bundles, stateless symbol OCC preconditions, DFG verification, and on-demand 4-tier CVE reachability shift Tarkik from a code search helper into core infrastructure for trustworthy agentic engineering.
