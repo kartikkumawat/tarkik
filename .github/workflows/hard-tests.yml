@@ -435,13 +435,17 @@ jobs:
               {"name": "django", "url": "https://github.com/django/django.git", "ext": ".py", "expect_files": True},
           ]
 
-          def run_measured(cmd):
+          def run_measured(cmd, extra_env=None):
               t0 = time.perf_counter()
+              env = os.environ.copy()
+              if extra_env:
+                  env.update(extra_env)
               with tempfile.TemporaryFile(mode="w+b") as out_f, tempfile.TemporaryFile(mode="w+b") as err_f:
                   proc = subprocess.Popen(
                       cmd,
                       stdout=out_f,
                       stderr=err_f,
+                      env=env,
                   )
                   _, status, rusage = os.wait4(proc.pid, 0)
                   elapsed = round(time.perf_counter() - t0, 3)
@@ -453,13 +457,14 @@ jobs:
               peak_rss_mb = round(rusage.ru_maxrss / 1024.0, 2)
               return rc, stdout, stderr, elapsed, peak_rss_mb
 
+          prof_file = pathlib.Path("tarkik") / "tarkik-profile.jsonl"
           results = []
           with tempfile.TemporaryDirectory() as tmp:
               tmp_path = pathlib.Path(tmp)
               for spec in repos:
                   name = spec["name"]
                   repo_dir = tmp_path / name
-                  print(f"=== Cloning {name} ({spec['url']}) ===")
+                  print(f"\n=== [{name}] Cloning {spec['url']} ===", flush=True)
                   clone = subprocess.run(
                       ["git", "clone", "--depth", "1", "--single-branch", spec["url"], str(repo_dir)],
                       capture_output=True,
@@ -467,23 +472,54 @@ jobs:
                   )
                   assert clone.returncode == 0, f"Clone failed for {name}: {clone.stderr}"
 
-                  # 1. Persistent scan with 64 MiB quota
+                  if prof_file.exists():
+                      prof_file.unlink()
+
+                  # 1. Persistent scan with 64 MiB quota + SystemProfiler (--profile) + mimalloc stats
                   rc, out, err, scan_s, scan_rss_mb = run_measured(
-                      [str(tarkik_bin), str(repo_dir), "--persist", "--storage-quota-mb", "64"]
+                      [str(tarkik_bin), str(repo_dir), "--persist", "--storage-quota-mb", "64", "--profile"],
+                      extra_env={"MIMALLOC_SHOW_STATS": "1"},
                   )
                   (ci_logs / f"{name}-scan.stdout.log").write_text(out, encoding="utf-8")
                   (ci_logs / f"{name}-scan.stderr.log").write_text(err, encoding="utf-8")
+                  print(f"[{name}] Scan finished in {scan_s}s (rc={rc}, peak_rss={scan_rss_mb} MiB)", flush=True)
+                  for line in out.splitlines():
+                      if any(k in line for k in ("Phase ", "Discovered", "Parsed", "Symbols", "Edges", "Error", "WARN")):
+                          print(f"  {line}", flush=True)
                   assert rc == 0, f"Scan failed for {name} (rc={rc}): {err}"
+
+                  # Save SystemProfiler NDJSON + profile-report
+                  if prof_file.exists():
+                      repo_prof = ci_logs / f"{name}-profile.jsonl"
+                      repo_prof.write_text(prof_file.read_text(encoding="utf-8"), encoding="utf-8")
+                      prof_file.unlink()
+                      rc_pr, out_pr, err_pr, _, _ = run_measured(
+                          [str(tarkik_bin), "profile-report", "--log", str(repo_prof)]
+                      )
+                      (ci_logs / f"{name}-profile-report.txt").write_text(out_pr + "\n" + err_pr, encoding="utf-8")
+                      print(f"[{name}] profile-report (rc={rc_pr}):\n{out_pr.strip()}", flush=True)
+
+                  # Dump binary telemetry top-slow and top-mem
+                  tel_bin = repo_dir / ".tarkik" / "telemetry.bin"
+                  if tel_bin.exists() and tel_bin.stat().st_size > 0:
+                      rc_tel, out_tel, err_tel, _, _ = run_measured(
+                          [str(tarkik_bin), "telemetry", "dump", "--top-slow", "--top-mem", "--file", str(tel_bin)]
+                      )
+                      (ci_logs / f"{name}-telemetry.txt").write_text(out_tel + "\n" + err_tel, encoding="utf-8")
+                      print(f"[{name}] telemetry dump (rc={rc_tel}):\n{out_tel.strip()}", flush=True)
 
                   db_path = repo_dir / ".tarkik" / "tarkik.db"
                   assert db_path.exists() and db_path.stat().st_size > 0, f"Missing/empty DB for {name}"
                   db_mb = round(db_path.stat().st_size / (1024.0 * 1024.0), 2)
 
-                  # 2. Static code audit (JSON)
+                  # 2. Static code audit (JSON) + save full findings & print top exact file:line issues
                   rc_a, out_a, err_a, audit_s, audit_rss_mb = run_measured(
-                      [str(tarkik_bin), "audit", str(repo_dir), "--json"]
+                      [str(tarkik_bin), "audit", str(repo_dir), "--json"],
+                      extra_env={"MIMALLOC_SHOW_STATS": "1"},
                   )
+                  (ci_logs / f"{name}-audit.stderr.log").write_text(err_a, encoding="utf-8")
                   assert rc_a == 0, f"Audit failed for {name} (rc={rc_a}): {err_a}"
+                  (ci_logs / f"{name}-audit.json").write_text(out_a, encoding="utf-8")
                   audit_json = json.loads(out_a)
                   files_analyzed = audit_json.get("files_analyzed", 0)
                   if spec["expect_files"]:
@@ -492,7 +528,20 @@ jobs:
                       assert isinstance(files_analyzed, int) and files_analyzed >= 0, (
                           f"Expected valid non-negative files_analyzed for {name}, got {files_analyzed}"
                       )
-                  suggestions_count = len(audit_json.get("suggestions", []))
+                  suggestions = audit_json.get("suggestions", [])
+                  suggestions_count = len(suggestions)
+                  print(
+                      f"[{name}] Audit finished in {audit_s}s (peak_rss={audit_rss_mb} MiB, "
+                      f"files={files_analyzed}, findings={suggestions_count}, health={audit_json.get('health_score')})",
+                      flush=True,
+                  )
+                  for s in suggestions[:15]:
+                      f_path = s.get("file_path") or s.get("file") or "<unknown>"
+                      f_line = s.get("line") or s.get("start_line") or 0
+                      rule_id = s.get("rule_id") or s.get("rule") or "RULE"
+                      sev = s.get("severity") or "info"
+                      msg = (s.get("message") or "").splitlines()[0][:120]
+                      print(f"  [{sev}] {rule_id} {f_path}:{f_line} — {msg}", flush=True)
 
                   # 3. Incremental re-scan after touching one real source file
                   sample_file = next(
@@ -506,23 +555,25 @@ jobs:
                           sample_file.read_text(encoding="utf-8", errors="ignore") + "\n" + comment,
                           encoding="utf-8",
                       )
-                      rc_i, _, err_i, inc_s, _ = run_measured(
+                      rc_i, _, err_i, inc_s, inc_rss_mb = run_measured(
                           [str(tarkik_bin), str(repo_dir), "--persist", "--storage-quota-mb", "64"]
                       )
                       assert rc_i == 0, f"Incremental re-scan failed for {name}: {err_i}"
+                      print(f"[{name}] Incremental re-scan: {inc_s}s (peak_rss={inc_rss_mb} MiB)", flush=True)
 
                   # 4. Explorer HTML & Markdown export smoke test on fastapi
                   if name == "fastapi":
                       out_md = ci_logs / "fastapi-export.md"
                       out_html = ci_logs / "fastapi-export.html"
-                      rc_md, _, err_md, _, _ = run_measured(
+                      rc_md, _, err_md, md_s, _ = run_measured(
                           [str(explorer_bin), str(repo_dir), "--export-md", str(out_md)]
                       )
                       assert rc_md == 0 and out_md.exists() and out_md.stat().st_size > 1000, f"MD export failed: {err_md}"
-                      rc_html, _, err_html, _, _ = run_measured(
+                      rc_html, _, err_html, html_s, _ = run_measured(
                           [str(explorer_bin), str(repo_dir), "--export-html", str(out_html)]
                       )
                       assert rc_html == 0 and out_html.exists() and out_html.stat().st_size > 1000, f"HTML export failed: {err_html}"
+                      print(f"[{name}] Explorer exports: md={md_s}s, html={html_s}s", flush=True)
 
                   entry = {
                       "repo": name,
@@ -535,9 +586,18 @@ jobs:
                       "audit_peak_rss_mb": audit_rss_mb,
                       "audit_findings": suggestions_count,
                       "health_score": audit_json.get("health_score"),
+                      "sample_findings": [
+                          {
+                              "rule_id": s.get("rule_id") or s.get("rule"),
+                              "severity": s.get("severity"),
+                              "file": s.get("file_path") or s.get("file"),
+                              "line": s.get("line") or s.get("start_line"),
+                          }
+                          for s in suggestions[:25]
+                      ],
                   }
-                  print(json.dumps(entry))
                   results.append(entry)
+                  report_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
 
           report_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
 
