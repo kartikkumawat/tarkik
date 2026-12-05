@@ -2,6 +2,18 @@
 
 All notable changes to **Tarkik Engine** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- `tarkik-core`: Replaced `thread::sleep(500ms)` polling in `SystemProfiler` with `Condvar::wait_timeout_while` for instant shutdown and guaranteed final resource sample on fast (`<5s`) runs.
+- `tarkik-analyzer`: Eliminated `SQL-02` false positives on Python docstrings (`expression_statement > string`) and English prose by requiring strict `DELETE FROM <table>` / `UPDATE <table> SET` syntax.
+- `tarkik-e2e`: Read `[workspace.package].version` dynamically in `tier1_feature_coverage` instead of hardcoding version strings.
+
+### CI & Testing
+- Added `real-world-repos` benchmark job in `.github/workflows/hard-tests.yml` (`fastapi`, `tokio`, `vite`, `django`) with `--profile`, `profile-report`, `MIMALLOC_SHOW_STATS=1`, `tarkik impact`, and exact `file:line` audit logging.
+- Expanded `hard-tests.yml` with `scip`/`protobuf` dependency isolation checks, `tarkik-core --features verify` unit tests, and `tarkik-analyzer`/`tarkik-impact`/`tarkik-mcp`/`tarkik-scip` in `release-stress`.
+- Added [docs/releasing.md](docs/releasing.md) documenting Conventional Commits, changelog maintenance, and the release checklist.
+
 ## [0.2.0] - 2026-12-04
 
 ### Highlights
