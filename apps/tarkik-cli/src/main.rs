@@ -60,6 +60,7 @@ enum CliAction {
         persist: bool,
         storage_quota_mb: Option<u64>,
         no_fts: bool,
+        full_text: bool,
     },
     Ui {
         target_dir: Option<PathBuf>,
@@ -706,6 +707,7 @@ where
 
     let mut persist = false;
     let mut no_fts = false;
+    let mut full_text = false;
     let mut storage_quota_mb: Option<u64> = None;
     let mut positionals: Vec<String> = Vec::new();
 
@@ -715,6 +717,7 @@ where
             "-V" | "--version" => return Ok(CliAction::Version),
             "--persist" => persist = true,
             "--no-fts" => no_fts = true,
+            "--full-text" => full_text = true,
             "--profile" => {}
             "--storage-quota-mb" => {
                 let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
@@ -763,6 +766,7 @@ where
             persist,
             storage_quota_mb,
             no_fts,
+            full_text,
         })
     } else {
         if positionals.len() > 1 {
@@ -778,6 +782,7 @@ where
             persist,
             storage_quota_mb,
             no_fts,
+            full_text,
         })
     }
 }
@@ -1558,7 +1563,15 @@ fn main() -> Result<()> {
             persist,
             storage_quota_mb,
             no_fts,
-        } => run_pipeline(target_dir, impact_target, persist, storage_quota_mb, no_fts),
+            full_text,
+        } => run_pipeline(
+            target_dir,
+            impact_target,
+            persist,
+            storage_quota_mb,
+            no_fts,
+            full_text,
+        ),
     }
 }
 
@@ -1568,6 +1581,7 @@ fn run_pipeline(
     persist_flag: bool,
     storage_quota_mb: Option<u64>,
     no_fts: bool,
+    full_text: bool,
 ) -> Result<()> {
     tracing_subscriber::fmt::init();
 
@@ -1626,9 +1640,10 @@ fn run_pipeline(
     // Graph Intelligence: Detect cycles & recursive loops
     let cycles = detect_cycles(&graph);
 
-    // Phase 5: Storage & History Layer (GraphSlab fast path when `--no-fts`, else WAL SQLite)
+    // Phase 5: Storage & History Layer (default persistent hot path: GraphSlab + SearchFst;
+    // `--full-text` opts into full SQLite FTS5 / Tantivy indexing)
     let storage_start = Instant::now();
-    let (synced_symbols, synced_edges, snapshot_meta) = if persist_flag && no_fts {
+    let (synced_symbols, synced_edges, snapshot_meta) = if persist_flag && !full_text {
         let tarkik_dir = target_dir.join(".tarkik");
         let lock = tarkik_storage::SlabWriteLock::acquire(&tarkik_dir)
             .context("failed to acquire .tarkik/write.lock")?;
@@ -1638,6 +1653,27 @@ fn run_pipeline(
         let rev_id = format!("r{}", summary.files.len());
         tarkik_storage::write_graph_slab(&tarkik_dir, &rev_id, &csr, &lock)
             .context("failed to write graph.<rev>.slab")?;
+        if !no_fts {
+            let interner = pipeline.interner();
+            let mut fst_docs: Vec<(u32, String)> = Vec::new();
+            let _ = pipeline
+                .symbol_table()
+                .try_for_each_record(|sym| -> Result<()> {
+                    let name = interner.resolve_cow(sym.name).unwrap_or_default();
+                    let qname = interner.resolve_cow(sym.qualified_name).unwrap_or_default();
+                    if let Ok(id32) = u32::try_from(sym.id.0) {
+                        fst_docs.push((id32, format!("{name} {qname}")));
+                    }
+                    Ok(())
+                });
+            tarkik_storage::write_search_fst_segment(
+                &tarkik_dir,
+                &rev_id,
+                fst_docs.iter().map(|(id, text)| (*id, text.as_str())),
+                &lock,
+            )
+            .context("failed to write search.<rev>.fst")?;
+        }
         drop(lock);
 
         let slab_bytes = tarkik_dir
@@ -2581,6 +2617,7 @@ mod tests {
                 persist: true,
                 storage_quota_mb: None,
                 no_fts: false,
+                full_text: false,
             }
         );
         assert_eq!(
@@ -2598,6 +2635,7 @@ mod tests {
                 persist: true,
                 storage_quota_mb: Some(512),
                 no_fts: false,
+                full_text: false,
             }
         );
     }
@@ -2612,6 +2650,7 @@ mod tests {
                 persist: false,
                 storage_quota_mb: None,
                 no_fts: false,
+                full_text: false,
             }
         );
         assert!(parse_args(to_args(&["tarkik", "impact"])).is_err());

@@ -14,6 +14,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod blob_pack;
 pub mod cas;
 pub mod compression;
 pub mod db;
@@ -22,10 +23,15 @@ pub mod error;
 pub mod git_churn;
 pub mod quota;
 pub mod schema;
+pub mod search_fst;
 pub mod slab;
 pub mod snapshot;
 pub mod spec_gate;
 
+pub use blob_pack::{
+    append_relocatable_blobs, compute_blob_cache_key, normalize_rel_path_posix, BlobPackReader,
+    MaterializedSymbol, RelocatableFileSummary, RelocatableSymbol, StatFingerprint,
+};
 pub use cas::ContentAddressedStore;
 pub use db::{
     nocase_upper_bound, CompilerEdgeInput, DeltaEdgeRow, DeltaSymbolRow, FtsSymbolHit,
@@ -35,6 +41,10 @@ pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use git_churn::{sync_git_history_incremental, CoChangeHit, GitChurnSyncReport};
 pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
+pub use search_fst::{
+    write_search_fst_segment, MmapSlice, SearchSegmentHeader, SearchSegmentReader, NS_TOKEN,
+    NS_TRIGRAM,
+};
 pub use slab::{
     append_delta_frame, assign_stable_symbol_ids, lazy_gc_old_revisions, read_delta_frames,
     should_compact_delta, write_graph_slab, write_graph_slab_from_edges, AlignedBlock,

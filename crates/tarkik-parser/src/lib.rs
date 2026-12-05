@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod arena_pool;
 pub mod declaration;
 pub mod error;
 pub mod parser;
@@ -16,6 +17,9 @@ pub mod span_utils;
 pub mod syntax_error;
 pub mod traversal;
 
+pub use arena_pool::{
+    ConsumerStrId, ConsumerStringTable, LocalStrId, OwnedArenaPool, WorkerScratch,
+};
 pub use declaration::ParsedDeclaration;
 pub use error::{ParserError, ParserResult};
 pub use parser::{ParsedFile, TarkikParser};
