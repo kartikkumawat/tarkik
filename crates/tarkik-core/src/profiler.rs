@@ -9,10 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -705,7 +702,7 @@ pub fn is_profiling_enabled() -> bool {
 /// Runs a background thread that samples process resources every 5 seconds
 /// and appends NDJSON records to a log file (disabled by default unless `--profile` or `TARKIK_PROFILE=1` is set).
 pub struct SystemProfiler {
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<(Mutex<bool>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -714,7 +711,7 @@ impl SystemProfiler {
     pub fn new(log_path: PathBuf, hw: HardwareProfile) -> Self {
         if !is_profiling_enabled() {
             return Self {
-                shutdown: Arc::new(AtomicBool::new(false)),
+                shutdown: Arc::new((Mutex::new(false), Condvar::new())),
                 handle: None,
             };
         }
@@ -723,7 +720,7 @@ impl SystemProfiler {
 
     /// Create and start the profiler unconditionally with an explicit rotation cap in bytes.
     pub fn with_max_bytes(log_path: PathBuf, hw: HardwareProfile, max_bytes: u64) -> Self {
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
         let shutdown_clone = Arc::clone(&shutdown);
 
         let handle = thread::Builder::new()
@@ -737,21 +734,25 @@ impl SystemProfiler {
         }
     }
 
-    /// Signal the background thread to stop and wait for it to exit.
-    pub fn stop(mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+    fn shutdown_and_join(&mut self) {
         if let Some(h) = self.handle.take() {
+            if let Ok(mut stopped) = self.shutdown.0.lock() {
+                *stopped = true;
+                self.shutdown.1.notify_all();
+            }
             let _ = h.join();
         }
+    }
+
+    /// Signal the background thread to stop and wait for it to exit.
+    pub fn stop(mut self) {
+        self.shutdown_and_join();
     }
 }
 
 impl Drop for SystemProfiler {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        self.shutdown_and_join();
     }
 }
 
@@ -801,7 +802,7 @@ fn write_line_bounded(
 fn profiler_loop(
     log_path: PathBuf,
     hw: HardwareProfile,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<(Mutex<bool>, Condvar)>,
     max_bytes: u64,
 ) {
     let (file, mut bytes_written) = match open_log(&log_path) {
@@ -834,9 +835,7 @@ fn profiler_loop(
     );
 
     const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
-    const SLEEP_TICK: Duration = Duration::from_millis(500);
 
-    let mut elapsed = Duration::ZERO;
     let mut prev_metrics = sample_process_metrics();
     let mut has_sampled = false;
 
@@ -877,21 +876,33 @@ fn profiler_loop(
         );
     };
 
-    loop {
-        thread::sleep(SLEEP_TICK);
-        elapsed += SLEEP_TICK;
-
-        if shutdown.load(Ordering::Relaxed) {
+    let (lock, cvar) = &*shutdown;
+    let mut guard = match lock.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    while !*guard {
+        let (next_guard, wait_res) =
+            match cvar.wait_timeout_while(guard, SAMPLE_INTERVAL, |stopped| !*stopped) {
+                Ok(pair) => pair,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        guard = next_guard;
+        if *guard {
+            drop(guard);
             if !has_sampled {
                 record_sample(&mut prev_metrics);
             }
             break;
         }
-
-        if elapsed >= SAMPLE_INTERVAL {
-            elapsed = Duration::ZERO;
+        if wait_res.timed_out() {
+            drop(guard);
             record_sample(&mut prev_metrics);
             has_sampled = true;
+            guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
         }
     }
 
