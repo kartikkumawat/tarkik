@@ -1,10 +1,39 @@
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 use tarkik_e2e::cli_client::TarkikCliRunner;
 use tarkik_e2e::fixtures::FixtureRepo;
 use tarkik_e2e::http_client::{TarkikHttpClient, TarkikSseStream};
 use tarkik_e2e::mcp_client::TarkikMcpClient;
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
+
+fn workspace_version() -> String {
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let raw = fs::read_to_string(&manifest_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", manifest_path.display()));
+    let mut in_workspace_pkg = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_workspace_pkg = trimmed == "[workspace.package]";
+            continue;
+        }
+        if in_workspace_pkg {
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                if let Some(val) = rest.trim_start().strip_prefix('=') {
+                    let ver = val.trim().trim_matches('"');
+                    if !ver.is_empty() {
+                        return ver.to_string();
+                    }
+                }
+            }
+        }
+    }
+    panic!(
+        "Could not find [workspace.package] version in {}",
+        manifest_path.display()
+    );
+}
 
 // ============================================================================
 // CLI FEATURE COVERAGE TESTS (CLI-T1-01 to CLI-T1-13)
@@ -28,7 +57,8 @@ fn test_cli_t1_02_version_flag() {
     let runner = TarkikCliRunner::new();
     let out = runner.run(["--version"]);
     out.assert_success();
-    out.assert_stdout_contains("tarkik 0.2.0");
+    let expected = format!("tarkik {}", workspace_version());
+    out.assert_stdout_contains(&expected);
 }
 
 #[test]
@@ -559,7 +589,7 @@ fn test_http_t1_03_health_status() {
     let val: serde_json::Value = client.get_json("/health").expect("health");
     assert_eq!(val["is_alive"], true);
     assert_eq!(val["is_ready"], true);
-    assert_eq!(val["version"], "0.2.0");
+    assert_eq!(val["version"], workspace_version());
 
     let val_api: serde_json::Value = client.get_json("/api/health").expect("api health");
     assert_eq!(val_api["is_alive"], true);
