@@ -1675,6 +1675,9 @@ fn run_pipeline(
             .context("failed to write search.<rev>.fst")?;
         }
         drop(lock);
+        if let Some(ref path) = db_path {
+            let _ = StorageEngine::open(path).context("failed to initialize metadata db")?;
+        }
 
         let slab_bytes = tarkik_dir
             .join(format!("graph.{rev_id}.slab"))
