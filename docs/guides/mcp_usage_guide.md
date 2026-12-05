@@ -3,7 +3,10 @@
 **Binary:** `tarkik-mcp` / `tarkik-mcp.exe`  
 **Crate:** `apps/tarkik-mcp`  
 **Protocol:** Model Context Protocol (MCP) JSON-RPC 2.0 over `stdio`  
-**Version:** 0.1.0  
+**Version:** 0.2.0  
+
+> [!NOTE]
+> For the full `v0.2.0` MCP tool catalog (`13` read-only tools + `edit_lines` via `--allow-writes`), `--print-manifest-hash`, `verify_diff` (`.tarkik/spec.toml` & `DYNAMIC_UNKNOWN`), and zero-trust path/secret/nonce defenses, see [Capabilities & Feature Reference](../capabilities_and_reference.md#5-ai-agent-mcp-server-tarkik-mcp).
 
 ---
 

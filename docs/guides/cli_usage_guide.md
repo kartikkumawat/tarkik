@@ -2,8 +2,11 @@
 
 **Binary:** `tarkik` / `tarkik.exe`  
 **Crate:** `apps/tarkik-cli`  
-**Target Languages:** Polyglot (Rust, Python, extensible via Tree-sitter)  
-**Version:** 0.1.0  
+**Target Languages:** Polyglot (Rust, Python, extensible via Tree-sitter dynamic grammars)  
+**Version:** 0.2.0  
+
+> [!NOTE]
+> For the complete `v0.2.0` CLI command reference (`review-pack`, `check-spec`, `diagnose-trace`, `scip`, `profile-report`, `telemetry dump`, `plugin`, `lang`, and `update`) and all `OPT`/`SEC`/`SQL` rules, see [Capabilities & Feature Reference](../capabilities_and_reference.md#3-cli-reference-tarkik).
 
 ---
 
