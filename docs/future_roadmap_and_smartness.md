@@ -128,3 +128,35 @@ Achieving **70–90% token reduction** without hurting resolution rates requires
 1. **Win the Storage & Retrieval Hot Path (`v0.3`):** Replacing SQLite FTS5 with Base+Delta `graph.slab` + `mmap` FST/trigram/BM25 segments, shipping a 3-tool progressive-disclosure MCP server, and adding the offline lockfile + stem-conflation guard immediately differentiates Tarkik from both heavy SQLite indexers and token-bloated MCP wrappers.
 2. **Attack Post-Edit Token Burn & Code Duplication (`v0.4`):** Pairing FlowPlan-style intra-procedural CFG delta verification with minimal-upfront (`--budget 1000`) cache-price-aware append-only packing, `≥40–60`-node `find-reusable` clone prevention, and deterministic `context-lint` directly solves the largest measured 2026 agent failure modes.
 3. **Own Verification & Multi-Agent State (`v0.5`–`v0.6`):** As teams hit the human review wall and run 3–10 parallel coding agents per repo, `review-proof` PR bundles, stateless symbol OCC preconditions, DFG verification, and on-demand 4-tier CVE reachability shift Tarkik from a code search helper into core infrastructure for trustworthy agentic engineering.
+
+---
+
+## 6. `v0.3` Crate-by-Crate Execution Plan & Implementation Traps
+
+Before cutting `v0.3` PRs, five crate-level implementation traps must be guarded against:
+
+1. **`tantivy::IndexWriter` RSS Spike (`<120 MiB` Budget):**
+   - *Trap:* Running `tantivy::IndexWriter` (multi-threaded 15+ MiB/thread arena buffers + background merges) concurrently with Tree-sitter parse workers and `SoaCsrGraph` assembly pushes peak RSS back above `180–220 MiB`.
+   - *Fix:* Drop parse arenas first and run `tantivy` sequentially as a tight post-parse pass (`writer_with_num_threads(1, 15_000_000)` + `NoMergePolicy` on cold builds), or reserve `tantivy` for body search while keeping hot symbol/trigram lookup in a lean `fst` + `rkyv` segment.
+2. **Reverse-Edge Ghost Callers in Base+Delta `SoaCsrGraph`:**
+   - *Trap:* When edited file `A` stops calling `B::foo`, the immutable base slab's reverse CSR for `B::foo` still holds `A`'s old edge, causing `tarkik-impact` and `verify_diff` to return ghost callers until compaction.
+   - *Fix:* Filter every base reverse-CSR traversal through `!stale_sources.contains(src_file_or_sym)` and union with an in-memory `delta_reverse` adjacency map.
+3. **`tarkik-mcp` Consolidation Schema Cliff (14 → 3 Tools):**
+   - *Trap:* Jamming 14 distinct parameter shapes into 3 deeply nested `oneOf`/`anyOf` JSON schemas lowers tool-call reliability on smaller models and breaks existing clients expecting the 14 legacy tool names.
+   - *Fix:* Keep the 3 compact tools (`tarkik_explore`, `tarkik_expand`, `tarkik_verify`) flat (simple query string or shallow typed fields — no polymorphic `oneOf` unions), expose `--toolset=compact` alongside `--toolset=legacy` during `v0.3`, and benchmark both token count and first-try tool accuracy before deprecating legacy tools.
+4. **Stateless `tarkik-context` Breaks Append-Only Prefix Caching:**
+   - *Trap:* If `tarkik pack` is stateless, re-running it on turn 4 re-ranks and shifts the emitted pack, invalidating the KV prefix cache even with deterministic ordering.
+   - *Fix (`v0.4`):* Track `emitted_handles` (`@f`/`@s`) and the frozen prefix digest in a lightweight session ledger (passed by caller or keyed by `session_id` in `.tarkik/`) so follow-up turns emit strictly new tail deltas (`tarkik expand`).
+5. **Cold-Start Partial Test Slicing (`--tests`) & `context-lint` Naming:**
+   - *Trap:* Without ingested `RuntimeObserved` traces, static reverse edges miss indirect test coverage (`pytest` fixtures, `conftest.py`, Django `urlpatterns`, Rust integration tests).
+   - *Fix (`v0.4`):* Tag sliced test outputs explicitly as `TRACE_BACKED` vs. `STATIC_ONLY_PARTIAL` (falling back to package/module-level tests when traces are absent) so agents never mistake a partial slice for full-confidence coverage. Keep `context-lint` terminology explicit: static `SoaCsrGraph` checks catch stale/broken path-symbol references, Context Bloat (`>=200` lines), and Init Fossilization, while `arXiv:2606.15828`'s Blind References (unexplained pointers to valid files) belongs strictly to an optional heuristic/LLM check.
+
+### `v0.3` Execution Order & Verification Gates
+
+| Order | Crates | Deliverable | Gate / Proof Before Moving On |
+|---:|---|---|---|
+| **1** | `tarkik-core`, `tarkik-graph` | Atomic Base+Delta `graph.<rev>.slab` + `stale_sources` reverse-edge filter + `delta.log` | `django` Phase 5 `<150ms`, cold scan `<1.75s`, zero ghost edges on edit-delete-caller test |
+| **2** | `tarkik-core`, `tarkik-parser` | Worker `bumpalo` string interning + bounded streaming channel + sequential/lean search segment | Peak RSS `<120 MiB` on `django`; branch-switch incremental update `<150ms` via BLAKE3 blob cache |
+| **3** | `apps/tarkik-mcp` | `--toolset=compact` (`tarkik_explore`, `tarkik_expand`, `tarkik_verify`) + flat compound query DSL | Verified schema token drop + zero regression on existing 14-tool integration tests |
+| **4** | `apps/tarkik-mcp`, `tarkik-analyzer` | Offline fail-closed lockfile guard + stem-conflation check in `verify_diff` (with opt-in `--online` CLI gate) | Blocks unpinned `Cargo.toml` / `package.json` / `pyproject.toml` additions offline with zero network calls |
+
