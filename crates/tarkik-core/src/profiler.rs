@@ -838,56 +838,60 @@ fn profiler_loop(
 
     let mut elapsed = Duration::ZERO;
     let mut prev_metrics = sample_process_metrics();
+    let mut has_sampled = false;
+
+    let mut record_sample = |prev: &mut ProcessMetricsSnapshot| {
+        let cur = sample_process_metrics();
+        let rss_mb = cur.rss_bytes as f64 / (1024.0 * 1024.0);
+        let cpu_delta_ms = cur
+            .user_msecs
+            .saturating_add(cur.system_msecs)
+            .saturating_sub(prev.user_msecs.saturating_add(prev.system_msecs));
+        let wall_delta_ms = cur.elapsed_msecs.saturating_sub(prev.elapsed_msecs);
+        let cpu_pct = if wall_delta_ms > 0 {
+            ((cpu_delta_ms as f64 / wall_delta_ms as f64) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        *prev = cur;
+
+        let sample = serde_json::json!({
+            "ts": utc_now(),
+            "cpu_pct": (cpu_pct * 10.0).round() / 10.0,
+            "rss_mb": (rss_mb * 10.0).round() / 10.0,
+            "commit_mb": ((cur.commit_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
+            "page_faults": cur.page_faults,
+            "total_ram_mb": hw.total_ram_mb,
+            "cpu_cores": hw.cpu_cores,
+            "gpu": gpu_str,
+            "tier": tier_str,
+            "pid": pid,
+        });
+        write_line_bounded(
+            &mut file_opt,
+            &log_path,
+            &backup_path,
+            &mut bytes_written,
+            max_bytes,
+            &sample.to_string(),
+        );
+    };
 
     loop {
         thread::sleep(SLEEP_TICK);
         elapsed += SLEEP_TICK;
 
         if shutdown.load(Ordering::Relaxed) {
+            if !has_sampled {
+                record_sample(&mut prev_metrics);
+            }
             break;
         }
 
         if elapsed >= SAMPLE_INTERVAL {
             elapsed = Duration::ZERO;
-
-            let cur = sample_process_metrics();
-            let rss_mb = cur.rss_bytes as f64 / (1024.0 * 1024.0);
-            let cpu_delta_ms = cur
-                .user_msecs
-                .saturating_add(cur.system_msecs)
-                .saturating_sub(
-                    prev_metrics
-                        .user_msecs
-                        .saturating_add(prev_metrics.system_msecs),
-                );
-            let wall_delta_ms = cur.elapsed_msecs.saturating_sub(prev_metrics.elapsed_msecs);
-            let cpu_pct = if wall_delta_ms > 0 {
-                ((cpu_delta_ms as f64 / wall_delta_ms as f64) * 100.0).clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            prev_metrics = cur;
-
-            let sample = serde_json::json!({
-                "ts": utc_now(),
-                "cpu_pct": (cpu_pct * 10.0).round() / 10.0,
-                "rss_mb": (rss_mb * 10.0).round() / 10.0,
-                "commit_mb": ((cur.commit_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0,
-                "page_faults": cur.page_faults,
-                "total_ram_mb": hw.total_ram_mb,
-                "cpu_cores": hw.cpu_cores,
-                "gpu": gpu_str,
-                "tier": tier_str,
-                "pid": pid,
-            });
-            write_line_bounded(
-                &mut file_opt,
-                &log_path,
-                &backup_path,
-                &mut bytes_written,
-                max_bytes,
-                &sample.to_string(),
-            );
+            record_sample(&mut prev_metrics);
+            has_sampled = true;
         }
     }
 

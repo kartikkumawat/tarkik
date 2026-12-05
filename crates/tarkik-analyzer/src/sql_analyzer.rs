@@ -753,18 +753,25 @@ impl SqlAnalyzer {
     ) {
         let kind = node.kind();
         if kind == "string_literal" || kind == "raw_string_literal" || kind == "string" {
-            if let Ok(raw) = node.utf8_text(src) {
-                let unquoted = unquote_code_string(raw);
-                if looks_like_dml_sql(&unquoted) {
-                    let line = node.start_position().row + 1;
-                    let cleaned = strip_sql_comments_preserving_lines(&unquoted);
-                    for (stmt, rel_line) in split_sql_statements_with_lines(&cleaned) {
-                        self.analyze_sql_statement(
-                            file_path,
-                            line + rel_line.saturating_sub(1),
-                            &stmt,
-                            findings,
-                        );
+            // Skip Python docstrings / standalone unused string literals (`expression_statement > string`).
+            let is_standalone_docstring = kind == "string"
+                && node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "expression_statement");
+            if !is_standalone_docstring {
+                if let Ok(raw) = node.utf8_text(src) {
+                    let unquoted = unquote_code_string(raw);
+                    if looks_like_dml_sql(&unquoted) {
+                        let line = node.start_position().row + 1;
+                        let cleaned = strip_sql_comments_preserving_lines(&unquoted);
+                        for (stmt, rel_line) in split_sql_statements_with_lines(&cleaned) {
+                            self.analyze_sql_statement(
+                                file_path,
+                                line + rel_line.saturating_sub(1),
+                                &stmt,
+                                findings,
+                            );
+                        }
                     }
                 }
             }
@@ -2172,10 +2179,34 @@ fn unquote_code_string(raw: &str) -> String {
 
 fn looks_like_dml_sql(s: &str) -> bool {
     let upper = s.trim_start().to_ascii_uppercase();
-    (starts_with_keyword(&upper, "SELECT") && has_word(&upper, "FROM"))
-        || (starts_with_keyword(&upper, "UPDATE") && has_word(&upper, "SET"))
-        || (starts_with_keyword(&upper, "DELETE") && has_word(&upper, "FROM"))
+    if (starts_with_keyword(&upper, "SELECT") && has_word(&upper, "FROM"))
         || (starts_with_keyword(&upper, "WITH") && has_word(&upper, "SELECT"))
+    {
+        return true;
+    }
+
+    let mut tokens = upper.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    if first == "DELETE" {
+        // Require `DELETE FROM <table>` (or `DELETE [LOW_PRIORITY|QUICK|IGNORE] FROM <table>`).
+        let mut t = tokens.next();
+        while matches!(t, Some("LOW_PRIORITY" | "QUICK" | "IGNORE")) {
+            t = tokens.next();
+        }
+        return t == Some("FROM") && tokens.next().is_some();
+    }
+    if first == "UPDATE" {
+        // Require `UPDATE [OR ...] <table> SET ...` (single table token before SET, not English prose).
+        let mut t = tokens.next();
+        if t == Some("OR") {
+            let _ = tokens.next();
+            t = tokens.next();
+        }
+        return t.is_some() && tokens.next() == Some("SET");
+    }
+    false
 }
 
 fn extract_callee_name(call_node: Node<'_>, src: &[u8]) -> Option<String> {
