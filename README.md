@@ -363,6 +363,7 @@ RECOMMENDED TEST COMMAND:
 
 ### Comprehensive Architecture & Integration Guides
 - **Complete Capabilities & Feature Reference (`v0.2.0`):** [docs/capabilities_and_reference.md](docs/capabilities_and_reference.md)
+- **Future Advancement & Smartness Roadmap:** [docs/future_roadmap_and_smartness.md](docs/future_roadmap_and_smartness.md)
 - **Releasing & Changelog Guide:** [docs/releasing.md](docs/releasing.md)
 - **Standalone Executable & Zero-Dependency Guide:** [docs/guides/standalone_executable_guide.md](docs/guides/standalone_executable_guide.md)
 - **Technical Specification & Systems Blueprint:** [docs/architecture/technical_specification.md](docs/architecture/technical_specification.md)
