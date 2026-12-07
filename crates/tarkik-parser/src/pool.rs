@@ -109,6 +109,11 @@ impl ParserPool {
     pub fn parse_source(&self, lang: SupportedLanguage, source: &str) -> ParserResult<ParsedFile> {
         self.with_parser(lang, |parser| parser.parse(source))?
     }
+
+    /// Helper that parses raw source bytes using the thread-local parser.
+    pub fn parse_bytes(&self, lang: SupportedLanguage, source: &[u8]) -> ParserResult<ParsedFile> {
+        self.with_parser(lang, |parser| parser.parse_bytes(source))?
+    }
 }
 
 #[cfg(test)]
