@@ -1,0 +1,495 @@
+name: Real-World Repository Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'crates/**'
+      - 'apps/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'ci/real-world-repos.json'
+      - '.github/workflows/real-world-tests.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: real-world-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  build-binaries:
+    name: Build Release Binaries (${{ matrix.os }})
+    timeout-minutes: 45
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'full-real-world' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-real-world')) && fromJSON('["ubuntu-24.04","windows-latest"]') || fromJSON('["ubuntu-24.04"]') }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Configure Python environment for PyO3
+        shell: bash
+        run: |
+          PY_EXE=$(python -c "import sys; print(sys.executable)")
+          PY_LIBDIR=$(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR') or '')")
+          echo "PYO3_PYTHON=$PY_EXE" >> "$GITHUB_ENV"
+          if [ -n "$PY_LIBDIR" ]; then
+            echo "LD_LIBRARY_PATH=${PY_LIBDIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release tarkik-cli and tarkik-mcp
+        shell: bash
+        run: |
+          cargo build --release -p tarkik-cli --features bundled-explorer -p tarkik-mcp
+
+      - name: Archive binaries (Unix tar preserving +x)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tar -C target/release -czf "tarkik-bin-${{ matrix.os }}.tar.gz" tarkik tarkik-mcp
+
+      - name: Archive binaries (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "target/release/tarkik.exe", "target/release/tarkik-mcp.exe" -DestinationPath "tarkik-bin-${{ matrix.os }}.zip" -CompressionLevel Optimal
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarkik-binaries-${{ matrix.os }}
+          path: tarkik-bin-${{ matrix.os }}.*
+          retention-days: 3
+
+  real-world-matrix:
+    name: Real-World Suite (${{ matrix.os }} / ${{ matrix.repo }})
+    needs: build-binaries
+    timeout-minutes: 60
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'full-real-world' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-real-world')) && fromJSON('["ubuntu-24.04","windows-latest"]') || fromJSON('["ubuntu-24.04"]') }}
+        repo: [fastapi, tokio, vite, django, ruff, trpc]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tarkik-binaries-${{ matrix.os }}
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Extract binaries (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/artifacts/tarkik-bin-${{ matrix.os }}.tar.gz" -C "$RUNNER_TEMP/bin"
+          chmod +x "$RUNNER_TEMP/bin/tarkik" "$RUNNER_TEMP/bin/tarkik-mcp"
+          echo "TARKIK_BIN=$RUNNER_TEMP/bin/tarkik" >> "$GITHUB_ENV"
+          echo "TARKIK_MCP_BIN=$RUNNER_TEMP/bin/tarkik-mcp" >> "$GITHUB_ENV"
+
+      - name: Extract binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binDir = Join-Path $env:RUNNER_TEMP "bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Expand-Archive -Path (Join-Path $env:RUNNER_TEMP "artifacts/tarkik-bin-${{ matrix.os }}.zip") -DestinationPath $binDir -Force
+          "TARKIK_BIN=$(Join-Path $binDir 'tarkik.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TARKIK_MCP_BIN=$(Join-Path $binDir 'tarkik-mcp.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache bare mirror
+        uses: actions/cache@v4
+        with:
+          path: repos-cache/${{ matrix.repo }}.git
+          key: realworld-mirror-${{ matrix.repo }}-${{ hashFiles('ci/real-world-repos.json') }}
+          restore-keys: |
+            realworld-mirror-${{ matrix.repo }}-
+
+      - name: Fetch pinned commits into bare mirror and checkout scenario workdirs
+        shell: bash
+        env:
+          REPO_KEY: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          eval "$(python -c "
+          import json, os
+          cfg = json.load(open('ci/real-world-repos.json'))
+          entry = next(r for r in cfg['repos'] if r['name'] == os.environ['REPO_KEY'])
+          print(f'REPO_URL={entry[\"url\"]}')
+          print(f'SHA_A={entry[\"sha_a\"]}')
+          print(f'SHA_B={entry[\"sha_b\"]}')
+          ")"
+
+          if [[ "$SHA_A" == \<UNPINNED* ]] || [[ "$SHA_B" == \<UNPINNED* ]]; then
+            echo "::error::ci/real-world-repos.json has unpinned SHAs for $REPO_KEY ($SHA_A, $SHA_B). Run the documented git commands in ci/real-world-repos.json to pin 40-char SHAs."
+            exit 1
+          fi
+
+          MIRROR="repos-cache/${REPO_KEY}.git"
+          if [ ! -d "$MIRROR" ]; then
+            mkdir -p repos-cache
+            git init --bare "$MIRROR"
+            git -C "$MIRROR" remote add origin "$REPO_URL"
+          fi
+
+          git -C "$MIRROR" fetch --depth 1 origin "$SHA_A:refs/heads/sha_a" "$SHA_B:refs/heads/sha_b"
+
+          WORK_ROOT="$RUNNER_TEMP/work/${REPO_KEY}"
+          rm -rf "$WORK_ROOT"
+          mkdir -p "$WORK_ROOT"
+
+          for sc in s1 s2 s5 s6 s7; do
+            git clone --no-local --branch sha_a "$MIRROR" "$WORK_ROOT/$sc"
+          done
+          git clone --no-local --branch sha_b "$MIRROR" "$WORK_ROOT/s3_cold"
+
+          echo "WORK_ROOT=$WORK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Generate programmatic adversarial overlay in S1
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          s1 = Path(os.environ["WORK_ROOT"]) / "s1"
+          adv = s1 / "_tarkik_adversarial"
+          adv.mkdir(parents=True, exist_ok=True)
+
+          # 1. UTF-8 BOM + CRLF source file
+          (adv / "bom_crlf.py").write_bytes(
+              b"\xef\xbb\xbfdef adv_bom_crlf(x: int) -> int:\r\n    return x + 1\r\n"
+          )
+
+          # 2. Invalid UTF-8 / Latin-1 bytes in source file
+          (adv / "latin1_invalid.py").write_bytes(
+              b"# \xff\xfe\xfd non-utf8 comment\ndef adv_latin1_fn():\n    return 42\n"
+          )
+
+          # 3. Empty 0-byte file
+          (adv / "empty.rs").write_bytes(b"")
+
+          # 4. Deeply nested path (12 levels)
+          deep = adv
+          for i in range(12):
+              deep = deep / f"d{i}"
+          deep.mkdir(parents=True, exist_ok=True)
+          (deep / "deep_mod.ts").write_text("export function advDeepFn(): number { return 7; }\n", encoding="utf-8")
+
+          # 5. Oversized >10 MiB file (tests MAX_FILE_BYTES skip without OOM)
+          (adv / "oversized_dummy.py").write_bytes(b"# padding\n" * (11 * 1024 * 1024 // 10))
+
+          # 6. Ignored secret file via .gitignore
+          (adv / ".gitignore").write_text("ignored_secret.env\n", encoding="utf-8")
+          (adv / "ignored_secret.env").write_text("API_SECRET=super_secret_token_value\n", encoding="utf-8")
+
+          # 7. OS-appropriate symlink handling
+          target = adv / "bom_crlf.py"
+          link_valid = adv / "link_valid.py"
+          link_broken = adv / "link_broken.py"
+          if os.name == "nt":
+              for dst, src in [(link_valid, target), (link_broken, adv / "nonexistent_target.py")]:
+                  try:
+                      os.symlink(src, dst)
+                  except OSError as exc:
+                      print(f"Windows symlink skipped ({dst.name}: {exc}); creating junction/file fallback")
+                      if src.exists():
+                          dst.write_bytes(src.read_bytes())
+          else:
+              os.symlink(target, link_valid)
+              os.symlink(adv / "nonexistent_target.py", link_broken)
+          PY
+
+      - name: "S1: Cold Slab+FST, negative symbols_fts invariant, and peak_rss_bytes"
+        shell: bash
+        env:
+          MIMALLOC_SHOW_STATS: "1"
+        run: |
+          python - <<'PY'
+          import json, os, sqlite3, subprocess
+          from pathlib import Path
+
+          tarkik = os.environ["TARKIK_BIN"]
+          s1 = Path(os.environ["WORK_ROOT"]) / "s1"
+
+          proc = subprocess.run(
+              [tarkik, str(s1), "--persist", "--profile", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          print(proc.stdout)
+
+          # Parse JSON line/payload for peak_rss_bytes
+          payload = None
+          for line in reversed(proc.stdout.splitlines()):
+              line = line.strip()
+              if line.startswith("{") and line.endswith("}"):
+                  try:
+                      payload = json.loads(line)
+                      break
+                  except json.JSONDecodeError:
+                      pass
+          if payload is None:
+              payload = json.loads(proc.stdout)
+
+          peak_rss = payload.get("peak_rss_bytes")
+          assert isinstance(peak_rss, int) and peak_rss > 0, f"Invalid peak_rss_bytes: {payload}"
+
+          tarkik_dir = s1 / ".tarkik"
+          assert (tarkik_dir / "CURRENT").is_file(), "Missing .tarkik/CURRENT"
+          assert list(tarkik_dir.glob("graph.*.slab")), "Missing graph.<rev>.slab"
+          assert list(tarkik_dir.glob("search.*.fst")), "Missing search.<rev>.fst"
+
+          # Negative symbols_fts invariant: default Slab+FST must not populate symbols_fts
+          db_path = tarkik_dir / "tarkik.db"
+          if db_path.exists():
+              conn = sqlite3.connect(str(db_path))
+              has_fts = conn.execute(
+                  "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='symbols_fts'"
+              ).fetchone()[0]
+              if has_fts:
+                  fts_rows = conn.execute("SELECT COUNT(*) FROM symbols_fts").fetchone()[0]
+                  assert fts_rows == 0, f"Expected 0 symbols_fts rows in Slab+FST mode, got {fts_rows}"
+              conn.close()
+
+          live_bytes = sum(p.stat().st_size for p in tarkik_dir.rglob("*") if p.is_file())
+          (Path(os.environ["WORK_ROOT"]) / "s1_live_bytes.txt").write_text(str(live_bytes), encoding="utf-8")
+          print(f"S1 PASS: peak_rss_bytes={peak_rss}, live_bytes={live_bytes}")
+          PY
+
+      - name: "S2/S3/S4: Incremental sha_a->sha_b replay, Cold(B) oracle, and idempotent rescan"
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+
+          tarkik = os.environ["TARKIK_BIN"]
+          work_root = Path(os.environ["WORK_ROOT"])
+          s2 = work_root / "s2"
+          s3_cold = work_root / "s3_cold"
+
+          def canonicalize_audit(repo_dir: Path) -> list:
+              proc = subprocess.run(
+                  [tarkik, "audit", str(repo_dir), "--json"],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              )
+              data = json.loads(proc.stdout)
+              findings = data.get("findings", data if isinstance(data, list) else [])
+              root_str = str(repo_dir.resolve()).replace("\\", "/")
+              norm = []
+              for f in findings:
+                  item = dict(f)
+                  for key in ("file", "file_path", "path"):
+                      if isinstance(item.get(key), str):
+                          val = item[key].replace("\\", "/")
+                          if val.startswith(root_str):
+                              val = val[len(root_str):].lstrip("/")
+                          item[key] = val
+                  norm.append(item)
+              return sorted(norm, key=lambda x: json.dumps(x, sort_keys=True))
+
+          # S2: Incremental sha_a -> sha_b
+          subprocess.run([tarkik, str(s2), "--persist"], check=True)
+          cur_a = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
+
+          subprocess.run(["git", "-C", str(s2), "checkout", "--force", "sha_b"], check=True)
+          subprocess.run([tarkik, str(s2), "--persist"], check=True)
+          cur_b_inc = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
+          assert cur_b_inc != cur_a or list((s2 / ".tarkik").glob("graph.*.slab")), "CURRENT did not persist on sha_b"
+
+          # S3: Cold(B) oracle
+          subprocess.run([tarkik, str(s3_cold), "--persist"], check=True)
+          cur_b_cold = (s3_cold / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
+
+          inc_findings = canonicalize_audit(s2)
+          cold_findings = canonicalize_audit(s3_cold)
+          assert inc_findings == cold_findings, (
+              f"Incremental(A->B) != Cold(B): {len(inc_findings)} vs {len(cold_findings)} findings"
+          )
+
+          # S4: Idempotent no-op rescan on s2 (sha_b)
+          subprocess.run([tarkik, str(s2), "--persist"], check=True)
+          cur_b_rescan = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
+          assert json.loads(cur_b_rescan) == json.loads(cur_b_inc), "No-op rescan mutated CURRENT manifest"
+
+          print(f"S2/S3/S4 PASS: findings={len(cold_findings)}, cold_manifest_len={len(cur_b_cold)}")
+          PY
+
+      - name: "S5: Known FST symbols, --full-text, audit, impact, explorer, and mcp smoke"
+        shell: bash
+        env:
+          REPO_KEY: ${{ matrix.repo }}
+        run: |
+          python - <<'PY'
+          import json, os, sqlite3, subprocess
+          from pathlib import Path
+
+          tarkik = os.environ["TARKIK_BIN"]
+          tarkik_mcp = os.environ["TARKIK_MCP_BIN"]
+          work_root = Path(os.environ["WORK_ROOT"])
+          s5 = work_root / "s5"
+
+          cfg = json.load(open("ci/real-world-repos.json", encoding="utf-8"))
+          entry = next(r for r in cfg["repos"] if r["name"] == os.environ["REPO_KEY"])
+          known_symbols = entry["known_symbols"]
+          impact_target = entry["impact_target"]
+
+          # 1. --persist --full-text populates symbols_fts
+          subprocess.run([tarkik, str(s5), "--persist", "--full-text"], check=True)
+          db_path = s5 / ".tarkik" / "tarkik.db"
+          assert db_path.is_file(), "Expected .tarkik/tarkik.db in --full-text mode"
+          conn = sqlite3.connect(str(db_path))
+          fts_count = conn.execute("SELECT COUNT(*) FROM symbols_fts").fetchone()[0]
+          assert fts_count > 0, "Expected non-zero symbols_fts rows with --full-text"
+          for sym in known_symbols:
+              hits = conn.execute(
+                  "SELECT COUNT(*) FROM symbols_fts WHERE symbols_fts MATCH ?",
+                  (f'"{sym}"',),
+              ).fetchone()[0]
+              assert hits > 0, f"Known symbol '{sym}' not found in symbols_fts"
+          conn.close()
+
+          # 2. audit smoke
+          audit_proc = subprocess.run([tarkik, "audit", str(s5), "--json"], capture_output=True, text=True, check=True)
+          json.loads(audit_proc.stdout)
+
+          # 3. impact smoke
+          subprocess.run([tarkik, "impact", impact_target, str(s5), "--persist"], check=True)
+
+          # 4. explorer (ui --export-html / --export-md) smoke
+          html_out = work_root / "s5-explorer.html"
+          md_out = work_root / "s5-explorer.md"
+          subprocess.run(
+              [tarkik, "ui", str(s5), "--export-html", str(html_out), "--export-md", str(md_out)],
+              check=True,
+          )
+          assert html_out.is_file() and html_out.stat().st_size > 0, "Explorer HTML export empty/missing"
+          assert md_out.is_file() and md_out.stat().st_size > 0, "Explorer MD export empty/missing"
+
+          # 5. mcp stdio smoke (initialize + tools/list + search_symbols for known symbol)
+          reqs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ci", "version": "1.0"}}},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+              {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_symbols", "arguments": {"query": known_symbols[0], "limit": 10}}},
+          ]
+          stdin_data = "\n".join(json.dumps(r) for r in reqs) + "\n"
+          mcp_proc = subprocess.run(
+              [tarkik_mcp, str(s5), "--persist"],
+              input=stdin_data,
+              capture_output=True,
+              text=True,
+              timeout=120,
+              check=True,
+          )
+          responses = [json.loads(line) for line in mcp_proc.stdout.splitlines() if line.strip()]
+          by_id = {r["id"]: r for r in responses if "id" in r}
+          assert 1 in by_id and "result" in by_id[1], f"MCP initialize failed: {mcp_proc.stdout}"
+          assert 2 in by_id and "result" in by_id[2], f"MCP tools/list failed: {mcp_proc.stdout}"
+          assert 3 in by_id and "result" in by_id[3], f"MCP search_symbols failed: {mcp_proc.stdout}"
+
+          print(f"S5 PASS: fts_count={fts_count}, known_symbols={known_symbols}")
+          PY
+
+      - name: "S6: Dynamic storage quota max(8 MiB, ceil(live_mb * 1.5))"
+        shell: bash
+        run: |
+          python - <<'PY'
+          import math, os, subprocess
+          from pathlib import Path
+
+          tarkik = os.environ["TARKIK_BIN"]
+          work_root = Path(os.environ["WORK_ROOT"])
+          s6 = work_root / "s6"
+
+          live_bytes = int((work_root / "s1_live_bytes.txt").read_text(encoding="utf-8").strip())
+          live_mb = live_bytes / (1024 * 1024)
+          quota_mb = max(8, math.ceil(live_mb * 1.5))
+
+          subprocess.run([tarkik, str(s6), "--persist", "--storage-quota-mb", str(quota_mb)], check=True)
+          actual_bytes = sum(p.stat().st_size for p in (s6 / ".tarkik").rglob("*") if p.is_file())
+          assert actual_bytes <= quota_mb * 1024 * 1024, (
+              f"Storage {actual_bytes} bytes exceeded dynamic quota {quota_mb} MiB"
+          )
+          print(f"S6 PASS: live_mb={live_mb:.2f}, quota_mb={quota_mb}, actual_bytes={actual_bytes}")
+          PY
+
+      - name: "S7: Torn-write recovery and concurrent reader/writer stress"
+        shell: bash
+        run: |
+          python - <<'PY'
+          import concurrent.futures, json, os, subprocess
+          from pathlib import Path
+
+          tarkik = os.environ["TARKIK_BIN"]
+          tarkik_mcp = os.environ["TARKIK_MCP_BIN"]
+          work_root = Path(os.environ["WORK_ROOT"])
+          s7 = work_root / "s7"
+
+          # Initial persist
+          subprocess.run([tarkik, str(s7), "--persist"], check=True)
+          tarkik_dir = s7 / ".tarkik"
+
+          # Simulate torn temp writes alongside committed CURRENT
+          (tarkik_dir / "CURRENT.tmp").write_bytes(b'{"truncated_corrupt": ')
+          (tarkik_dir / "graph.corrupt.slab.tmp").write_bytes(b"\x00\xffTORN_SLAB")
+
+          # Recovery run
+          subprocess.run([tarkik, str(s7), "--persist"], check=True)
+          audit_ok = subprocess.run([tarkik, "audit", str(s7), "--json"], capture_output=True, text=True, check=True)
+          json.loads(audit_ok.stdout)
+
+          # Concurrent reader/writer stress
+          def run_reader(idx: int):
+              if idx % 2 == 0:
+                  p = subprocess.run([tarkik, "audit", str(s7), "--json"], capture_output=True, text=True, check=True)
+                  json.loads(p.stdout)
+              else:
+                  req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_project_overview", "arguments": {}}}) + "\n"
+                  p = subprocess.run([tarkik_mcp, str(s7), "--persist"], input=req, capture_output=True, text=True, check=True)
+                  resp = json.loads(p.stdout.strip().splitlines()[-1])
+                  assert "result" in resp, f"Concurrent MCP reader {idx} failed: {resp}"
+
+          def run_writer():
+              subprocess.run([tarkik, str(s7), "--persist"], check=True)
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+              futures = [pool.submit(run_writer)] + [pool.submit(run_reader, i) for i in range(4)]
+              for fut in concurrent.futures.as_completed(futures):
+                  fut.result()
+
+          print("S7 PASS: torn-write recovery + 4 concurrent readers / 1 writer succeeded")
+          PY
