@@ -140,40 +140,48 @@ jobs:
         env:
           REPO_KEY: ${{ matrix.repo }}
         run: |
-          set -euo pipefail
-          eval "$(python -c "
-          import json, os
-          cfg = json.load(open('ci/real-world-repos.json'))
-          entry = next(r for r in cfg['repos'] if r['name'] == os.environ['REPO_KEY'])
-          print(f'REPO_URL={entry[\"url\"]}')
-          print(f'SHA_A={entry[\"sha_a\"]}')
-          print(f'SHA_B={entry[\"sha_b\"]}')
-          ")"
+          python - <<'PY'
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
 
-          if [[ "$SHA_A" == \<UNPINNED* ]] || [[ "$SHA_B" == \<UNPINNED* ]]; then
-            echo "::error::ci/real-world-repos.json has unpinned SHAs for $REPO_KEY ($SHA_A, $SHA_B). Run the documented git commands in ci/real-world-repos.json to pin 40-char SHAs."
-            exit 1
-          fi
+          repo_key = os.environ["REPO_KEY"]
+          cfg = json.loads(Path("ci/real-world-repos.json").read_text(encoding="utf-8"))
+          entry = next(r for r in cfg["repos"] if r["name"] == repo_key)
+          repo_url = entry["url"].strip()
+          sha_a = entry["sha_a"].strip()
+          sha_b = entry["sha_b"].strip()
 
-          MIRROR="repos-cache/${REPO_KEY}.git"
-          if [ ! -d "$MIRROR" ]; then
-            mkdir -p repos-cache
-            git init --bare "$MIRROR"
-            git -C "$MIRROR" remote add origin "$REPO_URL"
-          fi
+          if sha_a.startswith("<UNPINNED") or sha_b.startswith("<UNPINNED"):
+              print(
+                  f"::error::ci/real-world-repos.json has unpinned SHAs for {repo_key} ({sha_a}, {sha_b}). "
+                  "Run the documented git commands in ci/real-world-repos.json to pin 40-char SHAs.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
 
-          git -C "$MIRROR" fetch --depth 1 origin "$SHA_A:refs/heads/sha_a" "$SHA_B:refs/heads/sha_b"
+          mirror = Path("repos-cache") / f"{repo_key}.git"
+          if not mirror.exists():
+              mirror.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["git", "init", "--bare", str(mirror)], check=True)
+              subprocess.run(["git", "-C", str(mirror), "remote", "add", "origin", repo_url], check=True)
 
-          WORK_ROOT="$RUNNER_TEMP/work/${REPO_KEY}"
-          rm -rf "$WORK_ROOT"
-          mkdir -p "$WORK_ROOT"
+          subprocess.run(
+              ["git", "-C", str(mirror), "fetch", "--depth", "1", "origin", f"{sha_a}:refs/heads/sha_a", f"{sha_b}:refs/heads/sha_b"],
+              check=True,
+          )
 
-          for sc in s1 s2 s5 s6 s7; do
-            git clone --no-local --branch sha_a "$MIRROR" "$WORK_ROOT/$sc"
-          done
-          git clone --no-local --branch sha_b "$MIRROR" "$WORK_ROOT/s3_cold"
+          work_root = Path(os.environ["RUNNER_TEMP"]) / "work" / repo_key
+          if work_root.exists():
+              shutil.rmtree(work_root)
+          work_root.mkdir(parents=True, exist_ok=True)
 
-          echo "WORK_ROOT=$WORK_ROOT" >> "$GITHUB_ENV"
+          for sc in ("s1", "s2", "s5", "s6", "s7"):
+              subprocess.run(["git", "clone", "--no-local", "--branch", "sha_a", str(mirror), str(work_root / sc)], check=True)
+          subprocess.run(["git", "clone", "--no-local", "--branch", "sha_b", str(mirror), str(work_root / "s3_cold")], check=True)
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"WORK_ROOT={work_root}\n")
+          PY
 
       - name: Generate programmatic adversarial overlay in S1
         shell: bash
