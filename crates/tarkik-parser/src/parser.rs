@@ -6,6 +6,7 @@ use tarkik_core::SymbolKind;
 use tarkik_language::{ImportInfo, LanguageAdapter, NodeCategory, SupportedLanguage};
 use tree_sitter::{Parser, Tree};
 
+use crate::cst_walker::{walk_cst_cursor, LanguageKindTable};
 use crate::declaration::ParsedDeclaration;
 use crate::error::{ParserError, ParserResult};
 use crate::span_utils::node_to_span;
@@ -51,6 +52,7 @@ impl ParsedFile {
 /// Safe wrapper around Tree-sitter's parser configured with a language adapter.
 pub struct TarkikParser {
     adapter: Arc<dyn LanguageAdapter + Send + Sync>,
+    kind_table: &'static LanguageKindTable,
     parser: Parser,
     max_depth: usize,
 }
@@ -63,9 +65,11 @@ impl TarkikParser {
         parser
             .set_language(&ts_lang)
             .map_err(|e| ParserError::GrammarInitError(e.to_string()))?;
+        let kind_table = LanguageKindTable::for_language(adapter.language(), &ts_lang);
 
         Ok(Self {
             adapter,
+            kind_table,
             parser,
             max_depth: DEFAULT_MAX_TRAVERSAL_DEPTH,
         })
@@ -76,8 +80,11 @@ impl TarkikParser {
         adapter: Arc<dyn LanguageAdapter + Send + Sync>,
         parser: Parser,
     ) -> Self {
+        let ts_lang = adapter.tree_sitter_language();
+        let kind_table = LanguageKindTable::for_language(adapter.language(), &ts_lang);
         Self {
             adapter,
+            kind_table,
             parser,
             max_depth: DEFAULT_MAX_TRAVERSAL_DEPTH,
         }
@@ -134,6 +141,34 @@ impl TarkikParser {
 
     /// Performs incremental parsing using raw bytes and an existing AST tree.
     pub fn parse_incremental_bytes(
+        &mut self,
+        source: &[u8],
+        old_tree: Option<&Tree>,
+    ) -> ParserResult<ParsedFile> {
+        let tree = self.parser.parse(source, old_tree).ok_or_else(|| {
+            ParserError::ParseFailed("Parser produced no syntax tree".to_string())
+        })?;
+
+        let walked = walk_cst_cursor(
+            &tree,
+            source,
+            self.adapter.as_ref(),
+            self.kind_table,
+            self.max_depth,
+        )?;
+
+        Ok(ParsedFile {
+            language: self.adapter.language(),
+            tree,
+            declarations: walked.declarations,
+            imports: walked.imports,
+            syntax_errors: walked.syntax_errors,
+            source_bytes: source.len(),
+        })
+    }
+
+    /// Legacy `AstStackFrame`-based extraction kept for differential parity verification.
+    pub fn parse_incremental_bytes_legacy(
         &mut self,
         source: &[u8],
         old_tree: Option<&Tree>,

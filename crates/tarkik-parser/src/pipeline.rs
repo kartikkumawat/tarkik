@@ -3,7 +3,6 @@
 //! Unifies Phase 1 parallel filesystem traversal and BLAKE3 revision hashing
 //! with Phase 2 multi-core Tree-sitter parsing and AST declaration extraction.
 
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,14 +16,20 @@ use tarkik_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
 use crate::declaration::ParsedDeclaration;
 use crate::error::{ParserError, ParserResult};
 use crate::pool::ParserPool;
+use crate::reader::{read_and_process_bounded, MAX_FILE_BYTES};
 
 /// Computes exact source line counts via fast byte-level newline scanning.
 #[inline]
 pub fn count_source_lines(source: &str) -> usize {
-    if source.is_empty() {
+    count_source_lines_bytes(source.as_bytes())
+}
+
+/// Computes exact source line counts on raw source bytes via fast newline scanning.
+#[inline]
+pub fn count_source_lines_bytes(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
         return 0;
     }
-    let bytes = source.as_bytes();
     let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
     if bytes.ends_with(b"\n") {
         newlines
@@ -167,32 +172,38 @@ impl IngestionPipeline {
 
                 s.spawn(move |_| {
                     let mut local_batch = Vec::with_capacity(64);
+                    let mut read_buf = Vec::with_capacity(64 * 1024);
 
                     while let Ok(discovered) = rx.recv() {
                         let full_path = repo_root.join(&discovered.relative_path);
                         if let Some(adapter) = registry.get_for_path(&full_path) {
                             let lang = adapter.language();
-                            if let Ok(source) = fs::read_to_string(&full_path) {
-                                if let Ok(parsed) = pool.parse_source(lang, &source) {
-                                    let line_count = count_source_lines(&source);
-                                    let summary = ParsedFileSummary {
-                                        relative_path: discovered.relative_path,
-                                        revision: discovered.revision,
-                                        language: lang,
-                                        size_bytes: discovered.size_bytes,
-                                        line_count,
-                                        declarations: parsed.declarations,
-                                        imports: parsed.imports,
-                                        syntax_errors_count: parsed.syntax_errors.len(),
-                                    };
+                            let _ = read_and_process_bounded(
+                                &full_path,
+                                &mut read_buf,
+                                MAX_FILE_BYTES,
+                                |bytes| {
+                                    if let Ok(parsed) = pool.parse_bytes(lang, bytes) {
+                                        let line_count = count_source_lines_bytes(bytes);
+                                        let summary = ParsedFileSummary {
+                                            relative_path: discovered.relative_path,
+                                            revision: discovered.revision,
+                                            language: lang,
+                                            size_bytes: discovered.size_bytes,
+                                            line_count,
+                                            declarations: parsed.declarations,
+                                            imports: parsed.imports,
+                                            syntax_errors_count: parsed.syntax_errors.len(),
+                                        };
 
-                                    local_batch.push(summary);
-                                    if local_batch.len() >= 64 {
-                                        let mut guard = shared_results.lock();
-                                        guard.append(&mut local_batch);
+                                        local_batch.push(summary);
+                                        if local_batch.len() >= 64 {
+                                            let mut guard = shared_results.lock();
+                                            guard.append(&mut local_batch);
+                                        }
                                     }
-                                }
-                            }
+                                },
+                            );
                         }
                     }
 

@@ -3254,6 +3254,7 @@ dependencies = [
  "parking_lot",
  "rayon",
  "smallvec",
+ "streaming-iterator",
  "tarkik-core",
  "tarkik-filesystem",
  "tarkik-language",
