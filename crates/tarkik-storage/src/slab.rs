@@ -735,6 +735,26 @@ pub fn should_compact_delta(dirty_file_count: usize, total_file_count: usize) ->
     false
 }
 
+/// Handles the `fs::remove_file` result for lazy GC: `Ok(())` and `ErrorKind::NotFound`
+/// complete immediately (`true`), while any other error (e.g., Windows
+/// `ERROR_SHARING_VIOLATION` 32, `ERROR_USER_MAPPED_FILE` 1224, `ERROR_ACCESS_DENIED` 5)
+/// is logged and treated as deferred cleanup (`false`) so an already-committed
+/// `--persist` never fails.
+fn handle_gc_unlink_result(path: &Path, res: std::io::Result<()>) -> bool {
+    match res {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(err) => {
+            eprintln!(
+                "tarkik-storage: deferred lazy GC unlink for {} (raw_os_error={:?}): {err}",
+                path.display(),
+                err.raw_os_error()
+            );
+            false
+        }
+    }
+}
+
 /// Full-segment lazy GC: reaps orphaned `graph.<old_rev>.slab`, `search.<old_rev>.fst`,
 /// `strings.<old_rev>.slab`, and `delta.<old_rev>.log` files no longer referenced by `CURRENT`.
 pub fn lazy_gc_old_revisions(tarkik_dir: &Path, active_rev: &str, _lock: &SlabWriteLock) {
@@ -753,8 +773,8 @@ pub fn lazy_gc_old_revisions(tarkik_dir: &Path, active_rev: &str, _lock: &SlabWr
         for (pfx, sfx) in prefixes {
             if let Some(rest) = s.strip_prefix(pfx).and_then(|r| r.strip_suffix(sfx)) {
                 if rest != active_rev {
-                    // Best-effort unlink; Windows skips if a concurrent reader holds an active mmap
-                    let _ = fs::remove_file(entry.path());
+                    let path = entry.path();
+                    let _ = handle_gc_unlink_result(&path, fs::remove_file(&path));
                 }
             }
         }
@@ -902,5 +922,63 @@ mod tests {
         let reader_r2 = GraphSlabReader::open_current(tmp.path()).unwrap().unwrap();
         assert_eq!(reader_r1.rev(), "r1");
         assert_eq!(reader_r2.rev(), "r2");
+    }
+
+    #[test]
+    fn test_lazy_gc_treats_non_notfound_unlink_errors_as_deferred() {
+        let path = Path::new("graph.r1.slab");
+        assert!(handle_gc_unlink_result(path, Ok(())));
+        assert!(handle_gc_unlink_result(
+            path,
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        ));
+
+        for raw_code in [32, 1224, 5] {
+            assert!(
+                !handle_gc_unlink_result(path, Err(std::io::Error::from_raw_os_error(raw_code))),
+                "expected raw OS error {raw_code} to be deferred"
+            );
+        }
+        assert!(!handle_gc_unlink_result(
+            path,
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        ));
+    }
+
+    #[test]
+    fn test_lazy_gc_defers_active_mmap_and_reaps_after_drop() {
+        let tmp = TempDir::new().unwrap();
+        let lock = SlabWriteLock::acquire(tmp.path()).unwrap();
+        write_graph_slab_from_edges(tmp.path(), "r1", &[SymbolId::new(1)], &[], &lock).unwrap();
+        drop(lock);
+
+        // Hold an active Mmap reader on r1 (pins file on Windows with sharing/mapped-file error)
+        let reader_r1 = GraphSlabReader::open_current(tmp.path()).unwrap().unwrap();
+        assert_eq!(reader_r1.rev(), "r1");
+
+        // Create unpinned r0 segments that should be reaped immediately
+        fs::write(tmp.path().join("delta.r0.log"), b"old").unwrap();
+        fs::write(tmp.path().join("search.r0.fst"), b"old").unwrap();
+
+        // Publish r2; lazy_gc_old_revisions runs inside write_graph_slab_from_edges and must not fail
+        let lock2 = SlabWriteLock::acquire(tmp.path()).unwrap();
+        let manifest_r2 = write_graph_slab_from_edges(
+            tmp.path(),
+            "r2",
+            &[SymbolId::new(1), SymbolId::new(2)],
+            &[],
+            &lock2,
+        )
+        .unwrap();
+        assert_eq!(manifest_r2.rev, "r2");
+        assert!(!tmp.path().join("delta.r0.log").exists());
+        assert!(!tmp.path().join("search.r0.fst").exists());
+        assert!(tmp.path().join("graph.r2.slab").exists());
+
+        // Drop the active reader and run lazy_gc_old_revisions again; r1 is now reaped
+        drop(reader_r1);
+        lazy_gc_old_revisions(tmp.path(), "r2", &lock2);
+        assert!(!tmp.path().join("graph.r1.slab").exists());
+        assert!(tmp.path().join("graph.r2.slab").exists());
     }
 }

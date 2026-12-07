@@ -574,6 +574,106 @@ pub fn sample_process_metrics() -> ProcessMetricsSnapshot {
     }
 }
 
+/// Return the OS-native process peak resident set size (high-water mark) in bytes.
+///
+/// - macOS / iOS: `getrusage(RUSAGE_SELF).ru_maxrss` (already bytes)
+/// - Other Unix (Linux, BSD, etc.): `getrusage(RUSAGE_SELF).ru_maxrss * 1024` (KiB -> bytes)
+/// - Windows: `PROCESS_MEMORY_COUNTERS::PeakWorkingSetSize` via `K32GetProcessMemoryInfo`
+pub fn peak_rss_bytes() -> u64 {
+    #[cfg(unix)]
+    {
+        use std::ffi::{c_int, c_long};
+        #[repr(C)]
+        #[derive(Default)]
+        struct TimeVal {
+            tv_sec: c_long,
+            tv_usec: c_long,
+        }
+        #[repr(C)]
+        #[derive(Default)]
+        struct Rusage {
+            ru_utime: TimeVal,
+            ru_stime: TimeVal,
+            ru_maxrss: c_long,
+            _rest: [c_long; 13],
+        }
+        const RUSAGE_SELF: c_int = 0;
+        extern "C" {
+            fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
+        }
+        let mut usage = Rusage::default();
+        // SAFETY: `usage` is a zero-initialized stack `Rusage` struct matching the platform
+        // `struct rusage` ABI, and `getrusage(RUSAGE_SELF, &mut usage)` writes only within it.
+        #[allow(unsafe_code)]
+        let rc = unsafe { getrusage(RUSAGE_SELF, &mut usage) };
+        if rc == 0 && usage.ru_maxrss > 0 {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                return usage.ru_maxrss as u64;
+            }
+            #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+            {
+                return (usage.ru_maxrss as u64).saturating_mul(1024);
+            }
+        }
+        0
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct PROCESS_MEMORY_COUNTERS {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut c_void,
+                ppsmem_counters: *mut PROCESS_MEMORY_COUNTERS,
+                cb: u32,
+            ) -> i32;
+        }
+        let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb,
+            PageFaultCount: 0,
+            PeakWorkingSetSize: 0,
+            WorkingSetSize: 0,
+            QuotaPeakPagedPoolUsage: 0,
+            QuotaPagedPoolUsage: 0,
+            QuotaPeakNonPagedPoolUsage: 0,
+            QuotaNonPagedPoolUsage: 0,
+            PagefileUsage: 0,
+            PeakPagefileUsage: 0,
+        };
+        // SAFETY: `counters.cb` is initialized to `size_of::<PROCESS_MEMORY_COUNTERS>()`,
+        // `GetCurrentProcess()` returns the current process pseudo-handle, and
+        // `K32GetProcessMemoryInfo` writes only to `counters`.
+        #[allow(unsafe_code)]
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, cb) };
+        if ok != 0 {
+            return counters.PeakWorkingSetSize as u64;
+        }
+        0
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        0
+    }
+}
+
 /// Detailed memory rollup parsed from `/proc/self/smaps_rollup` (phase-end summaries & benchmarks only).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SmapsRollup {
@@ -1083,5 +1183,19 @@ mod tests {
             assert!(rollup.rss_bytes > 0);
             assert!(rollup.private_dirty_bytes > 0);
         }
+    }
+
+    #[test]
+    fn peak_rss_bytes_live_nonzero() {
+        let peak = peak_rss_bytes();
+        assert!(
+            peak > 0,
+            "expected OS-native peak_rss_bytes > 0, got {peak}"
+        );
+        // Sanity check: peak RSS should be at least 64 KiB for a running Rust test binary
+        assert!(
+            peak >= 64 * 1024,
+            "expected peak_rss_bytes >= 64 KiB, got {peak}"
+        );
     }
 }

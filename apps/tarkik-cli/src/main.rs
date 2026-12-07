@@ -61,6 +61,7 @@ enum CliAction {
         storage_quota_mb: Option<u64>,
         no_fts: bool,
         full_text: bool,
+        json: bool,
     },
     Ui {
         target_dir: Option<PathBuf>,
@@ -708,6 +709,7 @@ where
     let mut persist = false;
     let mut no_fts = false;
     let mut full_text = false;
+    let mut json = false;
     let mut storage_quota_mb: Option<u64> = None;
     let mut positionals: Vec<String> = Vec::new();
 
@@ -718,6 +720,7 @@ where
             "--persist" => persist = true,
             "--no-fts" => no_fts = true,
             "--full-text" => full_text = true,
+            "--json" => json = true,
             "--profile" => {}
             "--storage-quota-mb" => {
                 let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
@@ -767,6 +770,7 @@ where
             storage_quota_mb,
             no_fts,
             full_text,
+            json,
         })
     } else {
         if positionals.len() > 1 {
@@ -783,6 +787,7 @@ where
             storage_quota_mb,
             no_fts,
             full_text,
+            json,
         })
     }
 }
@@ -1564,6 +1569,7 @@ fn main() -> Result<()> {
             storage_quota_mb,
             no_fts,
             full_text,
+            json,
         } => run_pipeline(
             target_dir,
             impact_target,
@@ -1571,8 +1577,36 @@ fn main() -> Result<()> {
             storage_quota_mb,
             no_fts,
             full_text,
+            json,
         ),
     }
+}
+
+fn build_profile_json_payload(
+    target_dir: &Path,
+    persist: bool,
+    incremental: bool,
+    files: usize,
+    symbols: usize,
+    edges: usize,
+    cycles: usize,
+) -> serde_json::Value {
+    let metrics = tarkik_core::profiler::sample_process_metrics();
+    let peak_rss_bytes = tarkik_core::profiler::peak_rss_bytes();
+    serde_json::json!({
+        "target_dir": target_dir.display().to_string(),
+        "persist": persist,
+        "incremental": incremental,
+        "files": files,
+        "symbols": symbols,
+        "edges": edges,
+        "cycles": cycles,
+        "rss_bytes": metrics.rss_bytes,
+        "peak_rss_bytes": peak_rss_bytes,
+        "commit_bytes": metrics.commit_bytes,
+        "page_faults": metrics.page_faults,
+        "elapsed_msecs": metrics.elapsed_msecs,
+    })
 }
 
 fn run_pipeline(
@@ -1582,6 +1616,7 @@ fn run_pipeline(
     storage_quota_mb: Option<u64>,
     no_fts: bool,
     full_text: bool,
+    json: bool,
 ) -> Result<()> {
     tracing_subscriber::fmt::init();
 
@@ -1596,21 +1631,23 @@ fn run_pipeline(
         None
     };
 
-    println!("============================================================");
-    println!(
-        " Tarkik Engine v{} - Full-Stack 5-Phase Pipeline",
-        env!("CARGO_PKG_VERSION")
-    );
-    println!(" Target Repository: {}", target_dir.display());
-    if let Some(ref path) = db_path {
+    if !json {
+        println!("============================================================");
         println!(
-            " Storage Mode:      Persistent WAL SQLite -> {}",
-            path.display()
+            " Tarkik Engine v{} - Full-Stack 5-Phase Pipeline",
+            env!("CARGO_PKG_VERSION")
         );
-    } else {
-        println!(" Storage Mode:      In-Memory WAL Checkpoints (Zero Disk I/O)");
+        println!(" Target Repository: {}", target_dir.display());
+        if let Some(ref path) = db_path {
+            println!(
+                " Storage Mode:      Persistent WAL SQLite -> {}",
+                path.display()
+            );
+        } else {
+            println!(" Storage Mode:      In-Memory WAL Checkpoints (Zero Disk I/O)");
+        }
+        println!("============================================================");
     }
-    println!("============================================================");
 
     let registry = Arc::new(LanguageRegistry::new());
     let mut pipeline = SemanticPipeline::new(registry);
@@ -1618,7 +1655,7 @@ fn run_pipeline(
     if impact_target.is_none() {
         if let Some(ref path) = db_path {
             if path.exists()
-                && try_incremental_persist(&target_dir, path, storage_quota_mb, &pipeline)?
+                && try_incremental_persist(&target_dir, path, storage_quota_mb, &pipeline, json)?
             {
                 reclaim_mimalloc_pages();
                 return Ok(());
@@ -1775,19 +1812,32 @@ fn run_pipeline(
 
     let storage_duration = storage_start.elapsed();
 
-    print_pipeline_summary(&PipelineStats {
-        summary: &summary,
-        graph: &graph,
-        cycles_count: cycles.len(),
-        snapshot_meta: &snapshot_meta,
-        synced_symbols,
-        synced_edges,
-        graph_duration,
-        storage_duration,
-    });
+    if json {
+        let payload = build_profile_json_payload(
+            &target_dir,
+            persist_flag,
+            false,
+            summary.files.len(),
+            synced_symbols,
+            synced_edges,
+            cycles.len(),
+        );
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        print_pipeline_summary(&PipelineStats {
+            summary: &summary,
+            graph: &graph,
+            cycles_count: cycles.len(),
+            snapshot_meta: &snapshot_meta,
+            synced_symbols,
+            synced_edges,
+            graph_duration,
+            storage_duration,
+        });
 
-    if let Some(target) = impact_target {
-        run_impact_reporting(&graph, &pipeline, &summary.files, &cycles, &target);
+        if let Some(target) = impact_target {
+            run_impact_reporting(&graph, &pipeline, &summary.files, &cycles, &target);
+        }
     }
 
     Ok(())
@@ -1801,6 +1851,7 @@ fn try_incremental_persist(
     db_path: &Path,
     storage_quota_mb: Option<u64>,
     pipeline: &SemanticPipeline,
+    json: bool,
 ) -> Result<bool> {
     let total_start = Instant::now();
     let mut storage =
@@ -2029,6 +2080,20 @@ fn try_incremental_persist(
     let total_files = storage.file_count().unwrap_or(0);
     let total_symbols = storage.symbol_count().unwrap_or(0);
     let total_edges = storage.edge_count().unwrap_or(0);
+
+    if json {
+        let payload = build_profile_json_payload(
+            target_dir,
+            true,
+            true,
+            total_files,
+            total_symbols,
+            total_edges,
+            0,
+        );
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(true);
+    }
 
     println!(
         "Phase 1 (Filesystem):  {} files discovered in {:.2?} (incremental: {} unchanged, {} dirty)",
@@ -2621,6 +2686,7 @@ mod tests {
                 storage_quota_mb: None,
                 no_fts: false,
                 full_text: false,
+                json: false,
             }
         );
         assert_eq!(
@@ -2639,8 +2705,40 @@ mod tests {
                 storage_quota_mb: Some(512),
                 no_fts: false,
                 full_text: false,
+                json: false,
             }
         );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "--persist",
+                "--profile",
+                "--json",
+                "D:\\repo"
+            ]))
+            .unwrap(),
+            CliAction::Run {
+                target_dir: Some(PathBuf::from("D:\\repo")),
+                impact_target: None,
+                persist: true,
+                storage_quota_mb: None,
+                no_fts: false,
+                full_text: false,
+                json: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_profile_json_payload_contains_os_native_peak_rss_bytes() {
+        let payload = build_profile_json_payload(Path::new("."), true, false, 10, 20, 30, 0);
+        let peak_rss = payload
+            .get("peak_rss_bytes")
+            .and_then(|v| v.as_u64())
+            .expect("peak_rss_bytes must be a u64 in --profile --json output");
+        assert!(peak_rss > 0, "expected peak_rss_bytes > 0, got {peak_rss}");
+        assert_eq!(payload.get("persist").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(payload.get("files").and_then(|v| v.as_u64()), Some(10));
     }
 
     #[test]
@@ -2654,6 +2752,7 @@ mod tests {
                 storage_quota_mb: None,
                 no_fts: false,
                 full_text: false,
+                json: false,
             }
         );
         assert!(parse_args(to_args(&["tarkik", "impact"])).is_err());
