@@ -11,10 +11,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 
-use tarkik_language::{LanguageAdapter, LanguageRegistry, PythonAdapter, RustAdapter, SupportedLanguage};
+use streaming_iterator::StreamingIterator;
+use tarkik_language::{
+    LanguageAdapter, LanguageRegistry, PythonAdapter, RustAdapter, SupportedLanguage,
+};
 use tarkik_parser::{IngestionPipeline, KindTag, LanguageKindTable, TarkikParser};
 use tempfile::tempdir;
-use streaming_iterator::StreamingIterator;
 use tree_sitter::{Query, QueryCursor};
 
 fn assert_parser_parity(lang: SupportedLanguage, source: &[u8]) {
@@ -181,7 +183,8 @@ fn test_bom_crlf_spans_parity() {
     let rust_bom_crlf = "\u{FEFF}pub struct BomStruct {\r\n    pub val: i32,\r\n}\r\n\r\npub fn bom_fn(x: i32) -> i32 {\r\n    x + 1\r\n}\r\n";
     assert_parser_parity(SupportedLanguage::Rust, rust_bom_crlf.as_bytes());
 
-    let python_bom_crlf = "\u{FEFF}class BomClass:\r\n    def method(self, a: int) -> int:\r\n        return a\r\n";
+    let python_bom_crlf =
+        "\u{FEFF}class BomClass:\r\n    def method(self, a: int) -> int:\r\n        return a\r\n";
     assert_parser_parity(SupportedLanguage::Python, python_bom_crlf.as_bytes());
 
     let registry = Arc::new(LanguageRegistry::new());
@@ -254,7 +257,10 @@ fn test_error_node_kind_id_u16_max_is_guarded() {
                 break;
             }
             if !cursor.goto_parent() {
-                assert!(found_error, "expected at least one ERROR node in broken input");
+                assert!(
+                    found_error,
+                    "expected at least one ERROR node in broken input"
+                );
                 return;
             }
         }

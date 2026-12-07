@@ -465,8 +465,7 @@ pub fn walk_cst_cursor(
                 }
             }
             KindTag::ImplBlock => {
-                if let Some(impl_target) =
-                    extract_name_fast(&node, tag, source, &kind_table.fields)
+                if let Some(impl_target) = extract_name_fast(&node, tag, source, &kind_table.fields)
                 {
                     scope_stack.push((depth, Arc::from(impl_target)));
                 }

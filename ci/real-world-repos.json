@@ -1,14 +1,8 @@
 {
   "schema_version": 1,
   "pinning_notes": {
-    "status": "unpinned_offline_sandbox",
-    "reason": "Created in an offline sandbox without network access to github.com. Run the documented git commands in a networked environment to populate and verify 40-char (sha_a, sha_b) commit pairs 50-150 changed files apart.",
-    "exact_git_commands": [
-      "git clone --filter=blob:none --no-checkout --depth=400 <url> /tmp/<name>.git",
-      "git -C /tmp/<name>.git log --first-parent --format=%H -n 300 <default_branch>",
-      "git -C /tmp/<name>.git diff --name-only <sha_a> <sha_b> | wc -l  # assert 50 <= count <= 150",
-      "git -C /tmp/<name>.git fetch --depth 1 origin <sha_a>:refs/heads/sha_a <sha_b>:refs/heads/sha_b"
-    ]
+    "status": "pinned",
+    "verified_against": "default_branch_first_parent"
   },
   "repos": [
     {
@@ -17,12 +11,20 @@
       "url": "https://github.com/fastapi/fastapi.git",
       "default_branch": "master",
       "language": "python",
-      "sha_a": "<UNPINNED_SHA_A_FASTAPI>",
-      "sha_b": "<UNPINNED_SHA_B_FASTAPI>",
-      "changed_files_target_range": [50, 150],
-      "known_symbols": ["FastAPI", "APIRouter", "Depends"],
+      "sha_a": "75c421f26743cf09460d0bf6f1bd3f173c10b944",
+      "sha_b": "0124309edd2a59c8413716739e267c4f4e6e2d14",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "FastAPI",
+        "APIRouter",
+        "Depends"
+      ],
       "impact_target": "FastAPI",
-      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/fastapi/fastapi.git /tmp/fastapi.git && git -C /tmp/fastapi.git log --first-parent --format=%H -n 300 master"
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/fastapi/fastapi.git /tmp/fastapi.git && git -C /tmp/fastapi.git log --first-parent --format=%H -n 300 master",
+      "changed_files_actual": 57
     },
     {
       "name": "tokio",
@@ -30,12 +32,20 @@
       "url": "https://github.com/tokio-rs/tokio.git",
       "default_branch": "master",
       "language": "rust",
-      "sha_a": "<UNPINNED_SHA_A_TOKIO>",
-      "sha_b": "<UNPINNED_SHA_B_TOKIO>",
-      "changed_files_target_range": [50, 150],
-      "known_symbols": ["Runtime", "JoinSet", "spawn"],
+      "sha_a": "aad8c91fee5ade0209bc57547af1edbe5992e43f",
+      "sha_b": "d64421a1fcd56d17b6a6347935246fbd22052b74",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "Runtime",
+        "JoinSet",
+        "spawn"
+      ],
       "impact_target": "Runtime",
-      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/tokio-rs/tokio.git /tmp/tokio.git && git -C /tmp/tokio.git log --first-parent --format=%H -n 300 master"
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/tokio-rs/tokio.git /tmp/tokio.git && git -C /tmp/tokio.git log --first-parent --format=%H -n 300 master",
+      "changed_files_actual": 50
     },
     {
       "name": "vite",
@@ -43,12 +53,20 @@
       "url": "https://github.com/vitejs/vite.git",
       "default_branch": "main",
       "language": "typescript",
-      "sha_a": "<UNPINNED_SHA_A_VITE>",
-      "sha_b": "<UNPINNED_SHA_B_VITE>",
-      "changed_files_target_range": [50, 150],
-      "known_symbols": ["createServer", "defineConfig", "build"],
+      "sha_a": "f2943ba173394d48484e5f3dadf1268489ec7624",
+      "sha_b": "5d7ea8c56ff8cd887725a9c36f164d8cb762d5ec",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "createServer",
+        "defineConfig",
+        "build"
+      ],
       "impact_target": "createServer",
-      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/vitejs/vite.git /tmp/vite.git && git -C /tmp/vite.git log --first-parent --format=%H -n 300 main"
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/vitejs/vite.git /tmp/vite.git && git -C /tmp/vite.git log --first-parent --format=%H -n 300 main",
+      "changed_files_actual": 69
     },
     {
       "name": "django",
@@ -56,12 +74,20 @@
       "url": "https://github.com/django/django.git",
       "default_branch": "main",
       "language": "python",
-      "sha_a": "<UNPINNED_SHA_A_DJANGO>",
-      "sha_b": "<UNPINNED_SHA_B_DJANGO>",
-      "changed_files_target_range": [50, 150],
-      "known_symbols": ["Model", "HttpResponse", "reverse"],
+      "sha_a": "c896b3e536e55ca6cf55515b236ba11cfda072b0",
+      "sha_b": "6627fe5101667a292bc47f62f37edc49eb593207",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "Model",
+        "HttpResponse",
+        "reverse"
+      ],
       "impact_target": "HttpResponse",
-      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/django/django.git /tmp/django.git && git -C /tmp/django.git log --first-parent --format=%H -n 300 main"
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/django/django.git /tmp/django.git && git -C /tmp/django.git log --first-parent --format=%H -n 300 main",
+      "changed_files_actual": 50
     },
     {
       "name": "ruff",
@@ -69,12 +95,20 @@
       "url": "https://github.com/astral-sh/ruff.git",
       "default_branch": "main",
       "language": "rust",
-      "sha_a": "<UNPINNED_SHA_A_RUFF>",
-      "sha_b": "<UNPINNED_SHA_B_RUFF>",
-      "changed_files_target_range": [50, 150],
-      "known_symbols": ["Checker", "Settings", "check_path"],
+      "sha_a": "3dac2ccda328455bc7e86aafb898c2a846520802",
+      "sha_b": "0c62348d854f7895478a40b7ea96a19703e1fa03",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "Checker",
+        "Settings",
+        "check_path"
+      ],
       "impact_target": "Checker",
-      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/astral-sh/ruff.git /tmp/ruff.git && git -C /tmp/ruff.git log --first-parent --format=%H -n 300 main"
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/astral-sh/ruff.git /tmp/ruff.git && git -C /tmp/ruff.git log --first-parent --format=%H -n 300 main",
+      "changed_files_actual": 139
     },
     {
       "name": "trpc",
@@ -82,12 +116,20 @@
       "url": "https://github.com/trpc/trpc.git",
       "default_branch": "main",
       "language": "typescript",
-      "sha_a": "<UNPINNED_SHA_A_TRPC>",
-      "sha_b": "<UNPINNED_SHA_B_TRPC>",
-      "changed_files_target_range": [50, 150],
-      "known_symbols": ["initTRPC", "TRPCError", "router"],
+      "sha_a": "abf542026680b244285c967f3a8850138df789ad",
+      "sha_b": "e28ed88d7bfd2597e06a1ccb33431470f2810027",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "initTRPC",
+        "TRPCError",
+        "router"
+      ],
       "impact_target": "TRPCError",
-      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/trpc/trpc.git /tmp/trpc.git && git -C /tmp/trpc.git log --first-parent --format=%H -n 300 main"
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/trpc/trpc.git /tmp/trpc.git && git -C /tmp/trpc.git log --first-parent --format=%H -n 300 main",
+      "changed_files_actual": 66
     }
   ]
 }
