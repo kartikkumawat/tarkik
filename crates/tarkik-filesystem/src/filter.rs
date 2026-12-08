@@ -52,6 +52,40 @@ impl LanguageTypeExt for LanguageType {
     }
 }
 
+/// Extracts a filename extension slice from raw encoded filename bytes matching
+/// `std::path::Path::extension()` semantics:
+/// dotfiles (`rposition == Some(0)`, e.g. `.rs`, `.gitignore`) and trailing dots
+/// (`rposition == Some(len - 1)`) have NO extension (`None`).
+#[inline]
+pub fn extension_from_encoded_bytes(file_name_bytes: &[u8]) -> Option<&[u8]> {
+    let dot_pos = file_name_bytes.iter().rposition(|&b| b == b'.')?;
+    if dot_pos == 0 || dot_pos + 1 >= file_name_bytes.len() {
+        return None;
+    }
+    Some(&file_name_bytes[dot_pos + 1..])
+}
+
+/// Checks if raw encoded filename bytes represent a case-insensitive sensitive secret extension.
+#[inline]
+pub fn is_secret_extension_bytes(file_name_bytes: &[u8]) -> bool {
+    let Some(ext) = extension_from_encoded_bytes(file_name_bytes) else {
+        return false;
+    };
+    const SECRET_EXTS: &[&[u8]] = &[
+        b"pem",
+        b"key",
+        b"pfx",
+        b"p12",
+        b"pkcs12",
+        b"keystore",
+        b"kdbx",
+        b"ovpn",
+        b"secret",
+        b"token",
+    ];
+    SECRET_EXTS.iter().any(|s| ext.eq_ignore_ascii_case(s))
+}
+
 /// High-performance programming language and file type detection powered by `tokei`.
 pub struct LanguageDetector;
 
@@ -461,5 +495,17 @@ mod tests {
 
         let clean_content = b"pub const TIMEOUT: u64 = 5000;";
         assert!(!SecretDetector::contains_secret_patterns(clean_content));
+    }
+
+    #[test]
+    fn test_extension_from_encoded_bytes_edge_cases() {
+        assert_eq!(extension_from_encoded_bytes(b"main.rs"), Some(&b"rs"[..]));
+        assert_eq!(extension_from_encoded_bytes(b"MAIN.RS"), Some(&b"RS"[..]));
+        assert!(is_secret_extension_bytes(b"CERT.PEM"));
+        // Dotfiles and trailing dots must return None
+        assert_eq!(extension_from_encoded_bytes(b".rs"), None);
+        assert_eq!(extension_from_encoded_bytes(b".gitignore"), None);
+        assert_eq!(extension_from_encoded_bytes(b"trailing."), None);
+        assert_eq!(extension_from_encoded_bytes(b"Makefile"), None);
     }
 }

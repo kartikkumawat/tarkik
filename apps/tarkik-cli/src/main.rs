@@ -1582,6 +1582,43 @@ fn main() -> Result<()> {
     }
 }
 
+struct ProfileScanStats {
+    files: usize,
+    symbols: usize,
+    edges: usize,
+    cycles: usize,
+    blob_cache_hits: usize,
+    files_parsed: usize,
+    blake3_rehashes: usize,
+}
+
+fn build_profile_json_payload_with_stats(
+    target_dir: &Path,
+    persist: bool,
+    incremental: bool,
+    stats: ProfileScanStats,
+) -> serde_json::Value {
+    let metrics = tarkik_core::profiler::sample_process_metrics();
+    let peak_rss_bytes = tarkik_core::profiler::peak_rss_bytes();
+    serde_json::json!({
+        "target_dir": target_dir.display().to_string(),
+        "persist": persist,
+        "incremental": incremental,
+        "files": stats.files,
+        "symbols": stats.symbols,
+        "edges": stats.edges,
+        "cycles": stats.cycles,
+        "blob_cache_hits": stats.blob_cache_hits,
+        "files_parsed": stats.files_parsed,
+        "blake3_rehashes": stats.blake3_rehashes,
+        "rss_bytes": metrics.rss_bytes,
+        "peak_rss_bytes": peak_rss_bytes,
+        "commit_bytes": metrics.commit_bytes,
+        "page_faults": metrics.page_faults,
+        "elapsed_msecs": metrics.elapsed_msecs,
+    })
+}
+
 fn build_profile_json_payload(
     target_dir: &Path,
     persist: bool,
@@ -1591,22 +1628,20 @@ fn build_profile_json_payload(
     edges: usize,
     cycles: usize,
 ) -> serde_json::Value {
-    let metrics = tarkik_core::profiler::sample_process_metrics();
-    let peak_rss_bytes = tarkik_core::profiler::peak_rss_bytes();
-    serde_json::json!({
-        "target_dir": target_dir.display().to_string(),
-        "persist": persist,
-        "incremental": incremental,
-        "files": files,
-        "symbols": symbols,
-        "edges": edges,
-        "cycles": cycles,
-        "rss_bytes": metrics.rss_bytes,
-        "peak_rss_bytes": peak_rss_bytes,
-        "commit_bytes": metrics.commit_bytes,
-        "page_faults": metrics.page_faults,
-        "elapsed_msecs": metrics.elapsed_msecs,
-    })
+    build_profile_json_payload_with_stats(
+        target_dir,
+        persist,
+        incremental,
+        ProfileScanStats {
+            files,
+            symbols,
+            edges,
+            cycles,
+            blob_cache_hits: 0,
+            files_parsed: files,
+            blake3_rehashes: files,
+        },
+    )
 }
 
 fn run_pipeline(
@@ -1650,9 +1685,15 @@ fn run_pipeline(
     }
 
     let registry = Arc::new(LanguageRegistry::new());
-    let mut pipeline = SemanticPipeline::new(registry);
+    let mut pipeline = SemanticPipeline::new(Arc::clone(&registry));
 
-    if impact_target.is_none() {
+    if impact_target.is_none() && persist_flag {
+        if !full_text
+            && try_incremental_slab_persist(&target_dir, &registry, storage_quota_mb, json)?
+        {
+            reclaim_mimalloc_pages();
+            return Ok(());
+        }
         if let Some(ref path) = db_path {
             if path.exists()
                 && try_incremental_persist(&target_dir, path, storage_quota_mb, &pipeline, json)?
@@ -1663,6 +1704,7 @@ fn run_pipeline(
         }
     }
 
+    let cold_scan_start_unix_ns = tarkik_storage::current_unix_ns();
     // Phases 1-3: Streaming Ingestion, Parsing & Semantic Resolution
     let summary = pipeline
         .ingest_repository(&target_dir)
@@ -1711,6 +1753,39 @@ fn run_pipeline(
             )
             .context("failed to write search.<rev>.fst")?;
         }
+        if let Ok(Some(mut manifest)) = tarkik_storage::CurrentManifest::load(&tarkik_dir) {
+            manifest.scan_start_unix_ns = cold_scan_start_unix_ns;
+            let _ = manifest.publish_locked(&tarkik_dir, &lock);
+        }
+        let mut stat_entries = HashMap::with_capacity(summary.files.len());
+        for f in &summary.files {
+            if let Ok(meta) = fs::metadata(target_dir.join(&f.relative_path)) {
+                let posix = tarkik_storage::normalize_rel_path_posix(&f.relative_path);
+                stat_entries.insert(posix, tarkik_storage::StatFingerprint::from_metadata(&meta));
+            }
+        }
+        let stat_cache = tarkik_storage::StatCache {
+            scan_start_unix_ns: cold_scan_start_unix_ns,
+            entries: stat_entries,
+        };
+        let _ = stat_cache.save_locked(&tarkik_dir, &lock);
+        let quota_cfg = if let Some(mb) = storage_quota_mb {
+            tarkik_storage::StorageQuotaConfig {
+                total_quota_bytes: mb.max(1).saturating_mul(1024 * 1024),
+                ..tarkik_storage::StorageQuotaConfig::default()
+            }
+        } else {
+            tarkik_storage::StorageQuotaConfig::default()
+        };
+        let active_gen = tarkik_storage::CurrentManifest::load(&tarkik_dir)
+            .ok()
+            .flatten()
+            .and_then(|m| m.blob_gens.last().copied());
+        let _ = tarkik_storage::StorageQuotaManager::enforce_tarkik_dir_blob_pack_quota(
+            &tarkik_dir,
+            active_gen,
+            &quota_cfg,
+        );
         drop(lock);
         if let Some(ref path) = db_path {
             let _ = StorageEngine::open(path).context("failed to initialize metadata db")?;
@@ -1841,6 +1916,226 @@ fn run_pipeline(
     }
 
     Ok(())
+}
+
+/// Fast incremental Slab+FST path using Stage-1 `StatFingerprint` (2s racy-git check
+/// against `prev_scan_start_time`), Stage-2 `BlobPackReader` / `append_relocatable_blobs`,
+/// `delta.<rev>.log`, and atomic `(pack, idx)` quota GC.
+fn try_incremental_slab_persist(
+    target_dir: &Path,
+    registry: &Arc<LanguageRegistry>,
+    storage_quota_mb: Option<u64>,
+    json: bool,
+) -> Result<bool> {
+    use std::io::Read;
+
+    let tarkik_dir = target_dir.join(".tarkik");
+    let Some(mut manifest) = tarkik_storage::CurrentManifest::load(&tarkik_dir)? else {
+        return Ok(false);
+    };
+    if !tarkik_dir.join("stats.json").exists() {
+        return Ok(false);
+    }
+
+    let prev_stats = tarkik_storage::StatCache::load(&tarkik_dir);
+    let prev_scan_start_ns = if manifest.scan_start_unix_ns != 0 {
+        manifest.scan_start_unix_ns
+    } else {
+        prev_stats.scan_start_unix_ns
+    };
+    let now_ns = tarkik_storage::current_unix_ns();
+
+    let entries = tarkik_filesystem::RepositoryScanner::new()
+        .scan_metadata_only(target_dir)
+        .context("failed metadata-only incremental discovery")?;
+
+    let blob_reader = tarkik_storage::BlobPackReader::open_from_current(&tarkik_dir)
+        .context("failed to open blob pack reader")?;
+    let pool = tarkik_parser::ParserPool::new(Arc::clone(registry));
+
+    const MAX_READ_BYTES: u64 = 20 * 1024 * 1024;
+    let mut next_entries: HashMap<String, tarkik_storage::StatFingerprint> =
+        HashMap::with_capacity(entries.len());
+    let mut dirty_files: Vec<String> = Vec::new();
+    let mut new_blobs: Vec<([u8; 32], tarkik_storage::RelocatableFileSummary)> = Vec::new();
+    let mut blob_cache_hits = 0usize;
+    let mut files_parsed = 0usize;
+    let mut blake3_rehashes = 0usize;
+    let mut buf = Vec::<u8>::with_capacity(64 * 1024);
+
+    for entry in &entries {
+        let Some(adapter) = registry.get_for_path(&entry.absolute_path) else {
+            continue;
+        };
+        let rel_posix = tarkik_storage::normalize_rel_path_posix(&entry.relative_path);
+        let new_stat = tarkik_storage::StatFingerprint::from_metadata(&entry.metadata);
+        next_entries.insert(rel_posix.clone(), new_stat);
+
+        if let Some(prev_stat) = prev_stats.entries.get(&rel_posix) {
+            if new_stat.is_clean_hit_at(prev_stat, prev_scan_start_ns, now_ns) {
+                continue;
+            }
+        }
+
+        let Ok(file) = fs::File::open(&entry.absolute_path) else {
+            continue;
+        };
+        let Ok(meta) = file.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_READ_BYTES {
+            continue;
+        }
+        buf.clear();
+        buf.reserve(meta.len() as usize + 1);
+        let Ok(n) = file.take(MAX_READ_BYTES + 1).read_to_end(&mut buf) else {
+            continue;
+        };
+        if n > MAX_READ_BYTES as usize {
+            buf.clear();
+            buf.shrink_to(256 * 1024);
+            continue;
+        }
+
+        blake3_rehashes += 1;
+        let lang = adapter.language();
+        let ts_lang = adapter.tree_sitter_language();
+        let grammar_ver = (ts_lang.version() as u32) ^ ((ts_lang.node_kind_count() as u32) << 8);
+        let cache_key = tarkik_storage::compute_blob_cache_key(
+            &buf,
+            lang as u32,
+            tarkik_storage::EXTRACTOR_SCHEMA_VERSION,
+            grammar_ver,
+        );
+
+        dirty_files.push(rel_posix);
+
+        if blob_reader.get(&cache_key)?.is_some() {
+            blob_cache_hits += 1;
+        } else {
+            files_parsed += 1;
+            let source_cow = String::from_utf8_lossy(&buf);
+            if let Ok(parsed) = pool.parse_source(lang, &source_cow) {
+                let mut local_strings = Vec::with_capacity(parsed.declarations.len());
+                let mut symbols = Vec::with_capacity(parsed.declarations.len());
+                for (idx, decl) in parsed.declarations.iter().enumerate() {
+                    local_strings.push(decl.name.clone());
+                    symbols.push(tarkik_storage::RelocatableSymbol {
+                        name_idx: idx as u32,
+                        kind: symbol_kind_to_u8(decl.kind) as u8,
+                        visibility: visibility_to_u8(decl.visibility) as u8,
+                        start_line: decl.span.start.line,
+                        end_line: decl.span.end.line,
+                    });
+                }
+                new_blobs.push((
+                    cache_key,
+                    tarkik_storage::RelocatableFileSummary {
+                        local_strings,
+                        symbols,
+                        local_edges: Vec::new(),
+                    },
+                ));
+            }
+        }
+
+        buf.clear();
+        if buf.capacity() > 512 * 1024 {
+            buf.shrink_to(256 * 1024);
+        }
+    }
+
+    if dirty_files.len() > 512 {
+        return Ok(false);
+    }
+
+    let mut removed_files = Vec::new();
+    for old_path in prev_stats.entries.keys() {
+        if !next_entries.contains_key(old_path) {
+            removed_files.push(old_path.clone());
+        }
+    }
+
+    // Release reader handles before acquiring lock / rotating pack files on Windows.
+    drop(blob_reader);
+
+    let lock = tarkik_storage::SlabWriteLock::acquire(&tarkik_dir)
+        .context("failed to acquire .tarkik/write.lock")?;
+    let quota_cfg = if let Some(mb) = storage_quota_mb {
+        tarkik_storage::StorageQuotaConfig {
+            total_quota_bytes: mb.max(1).saturating_mul(1024 * 1024),
+            ..tarkik_storage::StorageQuotaConfig::default()
+        }
+    } else {
+        tarkik_storage::StorageQuotaConfig::default()
+    };
+
+    if !new_blobs.is_empty() {
+        let max_pack_bytes = tarkik_storage::blob_pack::MAX_BLOB_PACK_BYTES
+            .min((quota_cfg.total_quota_bytes / 2).max(1024 * 1024));
+        let gens = tarkik_storage::append_relocatable_blobs(
+            &tarkik_dir,
+            &new_blobs,
+            max_pack_bytes,
+            &lock,
+        )
+        .context("failed to append relocatable blobs")?;
+        manifest.blob_gens = gens;
+    }
+
+    if !dirty_files.is_empty() || !removed_files.is_empty() {
+        let mut frame_dirty = dirty_files.clone();
+        frame_dirty.extend(removed_files);
+        let frame = tarkik_storage::SlabDeltaFrame {
+            dirty_files: frame_dirty,
+            deleted_symbol_ids: Vec::new(),
+            updated_outgoing: Vec::new(),
+        };
+        tarkik_storage::append_delta_frame(&tarkik_dir, &manifest.rev, &frame, &lock)
+            .context("failed to append delta frame")?;
+    }
+
+    manifest.scan_start_unix_ns = now_ns;
+    manifest.publish_locked(&tarkik_dir, &lock)?;
+    let next_cache = tarkik_storage::StatCache {
+        scan_start_unix_ns: now_ns,
+        entries: next_entries.clone(),
+    };
+    next_cache.save_locked(&tarkik_dir, &lock)?;
+    let _ = tarkik_storage::StorageQuotaManager::enforce_tarkik_dir_blob_pack_quota(
+        &tarkik_dir,
+        manifest.blob_gens.last().copied(),
+        &quota_cfg,
+    );
+    drop(lock);
+
+    if json {
+        let payload = build_profile_json_payload_with_stats(
+            target_dir,
+            true,
+            true,
+            ProfileScanStats {
+                files: next_entries.len(),
+                symbols: 0,
+                edges: 0,
+                cycles: 0,
+                blob_cache_hits,
+                files_parsed,
+                blake3_rehashes,
+            },
+        );
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!(
+            "Incremental Slab+FST: files={}, dirty={}, blob_hits={}, parsed={}, blake3={}",
+            next_entries.len(),
+            dirty_files.len(),
+            blob_cache_hits,
+            files_parsed,
+            blake3_rehashes,
+        );
+    }
+    Ok(true)
 }
 
 /// Fast incremental `--persist` delta path: hashes files in parallel, skips re-parsing all

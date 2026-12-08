@@ -28,12 +28,13 @@ pub mod watcher;
 pub use diff::{ChangeSet, RepositoryDiff};
 pub use error::FilesystemError;
 pub use filter::{
-    BinaryDetector, LanguageDetector, LanguageType, LanguageTypeExt, SecretDetector,
-    SourceFileType, SourceLanguage,
+    extension_from_encoded_bytes, is_secret_extension_bytes, BinaryDetector, LanguageDetector,
+    LanguageType, LanguageTypeExt, SecretDetector, SourceFileType, SourceLanguage,
 };
 pub use hasher::ContentHasher;
 pub use path::{is_safe_relative_path, normalize_relative_path, validate_repo_path};
 pub use scanner::{
-    is_excluded_dir_name, DiscoveredFile, RepositoryScanner, ScannerConfig, DEFAULT_EXCLUSIONS,
+    is_excluded_dir_name, is_excluded_dir_name_bytes, DiscoveredFile, RepositoryScanner,
+    ScannedMetadataEntry, ScannerConfig, DEFAULT_EXCLUSIONS,
 };
 pub use watcher::{FileEvent, RepositoryWatcher, WatcherConfig};

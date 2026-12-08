@@ -117,19 +117,51 @@ pub const DEFAULT_EXCLUSIONS: &[&str] = &[
     ".gemini",
 ];
 
+/// Zero-allocation directory exclusion check operating directly on `OsStr::as_encoded_bytes()`.
+///
+/// Case-insensitive matching is gated to Windows and macOS so case-sensitive Linux directories
+/// (e.g. `Target/`) are never accidentally skipped.
+#[inline]
+pub fn is_excluded_dir_name_bytes(name: &[u8], custom_exclusions: &[String]) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        if DEFAULT_EXCLUSIONS
+            .iter()
+            .any(|exc| name.eq_ignore_ascii_case(exc.as_bytes()))
+            || (name.len() >= 9 && name[name.len() - 9..].eq_ignore_ascii_case(b".egg-info"))
+        {
+            return true;
+        }
+        custom_exclusions
+            .iter()
+            .any(|exc| name.eq_ignore_ascii_case(exc.as_bytes()))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if DEFAULT_EXCLUSIONS.iter().any(|exc| name == exc.as_bytes())
+            || name.ends_with(b".egg-info")
+        {
+            return true;
+        }
+        custom_exclusions.iter().any(|exc| name == exc.as_bytes())
+    }
+}
+
 /// Checks if a directory name matches standard or custom exclusion rules.
 pub fn is_excluded_dir_name(name: &str, custom_exclusions: &[String]) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if DEFAULT_EXCLUSIONS
-        .iter()
-        .any(|exc| exc.eq_ignore_ascii_case(&lower))
-        || lower.ends_with(".egg-info")
-    {
-        return true;
-    }
-    custom_exclusions
-        .iter()
-        .any(|exc| exc.eq_ignore_ascii_case(&lower))
+    is_excluded_dir_name_bytes(name.as_bytes(), custom_exclusions)
+}
+
+/// Lightweight metadata-only entry returned by `RepositoryScanner::scan_metadata_only`
+/// for Stage-1 `StatFingerprint` filtering without reading or hashing file contents.
+#[derive(Clone, Debug)]
+pub struct ScannedMetadataEntry {
+    /// Absolute path on the host filesystem.
+    pub absolute_path: PathBuf,
+    /// Normalized forward-slash path relative to repository root.
+    pub relative_path: String,
+    /// Filesystem metadata captured during traversal.
+    pub metadata: std::fs::Metadata,
 }
 
 /// Configuration options for the repository scanner.
@@ -269,12 +301,13 @@ impl RepositoryScanner {
 
         let filter_exclusions = Arc::new(self.config.custom_exclusions.clone());
         builder.filter_entry(move |entry| {
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                if let Some(name) = entry.file_name().to_str() {
-                    if is_excluded_dir_name(name, &filter_exclusions) {
-                        return false;
-                    }
-                }
+            if entry.file_type().is_some_and(|ft| ft.is_dir())
+                && is_excluded_dir_name_bytes(
+                    entry.file_name().as_encoded_bytes(),
+                    &filter_exclusions,
+                )
+            {
+                return false;
             }
             true
         });
@@ -367,6 +400,79 @@ impl RepositoryScanner {
         files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
         Ok(files)
+    }
+
+    /// Walks the repository collecting only paths and `fs::Metadata` (zero file reads or BLAKE3 hashes).
+    pub fn scan_metadata_only(
+        &self,
+        repo_root: &Path,
+    ) -> Result<Vec<ScannedMetadataEntry>, FilesystemError> {
+        if !repo_root.is_dir() {
+            return Err(FilesystemError::InvalidRepositoryRoot(
+                repo_root.to_path_buf(),
+            ));
+        }
+
+        let builder = self.build_walker(repo_root);
+        let shared_results = Arc::new(Mutex::new(Vec::new()));
+        let cfg = Arc::new(self.config.clone());
+
+        builder.build_parallel().run(|| {
+            let shared = Arc::clone(&shared_results);
+            let cfg = Arc::clone(&cfg);
+            let mut local_batch: Vec<ScannedMetadataEntry> = Vec::with_capacity(256);
+
+            struct FlushGuard {
+                local_batch: Vec<ScannedMetadataEntry>,
+                shared: Arc<Mutex<Vec<ScannedMetadataEntry>>>,
+            }
+            impl Drop for FlushGuard {
+                fn drop(&mut self) {
+                    if !self.local_batch.is_empty() {
+                        let mut guard = self.shared.lock();
+                        guard.append(&mut self.local_batch);
+                    }
+                }
+            }
+
+            let mut flush = FlushGuard {
+                local_batch: Vec::new(),
+                shared,
+            };
+            let _ = &mut local_batch;
+
+            Box::new(move |entry_res| {
+                if let Ok(entry) = entry_res {
+                    if entry.file_type().is_some_and(|ft| ft.is_file()) {
+                        let path = entry.path();
+                        if cfg.exclude_secrets && SecretDetector::is_secret_path(path) {
+                            return ignore::WalkState::Continue;
+                        }
+                        if let Ok(metadata) = entry.metadata() {
+                            if metadata.len() <= cfg.max_file_size_bytes {
+                                let relative_path = normalize_relative_path(repo_root, path);
+                                flush.local_batch.push(ScannedMetadataEntry {
+                                    absolute_path: path.to_path_buf(),
+                                    relative_path,
+                                    metadata,
+                                });
+                                if flush.local_batch.len() >= 256 {
+                                    let mut guard = flush.shared.lock();
+                                    guard.append(&mut flush.local_batch);
+                                }
+                            }
+                        }
+                    }
+                }
+                ignore::WalkState::Continue
+            })
+        });
+
+        let mut entries = Arc::try_unwrap(shared_results)
+            .map(|m| m.into_inner())
+            .unwrap_or_else(|arc| arc.lock().clone());
+        entries.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        Ok(entries)
     }
 
     /// Streams discovered and hashed files through a bounded channel as they are found.
@@ -646,5 +752,21 @@ mod tests {
         assert_eq!(items[0].1, b"pub fn alpha() -> u32 { 1 }");
         assert_eq!(items[1].0, "beta.rs");
         assert_eq!(items[1].1, b"pub fn beta() -> u32 { 2 }");
+    }
+
+    #[test]
+    fn test_excluded_dir_name_bytes_os_case_sensitivity() {
+        assert!(is_excluded_dir_name_bytes(b"target", &[]));
+        assert!(is_excluded_dir_name_bytes(b"node_modules", &[]));
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            assert!(is_excluded_dir_name_bytes(b"Target", &[]));
+            assert!(is_excluded_dir_name_bytes(b"NODE_MODULES", &[]));
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            assert!(!is_excluded_dir_name_bytes(b"Target", &[]));
+            assert!(!is_excluded_dir_name_bytes(b"NODE_MODULES", &[]));
+        }
     }
 }

@@ -29,8 +29,9 @@ pub mod snapshot;
 pub mod spec_gate;
 
 pub use blob_pack::{
-    append_relocatable_blobs, compute_blob_cache_key, normalize_rel_path_posix, BlobPackReader,
-    MaterializedSymbol, RelocatableFileSummary, RelocatableSymbol, StatFingerprint,
+    append_relocatable_blobs, compute_blob_cache_key, current_unix_ns, normalize_rel_path_posix,
+    BlobPackReader, MaterializedSymbol, RelocatableFileSummary, RelocatableSymbol, StatCache,
+    StatFingerprint, EXTRACTOR_SCHEMA_VERSION, RACY_GIT_WINDOW_NS,
 };
 pub use cas::ContentAddressedStore;
 pub use db::{

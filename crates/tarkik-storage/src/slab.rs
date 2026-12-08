@@ -142,6 +142,10 @@ impl Drop for SlabWriteLock {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// Extensible `CURRENT` manifest pointing lock-free readers to the active immutable segments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CurrentManifest {
@@ -158,6 +162,9 @@ pub struct CurrentManifest {
     /// Active monotonic blob-pack generations `blobs.<gen>.pack` (Wave 2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blob_gens: Vec<u64>,
+    /// Scan start timestamp (Unix nanoseconds) for racy-git checks; `0` degrades safely to racy.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub scan_start_unix_ns: u64,
 }
 
 impl CurrentManifest {
@@ -415,15 +422,14 @@ pub fn write_graph_slab_from_edges(
     rename_with_windows_retry(&tmp_path, &target_path)?;
     guard.dismiss();
 
-    let prev_blob_gens = CurrentManifest::load(tarkik_dir)?
-        .map(|m| m.blob_gens)
-        .unwrap_or_default();
+    let prev_manifest = CurrentManifest::load(tarkik_dir)?.unwrap_or_default();
     let manifest = CurrentManifest {
         rev: rev.to_string(),
         graph_blake3: blake3::Hash::from(header_blake3).to_hex().to_string(),
         search_blake3: None,
         strings_blake3: None,
-        blob_gens: prev_blob_gens,
+        blob_gens: prev_manifest.blob_gens,
+        scan_start_unix_ns: crate::blob_pack::current_unix_ns(),
     };
     manifest.publish_locked(tarkik_dir, lock)?;
     lazy_gc_old_revisions(tarkik_dir, rev, lock);

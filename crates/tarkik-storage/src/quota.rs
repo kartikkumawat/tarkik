@@ -260,6 +260,82 @@ impl StorageQuotaManager {
 
         Ok(report)
     }
+
+    /// Computes total disk footprint of `.tarkik/` (including `blobs.<gen>.pack` and `.idx`)
+    /// and atomically reaps `(blobs.<gen>.pack, blobs.<gen>.idx)` pairs for inactive generations
+    /// (oldest first, exempting `active_gen`) when exceeding `total_quota_bytes * eviction_threshold_ratio`.
+    pub fn enforce_tarkik_dir_blob_pack_quota(
+        tarkik_dir: &Path,
+        active_gen: Option<u64>,
+        config: &StorageQuotaConfig,
+    ) -> StorageResult<EvictionReport> {
+        let mut report = EvictionReport::default();
+        let Ok(entries) = std::fs::read_dir(tarkik_dir) else {
+            return Ok(report);
+        };
+
+        let mut total_bytes = 0u64;
+        let mut blob_gens: std::collections::BTreeMap<u64, u64> = std::collections::BTreeMap::new();
+
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let size = meta.len();
+            total_bytes = total_bytes.saturating_add(size);
+
+            if let Some(name) = entry.file_name().to_str() {
+                if let Some(rest) = name.strip_prefix("blobs.") {
+                    if let Some(gen_str) = rest
+                        .strip_suffix(".pack")
+                        .or_else(|| rest.strip_suffix(".idx"))
+                    {
+                        if let Ok(gen_id) = gen_str.parse::<u64>() {
+                            let cur = blob_gens.entry(gen_id).or_insert(0);
+                            *cur = cur.saturating_add(size);
+                        }
+                    }
+                }
+            }
+        }
+
+        let trigger = ((config.total_quota_bytes as f64) * config.eviction_threshold_ratio) as u64;
+        if total_bytes <= trigger {
+            return Ok(report);
+        }
+
+        for (gen_id, pair_bytes) in blob_gens {
+            if Some(gen_id) == active_gen {
+                continue;
+            }
+            if total_bytes <= trigger {
+                break;
+            }
+            let pack_path = tarkik_dir.join(format!("blobs.{gen_id}.pack"));
+            let idx_path = tarkik_dir.join(format!("blobs.{gen_id}.idx"));
+            // Reap pack & idx as a pair; tolerate NotFound if one side was missing.
+            let pack_ok = match std::fs::remove_file(&pack_path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
+            let idx_ok = match std::fs::remove_file(&idx_path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
+            if pack_ok && idx_ok {
+                report.blobs_pruned += 1;
+                report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(pair_bytes);
+                total_bytes = total_bytes.saturating_sub(pair_bytes);
+            }
+        }
+
+        Ok(report)
+    }
 }
 
 #[cfg(test)]
@@ -346,5 +422,32 @@ mod tests {
         };
         // Latest 3 (rev_4, rev_5, rev_6) + pinned (rev_1)
         assert_eq!(remaining, vec!["rev_1", "rev_4", "rev_5", "rev_6"]);
+    }
+
+    #[test]
+    fn test_tarkik_dir_blob_pack_quota_reaps_pair_and_exempts_active_gen() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("blobs.1.pack"), vec![1u8; 400]).unwrap();
+        std::fs::write(dir.path().join("blobs.1.idx"), vec![1u8; 48]).unwrap();
+        std::fs::write(dir.path().join("blobs.2.pack"), vec![2u8; 500]).unwrap();
+        std::fs::write(dir.path().join("blobs.2.idx"), vec![2u8; 48]).unwrap();
+
+        let cfg = StorageQuotaConfig {
+            total_quota_bytes: 700,
+            eviction_threshold_ratio: 0.9,
+            checkpoint_interval: 10,
+        };
+
+        let report =
+            StorageQuotaManager::enforce_tarkik_dir_blob_pack_quota(dir.path(), Some(2), &cfg)
+                .unwrap();
+
+        assert_eq!(report.blobs_pruned, 1);
+        assert_eq!(report.bytes_reclaimed, 448);
+        assert!(!dir.path().join("blobs.1.pack").exists());
+        assert!(!dir.path().join("blobs.1.idx").exists());
+        // Active generation 2 must remain intact
+        assert!(dir.path().join("blobs.2.pack").exists());
+        assert!(dir.path().join("blobs.2.idx").exists());
     }
 }

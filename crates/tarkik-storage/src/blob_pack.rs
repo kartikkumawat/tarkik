@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tarkik_core::{FileId, SymbolId};
@@ -20,8 +20,21 @@ use tarkik_core::{FileId, SymbolId};
 use crate::error::StorageResult;
 use crate::slab::{CurrentManifest, SlabWriteLock};
 
+/// Schema version for `RelocatableFileSummary` and `KindTag` CST extraction.
+/// Bump whenever extracted summary fields or AST walker rules change.
+pub const EXTRACTOR_SCHEMA_VERSION: u32 = 2;
 /// Racy-git safety window (2 seconds in nanoseconds).
 pub const RACY_GIT_WINDOW_NS: u64 = 2_000_000_000;
+
+/// Returns current wall-clock time in nanoseconds since `UNIX_EPOCH` (`0` if pre-epoch).
+#[inline]
+pub fn current_unix_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
 /// Maximum bytes per `blobs.<u64>.pack` generation (`50 MiB`, 2 generations = `100 MiB` total).
 pub const MAX_BLOB_PACK_BYTES: u64 = 50 * 1024 * 1024;
 /// Fixed size in bytes of each `blobs.<u64>.idx` record: `32 (key) + 8 (offset) + 4 (len) + 4 (crc32)`.
@@ -72,15 +85,19 @@ impl StatFingerprint {
         }
     }
 
-    /// Returns `true` if `self` matches `prev` and is outside the 2-second racy-git window.
+    /// Returns `true` if `self` matches `prev`, is strictly before the 2-second racy-git
+    /// cutoff relative to `prev_scan_start_time`, and is not in the future relative to `now_ns`.
     #[inline]
-    pub fn is_clean_hit(&self, prev: &Self, prev_scan_ns: u64) -> bool {
-        if self.mtime_ns == 0 || prev_scan_ns == 0 {
+    pub fn is_clean_hit_at(&self, prev: &Self, prev_scan_start_time: u64, now_ns: u64) -> bool {
+        // Pre-epoch / missing timestamps (mtime_ns == 0) or legacy zero scan_start degrade to racy.
+        if self.mtime_ns == 0 || prev_scan_start_time == 0 {
             return false;
         }
-        // Racy-git guard: force BLAKE3 hashing if modified within 2 seconds of previous scan
-        if self.mtime_ns >= prev_scan_ns
-            || prev_scan_ns.saturating_sub(self.mtime_ns) < RACY_GIT_WINDOW_NS
+        // Racy-git guard: force BLAKE3 hashing whenever file_mtime + 2s >= prev_scan_start_time
+        // (catches edits made right after the prior scan even if the next scan runs minutes later)
+        // or when clock skew places file_mtime ahead of now_ns.
+        if self.mtime_ns.saturating_add(RACY_GIT_WINDOW_NS) >= prev_scan_start_time
+            || self.mtime_ns > now_ns
         {
             return false;
         }
@@ -96,6 +113,12 @@ impl StatFingerprint {
             self.mtime_ns == prev.mtime_ns && self.byte_len == prev.byte_len
         }
     }
+
+    /// Returns `true` if `self` matches `prev` and is outside the 2-second racy-git window.
+    #[inline]
+    pub fn is_clean_hit(&self, prev: &Self, prev_scan_start_time: u64) -> bool {
+        self.is_clean_hit_at(prev, prev_scan_start_time, u64::MAX)
+    }
 }
 
 /// Normalizes all path separators to POSIX `/` for cross-OS `SymbolId` and blob cache consistency.
@@ -103,17 +126,78 @@ pub fn normalize_rel_path_posix(rel_path: &str) -> String {
     rel_path.replace('\\', "/")
 }
 
-/// Computes `BLAKE3(file_bytes || tarkik_schema_ver || grammar_ver)` for relocatable blob caching.
+/// Computes `BLAKE3(file_bytes || language_id || extractor_version || grammar_version)`
+/// for relocatable, extractor-versioned blob caching.
 pub fn compute_blob_cache_key(
     file_bytes: &[u8],
-    tarkik_schema_ver: u32,
-    grammar_ver: u32,
+    language_id: u32,
+    extractor_version: u32,
+    grammar_version: u32,
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(file_bytes);
-    hasher.update(&tarkik_schema_ver.to_le_bytes());
-    hasher.update(&grammar_ver.to_le_bytes());
+    hasher.update(&language_id.to_le_bytes());
+    hasher.update(&extractor_version.to_le_bytes());
+    hasher.update(&grammar_version.to_le_bytes());
     *hasher.finalize().as_bytes()
+}
+
+/// Persistent Stage-1 `stat` fingerprint table stored at `.tarkik/stats.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StatCache {
+    /// Start timestamp of the scan that populated these fingerprints.
+    #[serde(default)]
+    pub scan_start_unix_ns: u64,
+    /// Map of POSIX-normalized relative path -> `StatFingerprint`.
+    #[serde(default)]
+    pub entries: HashMap<String, StatFingerprint>,
+}
+
+impl StatCache {
+    /// Loads `.tarkik/stats.json` if present; returns empty default if absent/corrupt.
+    pub fn load(tarkik_dir: &Path) -> Self {
+        let path = tarkik_dir.join("stats.json");
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    /// Atomically persists `.tarkik/stats.json` under `.tarkik/write.lock`.
+    pub fn save_locked(&self, tarkik_dir: &Path, _lock: &SlabWriteLock) -> StorageResult<()> {
+        fs::create_dir_all(tarkik_dir)?;
+        let tmp = tarkik_dir.join("stats.json.tmp");
+        let dst = tarkik_dir.join("stats.json");
+        {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&tmp)?;
+            let bytes = serde_json::to_vec(self)?;
+            file.write_all(&bytes)?;
+            file.flush()?;
+            file.sync_all()?;
+        }
+        #[cfg(windows)]
+        {
+            for attempt in 0..5u64 {
+                match fs::rename(&tmp, &dst) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if attempt < 4 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                        std::thread::sleep(std::time::Duration::from_millis(2 * (attempt + 1)));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            fs::rename(&tmp, &dst)?;
+            Ok(())
+        }
+    }
 }
 
 /// Relocatable symbol record stored inside `blobs.<u64>.pack` (no global `FileId` or module prefix).
@@ -377,8 +461,10 @@ pub fn append_relocatable_blobs(
         }
 
         pack_file.write_all(&pack_buf)?;
+        pack_file.flush()?;
         pack_file.sync_all()?;
         idx_file.write_all(&idx_buf)?;
+        idx_file.flush()?;
         idx_file.sync_all()?;
     }
 
@@ -407,24 +493,50 @@ mod tests {
             mtime_ns: 10_000_000_000,
             byte_len: 128,
         };
-        let same_size_racy = StatFingerprint {
+        let edited_right_after_scan = StatFingerprint {
             dev: 1,
             ino: 2,
             mtime_ns: 10_500_000_000,
             byte_len: 128,
         };
-        // Within 2 seconds of prev_scan_ns = 11s -> must NOT trust stat fast-path
-        assert!(!same_size_racy.is_clean_hit(&prev, 11_000_000_000));
+        // Even minutes later (now = 200s), edit inside [prev_scan - 2s, ...] is racy vs prev_scan = 11s
+        assert!(!edited_right_after_scan.is_clean_hit_at(&prev, 11_000_000_000, 200_000_000_000));
+        assert!(!edited_right_after_scan.is_clean_hit(&prev, 11_000_000_000));
 
-        // Outside 2-second racy window -> clean hit
-        assert!(prev.is_clean_hit(&prev, 15_000_000_000));
+        // Pre-epoch / zero mtime and zero prev_scan_start_time always degrade safely to racy
+        let pre_epoch = StatFingerprint {
+            dev: 1,
+            ino: 2,
+            mtime_ns: 0,
+            byte_len: 128,
+        };
+        assert!(!pre_epoch.is_clean_hit_at(&pre_epoch, 15_000_000_000, 20_000_000_000));
+        assert!(!prev.is_clean_hit_at(&prev, 0, 20_000_000_000));
+
+        // Outside 2-second racy window and <= now_ns -> clean hit
+        assert!(prev.is_clean_hit_at(&prev, 15_000_000_000, 20_000_000_000));
+        // Future mtime (> now_ns) -> racy
+        assert!(!prev.is_clean_hit_at(&prev, 15_000_000_000, 9_000_000_000));
     }
 
     #[test]
     fn test_relocatable_blob_pack_hit_and_monotonic_rotation() {
         let tmp = TempDir::new().unwrap();
         let file_bytes = b"def helper(x):\n    return x + 1\n";
-        let key = compute_blob_cache_key(file_bytes, 1, 1);
+        let key = compute_blob_cache_key(file_bytes, 2, EXTRACTOR_SCHEMA_VERSION, 1);
+        // Key must vary across language_id, extractor_version, and grammar_version bumps
+        assert_ne!(
+            key,
+            compute_blob_cache_key(file_bytes, 1, EXTRACTOR_SCHEMA_VERSION, 1)
+        );
+        assert_ne!(
+            key,
+            compute_blob_cache_key(file_bytes, 2, EXTRACTOR_SCHEMA_VERSION + 1, 1)
+        );
+        assert_ne!(
+            key,
+            compute_blob_cache_key(file_bytes, 2, EXTRACTOR_SCHEMA_VERSION, 2)
+        );
         let summary = RelocatableFileSummary {
             local_strings: vec!["helper".into()],
             symbols: vec![RelocatableSymbol {
@@ -443,7 +555,7 @@ mod tests {
         assert_eq!(gens1, vec![1]);
 
         // Trigger rotation with a tiny max_pack_bytes cap -> monotonic gen 2 -> gen 3
-        let key2 = compute_blob_cache_key(b"def b(): pass", 1, 1);
+        let key2 = compute_blob_cache_key(b"def b(): pass", 2, EXTRACTOR_SCHEMA_VERSION, 1);
         let gens2 = append_relocatable_blobs(
             tmp.path(),
             &[(key2, summary.clone())],
@@ -453,7 +565,7 @@ mod tests {
         .unwrap();
         assert_eq!(gens2, vec![1, 2]);
 
-        let key3 = compute_blob_cache_key(b"def c(): pass", 1, 1);
+        let key3 = compute_blob_cache_key(b"def c(): pass", 2, EXTRACTOR_SCHEMA_VERSION, 1);
         let gens3 = append_relocatable_blobs(tmp.path(), &[(key3, summary)], 1, &lock).unwrap();
         assert_eq!(gens3, vec![2, 3]);
         assert!(!tmp.path().join("blobs.1.pack").exists());

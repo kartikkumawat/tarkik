@@ -300,13 +300,36 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import json, os, subprocess
+          import json, os, subprocess, time
           from pathlib import Path
 
           tarkik = os.environ["TARKIK_BIN"]
           work_root = Path(os.environ["WORK_ROOT"])
           s2 = work_root / "s2"
           s3_cold = work_root / "s3_cold"
+
+          def parse_json_payload(stdout: str) -> dict:
+              for line in reversed(stdout.splitlines()):
+                  s = line.strip()
+                  if s.startswith("{") and s.endswith("}"):
+                      try:
+                          return json.loads(s)
+                      except json.JSONDecodeError:
+                          pass
+              return json.loads(stdout)
+
+          def backdate_mtimes(repo_dir: Path, delta_s: float = 5.0) -> None:
+              cutoff = time.time() - delta_s
+              for p in repo_dir.rglob("*"):
+                  if ".tarkik" in p.parts or ".git" in p.parts:
+                      continue
+                  if p.is_file():
+                      try:
+                          st = p.stat()
+                          new_mtime = min(st.st_mtime, cutoff)
+                          os.utime(p, (new_mtime, new_mtime))
+                      except OSError:
+                          pass
 
           def canonicalize_audit(repo_dir: Path) -> list:
               proc = subprocess.run(
@@ -330,7 +353,7 @@ jobs:
                   norm.append(item)
               return sorted(norm, key=lambda x: json.dumps(x, sort_keys=True))
 
-          # S2: Incremental sha_a -> sha_b
+          # S2 (part 1): Cold(sha_a) -> Incremental(sha_b)
           subprocess.run([tarkik, str(s2), "--persist"], check=True)
           cur_a = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
 
@@ -338,8 +361,10 @@ jobs:
           subprocess.run([tarkik, str(s2), "--persist"], check=True)
           cur_b_inc = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
           assert cur_b_inc != cur_a or list((s2 / ".tarkik").glob("graph.*.slab")), "CURRENT did not persist on sha_b"
+          assert list((s2 / ".tarkik").glob("blobs.*.pack")), "Missing blobs.<gen>.pack after incremental sha_a->sha_b"
+          assert list((s2 / ".tarkik").glob("blobs.*.idx")), "Missing blobs.<gen>.idx after incremental sha_a->sha_b"
 
-          # S3: Cold(B) oracle
+          # S3: Cold(B) oracle BEFORE switching back to sha_a
           subprocess.run([tarkik, str(s3_cold), "--persist"], check=True)
           cur_b_cold = (s3_cold / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
 
@@ -349,12 +374,40 @@ jobs:
               f"Incremental(A->B) != Cold(B): {len(inc_findings)} vs {len(cold_findings)} findings"
           )
 
-          # S4: Idempotent no-op rescan on s2 (sha_b)
+          # S2 (part 2): Round-trip sha_b -> sha_a -> sha_b verifies blob_pack cache hits on 2nd visit to sha_b
+          subprocess.run(["git", "-C", str(s2), "checkout", "--force", "sha_a"], check=True)
           subprocess.run([tarkik, str(s2), "--persist"], check=True)
-          cur_b_rescan = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
-          assert json.loads(cur_b_rescan) == json.loads(cur_b_inc), "No-op rescan mutated CURRENT manifest"
+          subprocess.run(["git", "-C", str(s2), "checkout", "--force", "sha_b"], check=True)
+          rt_proc = subprocess.run(
+              [tarkik, str(s2), "--persist", "--profile", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          rt_payload = parse_json_payload(rt_proc.stdout)
+          blob_hits = rt_payload.get("blob_cache_hits", 0)
+          assert blob_hits > 0, f"Expected blob_cache_hits > 0 on 2nd visit to sha_b, got {rt_payload}"
 
-          print(f"S2/S3/S4 PASS: findings={len(cold_findings)}, cold_manifest_len={len(cur_b_cold)}")
+          # S4: Backdate file mtimes by 5s, baseline scan once, then assert clean no-op rescan has blake3_rehashes == 0
+          backdate_mtimes(s2, delta_s=5.0)
+          subprocess.run([tarkik, str(s2), "--persist"], check=True)
+          cur_before_s4 = json.loads((s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8"))
+          s4_proc = subprocess.run(
+              [tarkik, str(s2), "--persist", "--profile", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          s4_payload = parse_json_payload(s4_proc.stdout)
+          assert s4_payload.get("blake3_rehashes") == 0, f"Expected blake3_rehashes == 0 in S4, got {s4_payload}"
+          assert s4_payload.get("files_parsed") == 0, f"Expected files_parsed == 0 in S4, got {s4_payload}"
+          cur_after_s4 = json.loads((s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8"))
+          for stable_k in ("rev", "graph_blake3", "search_blake3", "blob_gens"):
+              assert cur_after_s4.get(stable_k) == cur_before_s4.get(stable_k), (
+                  f"S4 mutated CURRENT.{stable_k}: {cur_before_s4.get(stable_k)} -> {cur_after_s4.get(stable_k)}"
+              )
+
+          print(f"S2/S3/S4 PASS: findings={len(cold_findings)}, blob_hits={blob_hits}, cold_manifest_len={len(cur_b_cold)}")
           PY
 
       - name: "S5: Known FST symbols, --full-text, audit, impact, explorer, and mcp smoke"

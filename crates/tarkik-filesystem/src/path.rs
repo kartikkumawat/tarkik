@@ -90,7 +90,8 @@ pub fn is_safe_relative_path(path: &Path) -> bool {
     true
 }
 
-/// Normalizes path slashes to forward slashes for consistent cross-platform keys.
+/// Normalizes path slashes to forward slashes on Windows (where `\\` is a separator)
+/// and strips any `\\?\` verbatim prefix before hashing/interning.
 #[inline]
 pub fn normalize_relative_path(repo_root: &Path, absolute_path: &Path) -> String {
     let relative = absolute_path
@@ -98,9 +99,21 @@ pub fn normalize_relative_path(repo_root: &Path, absolute_path: &Path) -> String
         .unwrap_or(absolute_path);
 
     let s = relative.to_string_lossy();
-    if s.contains('\\') {
-        s.replace('\\', "/")
-    } else {
+    #[cfg(windows)]
+    {
+        let stripped = s
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| s.strip_prefix(r"\\?\"))
+            .unwrap_or(&s);
+        if stripped.contains('\\') {
+            stripped.replace('\\', "/")
+        } else {
+            stripped.to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // Backslash is a valid filename byte on Unix; do not mutate it.
         s.into_owned()
     }
 }
