@@ -13,6 +13,7 @@ tarkik-core = { workspace = true }
 tarkik-filesystem = { workspace = true }
 tarkik-language = { workspace = true }
 thiserror = { workspace = true }
+serde = { workspace = true }
 tree-sitter = { workspace = true }
 smallvec = { workspace = true }
 tracing = { workspace = true }

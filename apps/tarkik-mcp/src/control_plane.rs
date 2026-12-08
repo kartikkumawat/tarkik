@@ -8,6 +8,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -521,6 +522,9 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
     let dep_guard_report =
         tarkik_analyzer::evaluate_manifest_diff(&state.root_path, &modified_files, None);
 
+    // Order 1 (v0.4): Advisory-only lazy intra-procedural CFG plan verification (`verify_plan`)
+    let verify_plan_warnings = collect_verify_plan_warnings(&state.root_path, &modified_files);
+
     let mut modified_symbols: Vec<SymbolId> = Vec::new();
     let mut file_paths_by_id: HashMap<u32, String> = HashMap::new();
     for f in &state.summary.files {
@@ -620,6 +624,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "security_findings": security_findings,
             "config_parity_findings": parity_findings,
             "dep_guard": dep_guard_report,
+            "verify_plan_warnings": verify_plan_warnings,
             "dynamic_unknown_warnings": dynamic_unknown_warnings,
             "checks_stale": checks_stale,
             "review_pack": pack,
@@ -642,6 +647,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "security_findings": security_findings,
         "config_parity_findings": parity_findings,
         "dep_guard": dep_guard_report,
+        "verify_plan_warnings": verify_plan_warnings,
         "dynamic_unknown_warnings": dynamic_unknown_warnings,
         "checks_stale": checks_stale,
         "p2p_regression_tests": p2p_tests,
@@ -746,4 +752,53 @@ pub fn handle_export_handoff(state: &McpState, args: &Value) -> Result<CallToolR
         "untested_modified_symbols": untested_symbols,
         "untested_symbols_omitted": omitted_untested,
     }))?)
+}
+
+fn collect_verify_plan_warnings(repo_root: &Path, modified_files: &[String]) -> Vec<Value> {
+    let mut warnings = Vec::new();
+    for rel in modified_files {
+        let Some(lang) = tarkik_language::SupportedLanguage::from_path(Path::new(rel)) else {
+            continue;
+        };
+        let Ok(full) = validate_workspace_path(repo_root, rel, AccessMode::Read) else {
+            continue;
+        };
+        let Ok(after_bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        let Ok(after_cfgs) = tarkik_parser::extract_function_cfgs(lang, &after_bytes) else {
+            // UnsupportedLanguage (e.g. TS/JS in v0.4) -> skip silently
+            continue;
+        };
+        let git_out = std::process::Command::new("git")
+            .args([
+                "-C",
+                &repo_root.to_string_lossy(),
+                "show",
+                &format!("HEAD:{rel}"),
+            ])
+            .output();
+        let Ok(out) = git_out else {
+            continue;
+        };
+        if !out.status.success() {
+            // New untracked file -> skip diff_cfgs
+            continue;
+        }
+        let Ok(before_cfgs) = tarkik_parser::extract_function_cfgs(lang, &out.stdout) else {
+            continue;
+        };
+        for delta in tarkik_parser::diff_cfgs(&before_cfgs, &after_cfgs, &[]) {
+            if let Some(msg) = delta.advisory_message {
+                warnings.push(json!({
+                    "file": rel,
+                    "enclosing_type": delta.key.enclosing_type,
+                    "function": delta.key.fn_name,
+                    "markers": delta.markers,
+                    "message": msg,
+                }));
+            }
+        }
+    }
+    warnings
 }

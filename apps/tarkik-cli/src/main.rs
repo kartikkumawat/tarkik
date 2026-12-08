@@ -50,6 +50,11 @@ enum CliAction {
         min_severity: Option<DiagnosticSeverity>,
         online: bool,
     },
+    Flow {
+        target: String,
+        target_dir: Option<PathBuf>,
+        json: bool,
+    },
     ReviewPack {
         target_dir: Option<PathBuf>,
         diff_range: String,
@@ -654,6 +659,33 @@ where
         }
     }
 
+    if iter.peek().map(String::as_str) == Some("flow") {
+        let _ = iter.next();
+        let mut target: Option<String> = None;
+        let mut target_dir: Option<PathBuf> = None;
+        let mut json = false;
+        for arg in iter {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(CliAction::Help),
+                "-V" | "--version" => return Ok(CliAction::Version),
+                "--json" => json = true,
+                _ if arg.starts_with('-') => {
+                    bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                }
+                _ if target.is_none() => target = Some(arg),
+                _ if target_dir.is_none() => target_dir = Some(PathBuf::from(arg)),
+                _ => bail!("Unexpected argument '{arg}'. Run 'tarkik --help' for usage."),
+            }
+        }
+        let target =
+            target.ok_or_else(|| anyhow::anyhow!("Missing <FILE_OR_SYMBOL> for 'tarkik flow'."))?;
+        return Ok(CliAction::Flow {
+            target,
+            target_dir,
+            json,
+        });
+    }
+
     if iter.peek().map(String::as_str) == Some("audit")
         || iter.peek().map(String::as_str) == Some("analyze")
     {
@@ -1177,6 +1209,73 @@ fn check_public_registries_online(report: &tarkik_analyzer::DepGuardReport) -> V
     warnings
 }
 
+fn run_flow(target: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
+    let target_dir = resolve_target_dir(target_dir_opt)?;
+    let direct_path = if Path::new(target).is_absolute() {
+        PathBuf::from(target)
+    } else {
+        target_dir.join(target)
+    };
+
+    let mut matched_cfgs = Vec::new();
+    if direct_path.is_file() {
+        let lang = tarkik_language::SupportedLanguage::from_path(&direct_path)
+            .ok_or_else(|| anyhow::anyhow!("Unsupported file type for CFG flow: {target}"))?;
+        let bytes = fs::read(&direct_path)?;
+        matched_cfgs = tarkik_parser::extract_function_cfgs(lang, &bytes)?;
+    } else {
+        let entries =
+            tarkik_filesystem::RepositoryScanner::new().scan_metadata_only(&target_dir)?;
+        for entry in entries {
+            let Some(lang) = tarkik_language::SupportedLanguage::from_path(&entry.absolute_path)
+            else {
+                continue;
+            };
+            if let Ok(bytes) = fs::read(&entry.absolute_path) {
+                if let Ok(cfgs) = tarkik_parser::extract_function_cfgs(lang, &bytes) {
+                    for cfg in cfgs {
+                        let q = match &cfg.key.enclosing_type {
+                            Some(t) => format!("{t}::{}", cfg.key.fn_name),
+                            None => cfg.key.fn_name.clone(),
+                        };
+                        if cfg.key.fn_name == target || q == target {
+                            matched_cfgs.push(cfg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&matched_cfgs)?);
+    } else {
+        println!(
+            "CFG Flow Analysis ({}): {} function(s) extracted",
+            target,
+            matched_cfgs.len()
+        );
+        for cfg in &matched_cfgs {
+            let qual = match &cfg.key.enclosing_type {
+                Some(t) => format!("{t}::{}", cfg.key.fn_name),
+                None => cfg.key.fn_name.clone(),
+            };
+            println!(
+                " - {} [lines {}-{}]: {} nodes, {} edges (branches={}, loops={}, err_exits={})",
+                qual,
+                cfg.key.start_line,
+                cfg.key.end_line,
+                cfg.nodes.len(),
+                cfg.edges.len(),
+                cfg.branch_count(),
+                cfg.loop_count(),
+                cfg.normalized_error_exit_count(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn parse_iso8601_epoch(s: &str) -> Option<u64> {
     let trimmed = s.trim();
     if trimmed.len() < 19 {
@@ -1661,6 +1760,11 @@ fn main() -> Result<()> {
             min_severity,
             online,
         } => run_audit(target_dir, json, no_tests, min_severity, online),
+        CliAction::Flow {
+            target,
+            target_dir,
+            json,
+        } => run_flow(&target, target_dir, json),
         CliAction::ReviewPack {
             target_dir,
             diff_range,

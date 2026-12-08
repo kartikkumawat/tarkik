@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 
 pub mod arena_pool;
+pub mod cfg;
 pub mod cst_walker;
 pub mod declaration;
 pub mod error;
@@ -21,6 +22,10 @@ pub mod traversal;
 
 pub use arena_pool::{
     ConsumerStrId, ConsumerStringTable, LocalStrId, OwnedArenaPool, WorkerScratch,
+};
+pub use cfg::{
+    diff_cfgs, extract_function_cfgs, CfgDelta, CfgEdge, CfgEdgeKind, CfgNode, CfgNodeKind,
+    FunctionCfg, FunctionKey,
 };
 pub use cst_walker::{
     safe_utf8_text, walk_cst_cursor, CstWalkOutput, KindTag, LanguageKindTable, PreResolvedFields,
