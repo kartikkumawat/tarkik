@@ -25,6 +25,7 @@ pub mod engine;
 pub mod rules;
 pub mod security_rules;
 pub mod sql_analyzer;
+pub mod symbol_occ;
 pub mod types;
 pub mod visitor;
 
@@ -50,5 +51,10 @@ pub use security_rules::{scan_security_rules, SecurityFinding, SecuritySeverity}
 pub use sql_analyzer::{
     DdlCatalog, IndexDef, SqlAnalyzer, SqlCallGraph, SqlFinding, SqlSeverity, TableSchema,
     SQL_TOUCHES_KIND_BITS,
+};
+pub use symbol_occ::{
+    extract_symbol_occ_digests, extract_symbol_occ_digests_with_language,
+    extract_symbol_occ_digests_with_registry, verify_symbol_preconditions, with_edit_lock,
+    OccVerificationOutcome, SymbolOccDigest, SymbolOccPrecondition,
 };
 pub use types::{AnalysisReport, DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};

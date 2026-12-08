@@ -941,6 +941,9 @@ where
         let mut target_dir: Option<PathBuf> = None;
         let mut tests_only = false;
         let mut json = false;
+        let mut persist = false;
+        let mut no_fts = false;
+        let mut full_text = false;
         for arg in iter.by_ref() {
             if matches!(arg.as_str(), "-h" | "--help") {
                 return Ok(CliAction::Help);
@@ -954,6 +957,18 @@ where
             }
             if arg == "--json" {
                 json = true;
+                continue;
+            }
+            if arg == "--persist" {
+                persist = true;
+                continue;
+            }
+            if arg == "--no-fts" {
+                no_fts = true;
+                continue;
+            }
+            if arg == "--full-text" {
+                full_text = true;
                 continue;
             }
             if arg.starts_with('-') {
@@ -980,10 +995,10 @@ where
         return Ok(CliAction::Run {
             target_dir,
             impact_target: Some(target),
-            persist: false,
+            persist,
             storage_quota_mb: None,
-            no_fts: false,
-            full_text: false,
+            no_fts,
+            full_text,
             json,
         });
     }
@@ -1724,7 +1739,7 @@ fn run_pack(
         Vec::new()
     };
 
-    let ranked = tarkik_context::rank_graph_ppr(
+    let mut ranked = tarkik_context::rank_graph_ppr(
         &graph,
         pipeline.interner(),
         &file_paths,
@@ -1746,6 +1761,35 @@ fn run_pack(
         let full = root.join(&rel);
         if let Ok(text) = fs::read_to_string(&full) {
             source_files.insert(rel, text);
+        }
+    }
+
+    // Populate symbol_occ_hash lazily strictly for Hop 0 target anchors
+    if ranked.iter().any(|n| n.hop == 0) {
+        let occ_reg = LanguageRegistry::new();
+        let mut digest_cache: HashMap<String, Vec<tarkik_analyzer::SymbolOccDigest>> =
+            HashMap::new();
+        for node in ranked.iter_mut().filter(|n| n.hop == 0) {
+            if !digest_cache.contains_key(&node.rel_path) {
+                let d = source_files
+                    .get(&node.rel_path)
+                    .and_then(|s| {
+                        tarkik_analyzer::extract_symbol_occ_digests_with_registry(
+                            &occ_reg,
+                            Path::new(&node.rel_path),
+                            s.as_bytes(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                digest_cache.insert(node.rel_path.clone(), d);
+            }
+            if let Some(digests) = digest_cache.get(&node.rel_path) {
+                node.symbol_occ_hash = digests
+                    .iter()
+                    .find(|d| d.qualified_name == node.qualified_name || d.symbol_name == node.name)
+                    .map(|d| d.blake3_16.clone());
+            }
         }
     }
 
@@ -4544,6 +4588,39 @@ mod tests {
             CliAction::CheckSpec {
                 repo_dir: Some(PathBuf::from("./repo")),
                 yes: true,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "impact",
+                "FastAPI",
+                "./repo",
+                "--persist"
+            ]))
+            .unwrap(),
+            CliAction::Run {
+                target_dir: Some(PathBuf::from("./repo")),
+                impact_target: Some("FastAPI".to_string()),
+                persist: true,
+                storage_quota_mb: None,
+                no_fts: false,
+                full_text: false,
+                json: false,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "impact", "FastAPI", "./repo", "--persist"])).unwrap(),
+            CliAction::Run {
+                target_dir: Some(PathBuf::from("./repo")),
+                impact_target: Some("FastAPI".to_string()),
+                persist: true,
+                storage_quota_mb: None,
+                no_fts: false,
+                full_text: false,
+                json: false,
             }
         );
     }

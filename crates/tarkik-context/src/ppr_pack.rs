@@ -86,6 +86,9 @@ pub struct PprRankedNode {
     pub start_line: u32,
     /// End 1-based line number.
     pub end_line: u32,
+    /// Optional 16-char normalized AST BLAKE3 OCC hash (populated lazily for Hop 0 anchors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol_occ_hash: Option<String>,
 }
 
 /// Cache management mode for persistent packing sessions.
@@ -525,6 +528,7 @@ pub fn rank_subgraph_ppr(
             signature: node.signature.clone(),
             start_line: node.span.start.line,
             end_line: node.span.end.line,
+            symbol_occ_hash: None,
         });
     }
 
@@ -602,8 +606,13 @@ fn format_hop0_block(
     source: Option<&str>,
     max_lines: usize,
 ) -> String {
+    let occ_tag = node
+        .symbol_occ_hash
+        .as_deref()
+        .map(|h| format!(" occ:{h}"))
+        .unwrap_or_default();
     let mut out = format!(
-        "### {sym_handle} `{}` ({:?}, {file_handle} {}:{}-{})\n",
+        "### {sym_handle} `{}` ({:?}, {file_handle} {}:{}-{}{occ_tag})\n",
         node.qualified_name, node.kind, node.rel_path, node.start_line, node.end_line
     );
     if let Some(src) = source {
@@ -1126,6 +1135,7 @@ mod tests {
             signature: Some("pub fn solo()".to_string()),
             start_line: 1,
             end_line: 4,
+            symbol_occ_hash: None,
         }];
         let mut sources = HashMap::new();
         sources.insert(
@@ -1170,6 +1180,7 @@ mod tests {
             signature: Some("pub fn alpha()".to_string()),
             start_line: 1,
             end_line: 2,
+            symbol_occ_hash: None,
         }];
         let mut sources = HashMap::new();
         sources.insert("src/a.rs".to_string(), "pub fn alpha() {}\n".to_string());
@@ -1213,6 +1224,7 @@ mod tests {
                 signature: Some(format!("pub fn p{i}()")),
                 start_line: 1,
                 end_line: 1,
+                symbol_occ_hash: None,
             }];
             handles.push(std::thread::spawn(move || {
                 pack_context_ppr(

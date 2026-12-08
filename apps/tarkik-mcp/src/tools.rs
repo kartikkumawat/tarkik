@@ -271,6 +271,20 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Optional explicit relative file paths to verify instead of scanning working-tree changes"
+                    },
+                    "expected_symbol_hashes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file_path": { "type": "string" },
+                                "symbol_name": { "type": "string" },
+                                "expected_hash": { "type": "string" }
+                            },
+                            "required": ["file_path", "symbol_name", "expected_hash"],
+                            "additionalProperties": false
+                        },
+                        "description": "Optional stateless symbol OCC preconditions (blake3_16 or full 64-hex)"
                     }
                 },
                 "additionalProperties": false
@@ -320,7 +334,21 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                             "additionalProperties": false
                         }
                     },
-                    "refresh_read_set": { "type": "boolean" }
+                    "refresh_read_set": { "type": "boolean" },
+                    "expected_symbol_hashes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file_path": { "type": "string" },
+                                "symbol_name": { "type": "string" },
+                                "expected_hash": { "type": "string" }
+                            },
+                            "required": ["file_path", "symbol_name", "expected_hash"],
+                            "additionalProperties": false
+                        },
+                        "description": "Optional stateless symbol OCC preconditions verified under .tarkik/edit.lock"
+                    }
                 },
                 "required": ["file_path"],
                 "additionalProperties": false
@@ -452,6 +480,20 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                         "items": { "type": "string" },
                         "description": "Optional explicit relative file paths for verify_diff or export_handoff"
                     },
+                    "expected_symbol_hashes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file_path": { "type": "string" },
+                                "symbol_name": { "type": "string" },
+                                "expected_hash": { "type": "string" }
+                            },
+                            "required": ["file_path", "symbol_name", "expected_hash"],
+                            "additionalProperties": false
+                        },
+                        "description": "Optional stateless symbol OCC preconditions (mode='verify_diff')"
+                    },
                     "max_depth": { "type": "integer" }
                 },
                 "required": ["mode"],
@@ -486,7 +528,21 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                             "additionalProperties": false
                         }
                     },
-                    "refresh_read_set": { "type": "boolean" }
+                    "refresh_read_set": { "type": "boolean" },
+                    "expected_symbol_hashes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "file_path": { "type": "string" },
+                                "symbol_name": { "type": "string" },
+                                "expected_hash": { "type": "string" }
+                            },
+                            "required": ["file_path", "symbol_name", "expected_hash"],
+                            "additionalProperties": false
+                        },
+                        "description": "Optional stateless symbol OCC preconditions verified under .tarkik/edit.lock"
+                    }
                 },
                 "required": ["file_path"],
                 "additionalProperties": false
@@ -761,6 +817,9 @@ fn dispatch_compact_tool(state: &McpState, name: &str, args: &Value) -> Result<C
                     }
                     if let Some(paths) = args.get("paths") {
                         fwd.insert("paths".into(), paths.clone());
+                    }
+                    if let Some(occ) = args.get("expected_symbol_hashes") {
+                        fwd.insert("expected_symbol_hashes".into(), occ.clone());
                     }
                     handle_verify_diff(state, &Value::Object(fwd))
                 }
@@ -1090,6 +1149,18 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                     redacted_lines.push(idx + 1);
                 }
             }
+            let occ_reg = tarkik_language::LanguageRegistry::new();
+            let occ_digests = file_content
+                .as_deref()
+                .and_then(|c| {
+                    tarkik_analyzer::extract_symbol_occ_digests_with_registry(
+                        &occ_reg,
+                        &canonical,
+                        c.as_bytes(),
+                    )
+                    .ok()
+                })
+                .unwrap_or_default();
             let sym_table_ref = state.pipeline.symbol_table();
             let symbols_with_hashes: Vec<Value> = f
                 .semantic
@@ -1105,11 +1176,21 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                         let e_hash = file_lines
                             .get(el - 1)
                             .map(|l| format!("{el}:{}", line_hash_3char(l)));
+                        let name_raw = interner.resolve(rec.name).unwrap_or_default();
+                        let qname_raw = interner.resolve(rec.qualified_name).unwrap_or_default();
+                        let occ_hash = occ_digests
+                            .iter()
+                            .find(|d| {
+                                d.qualified_name == qname_raw.as_ref()
+                                    || d.symbol_name == name_raw.as_ref()
+                            })
+                            .map(|d| d.blake3_16.as_str());
                         json!({
                             "id": rec.id.as_u64(),
-                            "name": sanitize_untrusted_text(&interner.resolve(rec.name).unwrap_or_default()),
-                            "qualified_name": sanitize_untrusted_text(&interner.resolve(rec.qualified_name).unwrap_or_default()),
+                            "name": sanitize_untrusted_text(&name_raw),
+                            "qualified_name": sanitize_untrusted_text(&qname_raw),
                             "kind": rec.kind.as_str(),
+                            "symbol_occ_hash": occ_hash,
                             "span": {
                                 "start_line": sl,
                                 "end_line": el,
@@ -1248,6 +1329,7 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
         let mut from_ref: Option<String> = None;
         let mut to_ref: Option<String> = None;
         let mut source_with_hashes: Option<String> = None;
+        let mut occ_hash_opt: Option<String> = None;
         let mut redacted_lines: Vec<usize> = Vec::new();
         if let Some(f) = state
             .summary
@@ -1261,6 +1343,20 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             {
                 record_file_read(state, &f.relative_path);
                 if let Ok(content) = std::fs::read_to_string(&canonical) {
+                    let occ_reg = tarkik_language::LanguageRegistry::new();
+                    if let Ok(digests) = tarkik_analyzer::extract_symbol_occ_digests_with_registry(
+                        &occ_reg,
+                        &canonical,
+                        content.as_bytes(),
+                    ) {
+                        occ_hash_opt = digests
+                            .iter()
+                            .find(|d| {
+                                d.qualified_name == qname_str.as_ref()
+                                    || d.symbol_name == name_str.as_ref()
+                            })
+                            .map(|d| d.blake3_16.clone());
+                    }
                     let lines: Vec<&str> = content.lines().collect();
                     let sl = rec.span.start.line as usize + 1;
                     let el = rec.span.end.line as usize + 1;
@@ -1294,6 +1390,7 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             "visibility": rec.visibility.as_str(),
             "file_id": rec.file_id.as_u32(),
             "file_path": file_path_opt,
+            "symbol_occ_hash": occ_hash_opt,
             "span": {
                 "start_line": rec.span.start.line,
                 "end_line": rec.span.end.line,
@@ -1647,7 +1744,7 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
             weight: h.co_count,
         })
         .collect();
-    let ppr_ranked = if !seed_ids.is_empty() {
+    let mut ppr_ranked = if !seed_ids.is_empty() {
         rank_graph_ppr(
             &state.graph,
             state.pipeline.interner(),
@@ -1659,6 +1756,35 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
     } else {
         Vec::new()
     };
+    if ppr_ranked.iter().any(|n| n.hop == 0) {
+        let occ_reg = tarkik_language::LanguageRegistry::new();
+        let mut digest_cache: std::collections::HashMap<
+            String,
+            Vec<tarkik_analyzer::SymbolOccDigest>,
+        > = std::collections::HashMap::new();
+        for node in ppr_ranked.iter_mut().filter(|n| n.hop == 0) {
+            if !digest_cache.contains_key(&node.rel_path) {
+                let d = source_files
+                    .get(&node.rel_path)
+                    .and_then(|s| {
+                        tarkik_analyzer::extract_symbol_occ_digests_with_registry(
+                            &occ_reg,
+                            std::path::Path::new(&node.rel_path),
+                            s.as_bytes(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                digest_cache.insert(node.rel_path.clone(), d);
+            }
+            if let Some(digests) = digest_cache.get(&node.rel_path) {
+                node.symbol_occ_hash = digests
+                    .iter()
+                    .find(|d| d.qualified_name == node.qualified_name || d.symbol_name == node.name)
+                    .map(|d| d.blake3_16.clone());
+            }
+        }
+    }
     let tarkik_dir = state.root_path.join(".tarkik");
     let ppr_pack = if !ppr_ranked.is_empty() || session_id.is_some() {
         pack_context_ppr(

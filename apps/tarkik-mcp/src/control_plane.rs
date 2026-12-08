@@ -157,8 +157,35 @@ struct EditHunk {
     replacement: String,
 }
 
-/// Applies `edit_lines` with `STORM` read-set validation, 3-char line hashes,
-/// CRLF/LF preservation, bottom-up multi-hunks, and atomic write.
+fn parse_occ_preconditions(args: &Value) -> Vec<tarkik_analyzer::SymbolOccPrecondition> {
+    let mut out = Vec::new();
+    let Some(arr) = args
+        .get("expected_symbol_hashes")
+        .and_then(|v| v.as_array())
+    else {
+        return out;
+    };
+    for item in arr {
+        let Some(fp) = item.get("file_path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(sym) = item.get("symbol_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(hash) = item.get("expected_hash").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        out.push(tarkik_analyzer::SymbolOccPrecondition {
+            file_path: fp.to_string(),
+            symbol_name: sym.to_string(),
+            expected_hash: hash.to_string(),
+        });
+    }
+    out
+}
+
+/// Applies `edit_lines` with `STORM` read-set validation, atomic `.tarkik/edit.lock` OCC
+/// precondition verification, 3-char line hashes, CRLF/LF preservation, and atomic write.
 pub fn handle_edit_lines(state: &McpState, args: &Value) -> Result<CallToolResult> {
     if !state.allow_writes {
         return Ok(CallToolResult::error(
@@ -186,207 +213,239 @@ pub fn handle_edit_lines(state: &McpState, args: &Value) -> Result<CallToolResul
         )));
     }
 
-    // 1. STORM Read-Set Validation (scoped to 2-hop graph-reachable or last 5 read calls)
-    if refresh_read_set {
-        state.read_set.lock().clear();
-    } else {
-        let reachable = collect_2hop_graph_files(state, &file_path);
-        let stale =
-            state
-                .read_set
-                .lock()
-                .find_stale_dependencies(&state.root_path, &file_path, &reachable);
-        if !stale.is_empty() {
-            let failures = state
-                .consecutive_hard_failures
-                .fetch_add(1, Ordering::Relaxed)
-                + 1;
-            let escalate = failures >= state.policy.max_consecutive_hard_failures;
-            return Ok(CallToolResult::json(&json!({
-                "applied": false,
-                "error": "STORM stale-read rejection: a dependency in read_set was modified externally.",
-                "stale_dependencies": stale.iter().map(|(p, e, a)| json!({
-                    "file_path": p,
-                    "expected_hash": e,
-                    "actual_hash": a,
-                })).collect::<Vec<_>>(),
-                "hint": "Re-read the stale dependencies or pass refresh_read_set: true after reviewing them.",
-                "requires_human_checkpoint": escalate,
-                "consecutive_hard_failures": failures,
-            }))?);
-        }
-    }
-
-    // 2. Read raw bytes, detect line ending & trailing newline
-    let raw_bytes = std::fs::read(&canonical)?;
-    let actual_file_hash = blake3::hash(&raw_bytes).to_hex().to_string();
-    if let Some(expected_hash) = args.get("expected_hash").and_then(|v| v.as_str()) {
-        if !actual_file_hash.starts_with(expected_hash) {
-            let failures = state
-                .consecutive_hard_failures
-                .fetch_add(1, Ordering::Relaxed)
-                + 1;
-            return Ok(CallToolResult::json(&json!({
-                "applied": false,
-                "error": format!("Target file '{file_path}' hash mismatch (expected {expected_hash}, actual {}).", &actual_file_hash[..16]),
-                "requires_human_checkpoint": failures >= state.policy.max_consecutive_hard_failures,
-                "consecutive_hard_failures": failures,
-            }))?);
-        }
-    }
-
-    let text = String::from_utf8(raw_bytes)
-        .map_err(|_| anyhow::anyhow!("File '{file_path}' is not valid UTF-8"))?;
-    let line_ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let had_trailing_newline = text.ends_with('\n');
-    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
-
-    // 3. Parse & validate hunks (single hunk shorthand or hunks array)
-    let raw_hunks: Vec<&Value> = if let Some(arr) = args.get("hunks").and_then(|v| v.as_array()) {
-        arr.iter().collect()
-    } else {
-        vec![args]
-    };
-    if raw_hunks.is_empty() {
-        return Ok(CallToolResult::error("No edit hunks provided."));
-    }
-
-    let mut hunks = Vec::with_capacity(raw_hunks.len());
-    for h in raw_hunks {
-        let from_str = h.get("from").and_then(|v| v.as_str()).unwrap_or_default();
-        let to_str = h.get("to").and_then(|v| v.as_str()).unwrap_or(from_str);
-        let replacement = h
-            .get("replacement")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing 'replacement' string in edit hunk"))?;
-
-        let Some((start_line, start_hash)) = parse_line_ref(from_str) else {
-            return Ok(CallToolResult::error(format!(
-                "Invalid 'from' line-hash reference '{from_str}'. Expected '<line>:<3-char-hash>'."
-            )));
-        };
-        let Some((end_line, end_hash)) = parse_line_ref(to_str) else {
-            return Ok(CallToolResult::error(format!(
-                "Invalid 'to' line-hash reference '{to_str}'. Expected '<line>:<3-char-hash>'."
-            )));
-        };
-        if start_line > end_line || end_line > lines.len() {
-            return Ok(CallToolResult::error(format!(
-                "Line range {start_line}..={end_line} is out of bounds (file has {} lines).",
-                lines.len()
-            )));
-        }
-
-        let actual_start_hash = line_hash_3char(&lines[start_line - 1]);
-        let actual_end_hash = line_hash_3char(&lines[end_line - 1]);
-        if actual_start_hash != start_hash || actual_end_hash != end_hash {
-            let failures = state
-                .consecutive_hard_failures
-                .fetch_add(1, Ordering::Relaxed)
-                + 1;
-            return Ok(CallToolResult::json(&json!({
-                "applied": false,
-                "error": format!(
-                    "Line-hash mismatch in '{file_path}': expected {start_line}:{start_hash}..{end_line}:{end_hash}, actual {start_line}:{actual_start_hash}..{end_line}:{actual_end_hash}."
-                ),
-                "requires_human_checkpoint": failures >= state.policy.max_consecutive_hard_failures,
-                "consecutive_hard_failures": failures,
-            }))?);
-        }
-
-        if replacement.contains("[REDACTED]") {
-            let orig_had_redacted = lines[(start_line - 1)..end_line]
-                .iter()
-                .any(|l| l.contains("[REDACTED]"));
-            if !orig_had_redacted {
+    let occ_preconditions = parse_occ_preconditions(args);
+    let tarkik_dir = state.root_path.join(".tarkik");
+    tarkik_analyzer::with_edit_lock(&tarkik_dir, || {
+        // 0. Stateless Symbol OCC Precondition check under .tarkik/edit.lock (TOCTOU-safe)
+        if !occ_preconditions.is_empty() {
+            let registry = tarkik_language::LanguageRegistry::new();
+            let outcomes = tarkik_analyzer::verify_symbol_preconditions(
+                &state.root_path,
+                &registry,
+                &occ_preconditions,
+            );
+            let conflicts: Vec<tarkik_analyzer::OccVerificationOutcome> = outcomes
+                .into_iter()
+                .filter(|o| !matches!(o, tarkik_analyzer::OccVerificationOutcome::Matched))
+                .collect();
+            if !conflicts.is_empty() {
+                let failures = state
+                    .consecutive_hard_failures
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
                 return Ok(CallToolResult::json(&json!({
                     "applied": false,
-                    "error": "Rejected replacement containing literal '[REDACTED]' because '[REDACTED]' did not exist in the original disk line(s).",
+                    "error": "Symbol OCC precondition mismatch or unresolved target.",
+                    "occ_conflicts": conflicts,
+                    "requires_human_checkpoint": failures >= state.policy.max_consecutive_hard_failures,
+                    "consecutive_hard_failures": failures,
                 }))?);
             }
         }
 
-        hunks.push(EditHunk {
-            start_line,
-            end_line,
-            replacement: replacement.to_string(),
-        });
-    }
-
-    // Validate non-overlapping and sort bottom-up (highest start_line first)
-    hunks.sort_by_key(|h| h.start_line);
-    for w in hunks.windows(2) {
-        if w[0].end_line >= w[1].start_line {
-            return Ok(CallToolResult::error(format!(
-                "Overlapping hunks detected: {}..={} overlaps {}..={}.",
-                w[0].start_line, w[0].end_line, w[1].start_line, w[1].end_line
-            )));
-        }
-    }
-    hunks.reverse();
-
-    for hunk in hunks {
-        let rep_lines: Vec<String> = if hunk.replacement.is_empty() {
-            Vec::new()
+        // 1. STORM Read-Set Validation (scoped to 2-hop graph-reachable or last 5 read calls)
+        if refresh_read_set {
+            state.read_set.lock().clear();
         } else {
-            hunk.replacement.lines().map(ToString::to_string).collect()
+            let reachable = collect_2hop_graph_files(state, &file_path);
+            let stale = state.read_set.lock().find_stale_dependencies(
+                &state.root_path,
+                &file_path,
+                &reachable,
+            );
+            if !stale.is_empty() {
+                let failures = state
+                    .consecutive_hard_failures
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                let escalate = failures >= state.policy.max_consecutive_hard_failures;
+                return Ok(CallToolResult::json(&json!({
+                    "applied": false,
+                    "error": "STORM stale-read rejection: a dependency in read_set was modified externally.",
+                    "stale_dependencies": stale.iter().map(|(p, e, a)| json!({
+                        "file_path": p,
+                        "expected_hash": e,
+                        "actual_hash": a,
+                    })).collect::<Vec<_>>(),
+                    "hint": "Re-read the stale dependencies or pass refresh_read_set: true after reviewing them.",
+                    "requires_human_checkpoint": escalate,
+                    "consecutive_hard_failures": failures,
+                }))?);
+            }
+        }
+
+        // 2. Read raw bytes, detect line ending & trailing newline
+        let raw_bytes = std::fs::read(&canonical)?;
+        let actual_file_hash = blake3::hash(&raw_bytes).to_hex().to_string();
+        if let Some(expected_hash) = args.get("expected_hash").and_then(|v| v.as_str()) {
+            if !actual_file_hash.starts_with(expected_hash) {
+                let failures = state
+                    .consecutive_hard_failures
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                return Ok(CallToolResult::json(&json!({
+                    "applied": false,
+                    "error": format!("Target file '{file_path}' hash mismatch (expected {expected_hash}, actual {}).", &actual_file_hash[..16]),
+                    "requires_human_checkpoint": failures >= state.policy.max_consecutive_hard_failures,
+                    "consecutive_hard_failures": failures,
+                }))?);
+            }
+        }
+
+        let text = String::from_utf8(raw_bytes)
+            .map_err(|_| anyhow::anyhow!("File '{file_path}' is not valid UTF-8"))?;
+        let line_ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let had_trailing_newline = text.ends_with('\n');
+        let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+
+        // 3. Parse & validate hunks (single hunk shorthand or hunks array)
+        let raw_hunks: Vec<&Value> = if let Some(arr) = args.get("hunks").and_then(|v| v.as_array())
+        {
+            arr.iter().collect()
+        } else {
+            vec![args]
         };
-        lines.splice((hunk.start_line - 1)..hunk.end_line, rep_lines);
-    }
-
-    let mut new_content = lines.join(line_ending);
-    if had_trailing_newline && !new_content.is_empty() {
-        new_content.push_str(line_ending);
-    }
-
-    // 4. Atomic temp -> sync_all -> rename
-    let parent = canonical.parent().unwrap_or(&state.root_path);
-    let tmp_path = parent.join(format!(
-        ".tarkik_edit_{}_{}.tmp",
-        std::process::id(),
-        canonical
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file")
-    ));
-    {
-        let mut f = std::fs::File::create(&tmp_path)?;
-        f.write_all(new_content.as_bytes())?;
-        f.sync_all()?;
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, &canonical) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e.into());
-    }
-
-    // 5. Update session read_set + ConfigParityIndex synchronously so verify_diff sees fresh state
-    let new_hash_bytes = *blake3::hash(new_content.as_bytes()).as_bytes();
-    let new_hash_hex = blake3::Hash::from_bytes(new_hash_bytes)
-        .to_hex()
-        .to_string();
-    state
-        .read_set
-        .lock()
-        .update_after_write(&file_path, new_hash_bytes);
-
-    {
-        let mut parity = state.config_parity.lock();
-        if is_config_manifest_path(&file_path) {
-            parity.ingest_manifest(&file_path, &new_content);
-        } else {
-            parity.ingest_source(&file_path, &new_content);
+        if raw_hunks.is_empty() {
+            return Ok(CallToolResult::error("No edit hunks provided."));
         }
-    }
 
-    state.consecutive_hard_failures.store(0, Ordering::Relaxed);
+        let mut hunks = Vec::with_capacity(raw_hunks.len());
+        for h in raw_hunks {
+            let from_str = h.get("from").and_then(|v| v.as_str()).unwrap_or_default();
+            let to_str = h.get("to").and_then(|v| v.as_str()).unwrap_or(from_str);
+            let replacement = h
+                .get("replacement")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("Missing 'replacement' string in edit hunk"))?;
 
-    Ok(CallToolResult::json(&json!({
-        "applied": true,
-        "file_path": file_path,
-        "new_content_hash": new_hash_hex,
-        "line_ending": if line_ending == "\r\n" { "CRLF" } else { "LF" },
-        "total_lines": lines.len(),
-    }))?)
+            let Some((start_line, start_hash)) = parse_line_ref(from_str) else {
+                return Ok(CallToolResult::error(format!(
+                "Invalid 'from' line-hash reference '{from_str}'. Expected '<line>:<3-char-hash>'."
+            )));
+            };
+            let Some((end_line, end_hash)) = parse_line_ref(to_str) else {
+                return Ok(CallToolResult::error(format!(
+                    "Invalid 'to' line-hash reference '{to_str}'. Expected '<line>:<3-char-hash>'."
+                )));
+            };
+            if start_line > end_line || end_line > lines.len() {
+                return Ok(CallToolResult::error(format!(
+                    "Line range {start_line}..={end_line} is out of bounds (file has {} lines).",
+                    lines.len()
+                )));
+            }
+
+            let actual_start_hash = line_hash_3char(&lines[start_line - 1]);
+            let actual_end_hash = line_hash_3char(&lines[end_line - 1]);
+            if actual_start_hash != start_hash || actual_end_hash != end_hash {
+                let failures = state
+                    .consecutive_hard_failures
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                return Ok(CallToolResult::json(&json!({
+                    "applied": false,
+                    "error": format!(
+                        "Line-hash mismatch in '{file_path}': expected {start_line}:{start_hash}..{end_line}:{end_hash}, actual {start_line}:{actual_start_hash}..{end_line}:{actual_end_hash}."
+                    ),
+                    "requires_human_checkpoint": failures >= state.policy.max_consecutive_hard_failures,
+                    "consecutive_hard_failures": failures,
+                }))?);
+            }
+
+            if replacement.contains("[REDACTED]") {
+                let orig_had_redacted = lines[(start_line - 1)..end_line]
+                    .iter()
+                    .any(|l| l.contains("[REDACTED]"));
+                if !orig_had_redacted {
+                    return Ok(CallToolResult::json(&json!({
+                        "applied": false,
+                        "error": "Rejected replacement containing literal '[REDACTED]' because '[REDACTED]' did not exist in the original disk line(s).",
+                    }))?);
+                }
+            }
+
+            hunks.push(EditHunk {
+                start_line,
+                end_line,
+                replacement: replacement.to_string(),
+            });
+        }
+
+        // Validate non-overlapping and sort bottom-up (highest start_line first)
+        hunks.sort_by_key(|h| h.start_line);
+        for w in hunks.windows(2) {
+            if w[0].end_line >= w[1].start_line {
+                return Ok(CallToolResult::error(format!(
+                    "Overlapping hunks detected: {}..={} overlaps {}..={}.",
+                    w[0].start_line, w[0].end_line, w[1].start_line, w[1].end_line
+                )));
+            }
+        }
+        hunks.reverse();
+
+        for hunk in hunks {
+            let rep_lines: Vec<String> = if hunk.replacement.is_empty() {
+                Vec::new()
+            } else {
+                hunk.replacement.lines().map(ToString::to_string).collect()
+            };
+            lines.splice((hunk.start_line - 1)..hunk.end_line, rep_lines);
+        }
+
+        let mut new_content = lines.join(line_ending);
+        if had_trailing_newline && !new_content.is_empty() {
+            new_content.push_str(line_ending);
+        }
+
+        // 4. Atomic temp -> sync_all -> rename
+        let parent = canonical.parent().unwrap_or(&state.root_path);
+        let tmp_path = parent.join(format!(
+            ".tarkik_edit_{}_{}.tmp",
+            std::process::id(),
+            canonical
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+        ));
+        {
+            let mut f = std::fs::File::create(&tmp_path)?;
+            f.write_all(new_content.as_bytes())?;
+            f.sync_all()?;
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, &canonical) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e.into());
+        }
+
+        // 5. Update session read_set + ConfigParityIndex synchronously so verify_diff sees fresh state
+        let new_hash_bytes = *blake3::hash(new_content.as_bytes()).as_bytes();
+        let new_hash_hex = blake3::Hash::from_bytes(new_hash_bytes)
+            .to_hex()
+            .to_string();
+        state
+            .read_set
+            .lock()
+            .update_after_write(&file_path, new_hash_bytes);
+
+        {
+            let mut parity = state.config_parity.lock();
+            if is_config_manifest_path(&file_path) {
+                parity.ingest_manifest(&file_path, &new_content);
+            } else {
+                parity.ingest_source(&file_path, &new_content);
+            }
+        }
+
+        state.consecutive_hard_failures.store(0, Ordering::Relaxed);
+
+        Ok(CallToolResult::json(&json!({
+            "applied": true,
+            "file_path": file_path,
+            "new_content_hash": new_hash_hex,
+            "line_ending": if line_ending == "\r\n" { "CRLF" } else { "LF" },
+            "total_lines": lines.len(),
+        }))?)
+    })
 }
 
 /// Computes working-tree modified files in-process by comparing disk BLAKE3 against SQLite `files`.
@@ -569,12 +628,26 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         .filter(|c| !modified_set.contains(c))
         .collect();
 
+    // Order 2 (v0.5): Stateless Symbol OCC verification on explicit expected_symbol_hashes
+    let occ_preconditions = parse_occ_preconditions(args);
+    let occ_conflicts: Vec<tarkik_analyzer::OccVerificationOutcome> =
+        if occ_preconditions.is_empty() {
+            Vec::new()
+        } else {
+            let reg = tarkik_language::LanguageRegistry::new();
+            tarkik_analyzer::verify_symbol_preconditions(&state.root_path, &reg, &occ_preconditions)
+                .into_iter()
+                .filter(|o| !matches!(o, tarkik_analyzer::OccVerificationOutcome::Matched))
+                .collect()
+        };
+
     let hard_errors = security_findings
         .iter()
         .filter(|f| f.severity == SecuritySeverity::Error)
         .count()
         + parity_findings.len()
-        + dep_guard_report.blocked_count;
+        + dep_guard_report.blocked_count
+        + occ_conflicts.len();
 
     let consecutive = if hard_errors > 0 {
         state
@@ -642,6 +715,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "security_findings": security_findings,
             "config_parity_findings": parity_findings,
             "dep_guard": dep_guard_report,
+            "occ_conflicts": occ_conflicts,
             "verify_plan_warnings": verify_plan_warnings,
             "clone_warnings": clone_warnings,
             "context_lint_warnings": context_lint_warnings,
@@ -667,6 +741,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "security_findings": security_findings,
         "config_parity_findings": parity_findings,
         "dep_guard": dep_guard_report,
+        "occ_conflicts": occ_conflicts,
         "verify_plan_warnings": verify_plan_warnings,
         "clone_warnings": clone_warnings,
         "context_lint_warnings": context_lint_warnings,
@@ -836,4 +911,68 @@ fn collect_verify_plan_warnings(repo_root: &Path, modified_files: &[String]) -> 
         }
     }
     warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_concurrent_edit_lines_occ_serialized_under_edit_lock() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let initial = "pub fn compute(x: i32) -> i32 {\n    x + 1\n}\n";
+        std::fs::write(src.join("lib.rs"), initial).unwrap();
+
+        let state =
+            Arc::new(McpState::initialize_with_options(dir.path(), None, None, true).unwrap());
+
+        let digests = tarkik_analyzer::extract_symbol_occ_digests(
+            tarkik_language::SupportedLanguage::Rust,
+            initial.as_bytes(),
+        )
+        .unwrap();
+        let occ_hash = digests[0].blake3_16.clone();
+        let h_line2 = format!("2:{}", line_hash_3char("    x + 1"));
+
+        // Two agents read the same state concurrently and race to patch line 2 with the same OCC precondition.
+        let mut handles = Vec::new();
+        for new_val in ["    x + 10", "    x + 20"] {
+            let st = Arc::clone(&state);
+            let l2 = h_line2.clone();
+            let oh = occ_hash.clone();
+            handles.push(std::thread::spawn(move || {
+                let res = handle_edit_lines(
+                    &st,
+                    &json!({
+                        "file_path": "src/lib.rs",
+                        "from": l2,
+                        "replacement": new_val,
+                        "expected_symbol_hashes": [{
+                            "file_path": "src/lib.rs",
+                            "symbol_name": "compute",
+                            "expected_hash": oh,
+                        }]
+                    }),
+                )
+                .unwrap();
+                let crate::types::ContentItem::Text { text } = &res.content[0];
+                let parsed: Value = serde_json::from_str(text).unwrap();
+                parsed
+                    .get("applied")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            }));
+        }
+
+        let results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let ok_count = results.iter().filter(|&&b| b).count();
+        assert_eq!(
+            ok_count, 1,
+            "exactly one concurrent edit must apply while the second rejects cleanly under .tarkik/edit.lock"
+        );
+    }
 }
