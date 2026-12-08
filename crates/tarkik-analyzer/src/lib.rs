@@ -18,6 +18,7 @@
 //! 11. **Slow Functions:** Highlights high-complexity monolithic functions and recursive cycles.
 //! 12. **Large Binary:** Flags heavy monomorphization bloat across generic functions.
 
+pub mod clone_gate;
 pub mod dep_guard;
 pub mod engine;
 pub mod rules;
@@ -27,6 +28,13 @@ pub mod types;
 pub mod visitor;
 
 // Re-exports
+pub use clone_gate::{
+    evaluate_clone_gate, exact_minhash_jaccard, extract_file_clone_entries, find_reusable,
+    load_clones_cache, sync_clones_cache_for_workspace, CachedFileClones, CloneFunctionEntry,
+    CloneGateWarning, CloneLang, CloneMatch, FindReusableReport, CLONE_SCHEMA_VERSION,
+    FIND_REUSABLE_JACCARD_THRESHOLD, FIND_REUSABLE_MIN_AST_NODES, MIN_UNIQUE_4GRAMS,
+    VERIFY_DIFF_JACCARD_THRESHOLD, VERIFY_DIFF_MIN_AST_NODES,
+};
 pub use dep_guard::{
     audit_workspace_dependencies, evaluate_manifest_diff, normalize_package_name, DeclaredDep,
     DepFinding, DepGuardReport, DepVerdict, Ecosystem, WorkspaceDepIndex,

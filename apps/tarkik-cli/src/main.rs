@@ -64,6 +64,11 @@ enum CliAction {
         cache_mode: tarkik_context::CacheMode,
         json: bool,
     },
+    FindReusable {
+        query: String,
+        target_dir: Option<PathBuf>,
+        json: bool,
+    },
     ReviewPack {
         target_dir: Option<PathBuf>,
         diff_range: String,
@@ -781,6 +786,43 @@ where
             session,
             reset_session,
             cache_mode,
+            json,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("find-reusable") {
+        let _ = iter.next();
+        let mut query: Option<String> = None;
+        let mut target_dir: Option<PathBuf> = None;
+        let mut json = false;
+        for arg in iter.by_ref() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown flag '{arg}' for 'tarkik find-reusable'.");
+            }
+            if query.is_none() {
+                query = Some(arg);
+            } else if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}' for 'tarkik find-reusable'.");
+            }
+        }
+        let query = query.ok_or_else(|| {
+            anyhow::anyhow!("Missing <QUERY_OR_PATH> for 'tarkik find-reusable'.")
+        })?;
+        return Ok(CliAction::FindReusable {
+            query,
+            target_dir,
             json,
         });
     }
@@ -1520,6 +1562,62 @@ fn run_pack(
     Ok(())
 }
 
+fn run_find_reusable(query: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
+    let root = resolve_target_dir(target_dir_opt)?;
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(registry);
+    let summary = pipeline.ingest_repository(&root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+
+    let mut report = tarkik_analyzer::find_reusable(&root, query, &graph, pipeline.interner())?;
+    // Resolve `file_id:<id>` placeholders into workspace relative paths for FST/BM25 results.
+    let mut id_to_path = HashMap::with_capacity(summary.files.len());
+    for f in &summary.files {
+        id_to_path.insert(
+            format!("file_id:{}", f.semantic.file_id.as_u32()),
+            f.relative_path.clone(),
+        );
+    }
+    for m in &mut report.matches {
+        if let Some(rel) = id_to_path.get(&m.matched_rel_path) {
+            m.matched_rel_path = rel.clone();
+        }
+    }
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Reusable Code Search ({}, routing={}): {} match(es)",
+            report.query,
+            report.routing,
+            report.matches.len()
+        );
+        for m in &report.matches {
+            match m.jaccard_similarity {
+                Some(j) => println!(
+                    " - {} [{}:{}-{}] (jaccard={:.2}, fan_in={})",
+                    m.matched_function,
+                    m.matched_rel_path,
+                    m.matched_start_line,
+                    m.matched_end_line,
+                    j,
+                    m.fan_in
+                ),
+                None => println!(
+                    " - {} [{}:{}-{}] (fan_in={})",
+                    m.matched_function,
+                    m.matched_rel_path,
+                    m.matched_start_line,
+                    m.matched_end_line,
+                    m.fan_in
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_iso8601_epoch(s: &str) -> Option<u64> {
     let trimmed = s.trim();
     if trimmed.len() < 19 {
@@ -2026,6 +2124,11 @@ fn main() -> Result<()> {
             cache_mode,
             json,
         ),
+        CliAction::FindReusable {
+            query,
+            target_dir,
+            json,
+        } => run_find_reusable(&query, target_dir, json),
         CliAction::ReviewPack {
             target_dir,
             diff_range,

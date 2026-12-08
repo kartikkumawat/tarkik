@@ -525,6 +525,15 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
     // Order 1 (v0.4): Advisory-only lazy intra-procedural CFG plan verification (`verify_plan`)
     let verify_plan_warnings = collect_verify_plan_warnings(&state.root_path, &modified_files);
 
+    // Order 3 (v0.4): Advisory-only lazy LSH clone gate (`new_fn.fan_in <= 1`, exact Jaccard >= 0.70)
+    let clone_warnings = tarkik_analyzer::evaluate_clone_gate(
+        &state.root_path,
+        &modified_files,
+        &state.graph,
+        state.pipeline.interner(),
+    )
+    .unwrap_or_default();
+
     let mut modified_symbols: Vec<SymbolId> = Vec::new();
     let mut file_paths_by_id: HashMap<u32, String> = HashMap::new();
     for f in &state.summary.files {
@@ -625,6 +634,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "config_parity_findings": parity_findings,
             "dep_guard": dep_guard_report,
             "verify_plan_warnings": verify_plan_warnings,
+            "clone_warnings": clone_warnings,
             "dynamic_unknown_warnings": dynamic_unknown_warnings,
             "checks_stale": checks_stale,
             "review_pack": pack,
@@ -648,6 +658,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "config_parity_findings": parity_findings,
         "dep_guard": dep_guard_report,
         "verify_plan_warnings": verify_plan_warnings,
+        "clone_warnings": clone_warnings,
         "dynamic_unknown_warnings": dynamic_unknown_warnings,
         "checks_stale": checks_stale,
         "p2p_regression_tests": p2p_tests,
