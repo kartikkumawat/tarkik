@@ -55,6 +55,15 @@ enum CliAction {
         target_dir: Option<PathBuf>,
         json: bool,
     },
+    Pack {
+        target: String,
+        target_dir: Option<PathBuf>,
+        budget: usize,
+        session: Option<String>,
+        reset_session: bool,
+        cache_mode: tarkik_context::CacheMode,
+        json: bool,
+    },
     ReviewPack {
         target_dir: Option<PathBuf>,
         diff_range: String,
@@ -686,6 +695,96 @@ where
         });
     }
 
+    if iter.peek().map(String::as_str) == Some("pack") {
+        let _ = iter.next();
+        let mut target: Option<String> = None;
+        let mut target_dir: Option<PathBuf> = None;
+        let mut budget: usize = 1000;
+        let mut session: Option<String> = None;
+        let mut reset_session = false;
+        let mut cache_mode = tarkik_context::CacheMode::Append;
+        let mut json = false;
+
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg == "--reset-session" {
+                reset_session = true;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--budget=") {
+                budget = val.parse::<usize>().context("Invalid --budget value")?;
+                continue;
+            }
+            if arg == "--budget" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Missing value after --budget"))?;
+                budget = val.parse::<usize>().context("Invalid --budget value")?;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--session=") {
+                session = Some(val.to_string());
+                continue;
+            }
+            if arg == "--session" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Missing value after --session"))?;
+                session = Some(val);
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--cache-mode=") {
+                cache_mode = match val {
+                    "append" => tarkik_context::CacheMode::Append,
+                    "prune" => tarkik_context::CacheMode::Prune,
+                    _ => bail!("Invalid --cache-mode '{val}': expected 'append' or 'prune'."),
+                };
+                continue;
+            }
+            if arg == "--cache-mode" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Missing value after --cache-mode"))?;
+                cache_mode = match val.as_str() {
+                    "append" => tarkik_context::CacheMode::Append,
+                    "prune" => tarkik_context::CacheMode::Prune,
+                    _ => bail!("Invalid --cache-mode '{val}': expected 'append' or 'prune'."),
+                };
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown flag '{arg}' for 'tarkik pack'.");
+            }
+            if target.is_none() {
+                target = Some(arg);
+            } else if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}' for 'tarkik pack'.");
+            }
+        }
+        let target =
+            target.ok_or_else(|| anyhow::anyhow!("Missing <TARGET> for 'tarkik pack'."))?;
+        return Ok(CliAction::Pack {
+            target,
+            target_dir,
+            budget,
+            session,
+            reset_session,
+            cache_mode,
+            json,
+        });
+    }
+
     if iter.peek().map(String::as_str) == Some("audit")
         || iter.peek().map(String::as_str) == Some("analyze")
     {
@@ -1276,6 +1375,151 @@ fn run_flow(target: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> R
     Ok(())
 }
 
+fn run_pack(
+    target: &str,
+    target_dir_opt: Option<PathBuf>,
+    budget: usize,
+    session: Option<String>,
+    reset_session: bool,
+    cache_mode: tarkik_context::CacheMode,
+    json_mode: bool,
+) -> Result<()> {
+    if let Some(ref sid) = session {
+        tarkik_context::validate_session_id(sid).map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    let root = resolve_target_dir(target_dir_opt)?;
+    let tarkik_dir = root.join(".tarkik");
+    if session.is_some() {
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = tarkik_storage::StorageQuotaManager::prune_expired_sessions(
+            &tarkik_dir,
+            now_s,
+            tarkik_storage::DEFAULT_SESSION_TTL_SECS,
+        );
+    }
+
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(registry);
+    let summary = pipeline.ingest_repository(&root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+
+    let norm_target = target.replace('\\', "/");
+    let mut file_paths = HashMap::with_capacity(summary.files.len());
+    let mut seed_ids = Vec::new();
+    let mut seed_files = Vec::new();
+    for f in &summary.files {
+        file_paths.insert(f.semantic.file_id, f.relative_path.clone());
+        let file_match =
+            f.relative_path == norm_target || f.relative_path.ends_with(&format!("/{norm_target}"));
+        for s in &f.semantic.symbols {
+            let Some(node) = graph.get_node(s.id) else {
+                continue;
+            };
+            let name_arc = pipeline.interner().resolve(node.name);
+            let name = name_arc.as_deref().unwrap_or("");
+            let qname_arc = pipeline.interner().resolve(node.qualified_name);
+            let qname = qname_arc.as_deref().unwrap_or(name);
+            if file_match || name == target || qname == target {
+                seed_ids.push(s.id);
+                seed_files.push(f.relative_path.clone());
+            }
+        }
+    }
+    if seed_ids.is_empty() {
+        let lower = target.to_lowercase();
+        for f in &summary.files {
+            if f.relative_path.to_lowercase().contains(&lower) {
+                for s in &f.semantic.symbols {
+                    seed_ids.push(s.id);
+                    seed_files.push(f.relative_path.clone());
+                }
+            }
+        }
+    }
+    if seed_ids.is_empty() {
+        bail!(
+            "Target '{target}' matched no symbols or files in {}",
+            root.display()
+        );
+    }
+
+    let db_path = tarkik_dir.join("tarkik.db");
+    let co_changes: Vec<tarkik_context::CoChangeEdge> = if db_path.exists() {
+        if let Ok(storage) = StorageEngine::open(&db_path) {
+            seed_files.sort();
+            seed_files.dedup();
+            let refs: Vec<&str> = seed_files.iter().map(String::as_str).collect();
+            storage
+                .query_co_changes(&refs, 1, 25)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| tarkik_context::CoChangeEdge {
+                    file_a: h.source_file,
+                    file_b: h.coupled_file,
+                    weight: h.co_count,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let ranked = tarkik_context::rank_graph_ppr(
+        &graph,
+        pipeline.interner(),
+        &file_paths,
+        &seed_ids,
+        &co_changes,
+        &tarkik_context::PprRankConfig::default(),
+    );
+
+    let mut needed_paths: HashSet<String> = ranked.iter().map(|r| r.rel_path.clone()).collect();
+    if let Some(ref sid) = session {
+        if let Ok(Some(ledger)) = tarkik_context::load_session_ledger(&tarkik_dir, sid) {
+            for fp in ledger.frozen_files.keys() {
+                needed_paths.insert(fp.clone());
+            }
+        }
+    }
+    let mut source_files = HashMap::with_capacity(needed_paths.len());
+    for rel in needed_paths {
+        let full = root.join(&rel);
+        if let Ok(text) = fs::read_to_string(&full) {
+            source_files.insert(rel, text);
+        }
+    }
+
+    let packed = tarkik_context::pack_context_ppr(
+        &tarkik_dir,
+        "cli",
+        &ranked,
+        &source_files,
+        budget,
+        session.as_deref(),
+        reset_session,
+        cache_mode,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&packed)?);
+    } else {
+        print!("{}", packed.packed_markdown);
+        println!(
+            "\n--- Pack Summary: {} / {} tokens (cascaded={}) ---",
+            packed.budget.estimated_tokens_used,
+            packed.budget.budget_tokens,
+            packed.budget.cascaded_tokens
+        );
+    }
+    Ok(())
+}
+
 fn parse_iso8601_epoch(s: &str) -> Option<u64> {
     let trimmed = s.trim();
     if trimmed.len() < 19 {
@@ -1765,6 +2009,23 @@ fn main() -> Result<()> {
             target_dir,
             json,
         } => run_flow(&target, target_dir, json),
+        CliAction::Pack {
+            target,
+            target_dir,
+            budget,
+            session,
+            reset_session,
+            cache_mode,
+            json,
+        } => run_pack(
+            &target,
+            target_dir,
+            budget,
+            session,
+            reset_session,
+            cache_mode,
+            json,
+        ),
         CliAction::ReviewPack {
             target_dir,
             diff_range,

@@ -41,7 +41,10 @@ pub use db::{
 pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};
 pub use git_churn::{sync_git_history_incremental, CoChangeHit, GitChurnSyncReport};
-pub use quota::{EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager};
+pub use quota::{
+    EvictionReport, StorageAccounting, StorageQuotaConfig, StorageQuotaManager,
+    DEFAULT_SESSION_TTL_SECS,
+};
 pub use search_fst::{
     write_search_fst_segment, MmapSlice, SearchSegmentHeader, SearchSegmentReader, NS_TOKEN,
     NS_TRIGRAM,

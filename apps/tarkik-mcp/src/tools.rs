@@ -5,7 +5,10 @@ use regex::RegexBuilder;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use tarkik_context::ContextBundleBuilder;
+use tarkik_context::{
+    pack_context_ppr, rank_graph_ppr, validate_session_id, CacheMode, CoChangeEdge,
+    ContextBundleBuilder, PprRankConfig,
+};
 use tarkik_graph::TraversalHop;
 use tarkik_impact::ImpactAnalyzer;
 
@@ -403,6 +406,15 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                     "end_line": { "type": "integer" },
                     "max_tokens": { "type": "integer" },
                     "max_depth": { "type": "integer" },
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional session identifier ([A-Za-z0-9_-]{1,64}) for monotonic @fN/@sN handles and frozen KV prefixes (mode='context')"
+                    },
+                    "cache_mode": {
+                        "type": "string",
+                        "enum": ["append", "prune"],
+                        "description": "Session cache invalidation mode (mode='context'): 'append' keeps prefix byte-identical, 'prune' re-freezes dirty files"
+                    },
                     "case_sensitive": { "type": "boolean" },
                     "max_matches": { "type": "integer" }
                 },
@@ -686,7 +698,7 @@ fn dispatch_compact_tool(state: &McpState, name: &str, args: &Value) -> Result<C
                     };
                     let mut fwd = serde_json::Map::new();
                     fwd.insert("query".into(), Value::String(query.to_string()));
-                    for k in ["max_tokens", "max_depth"] {
+                    for k in ["max_tokens", "max_depth", "session_id", "cache_mode"] {
                         if let Some(v) = args.get(k) {
                             fwd.insert(k.into(), v.clone());
                         }
@@ -1526,6 +1538,22 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         .and_then(|v| v.as_u64())
         .unwrap_or(2)
         .clamp(1, 4) as usize;
+    let session_id = match args.get("session_id").and_then(|v| v.as_str()) {
+        Some(sid) => match validate_session_id(sid) {
+            Ok(valid) => Some(valid),
+            Err(err) => return Ok(CallToolResult::error(err.to_string())),
+        },
+        None => None,
+    };
+    let cache_mode = match args.get("cache_mode").and_then(|v| v.as_str()) {
+        Some("prune") => CacheMode::Prune,
+        Some("append") | None => CacheMode::Append,
+        Some(other) => {
+            return Ok(CallToolResult::error(format!(
+                "Invalid cache_mode '{other}': expected 'append' or 'prune'."
+            )));
+        }
+    };
 
     let mut needed_paths = std::collections::HashSet::new();
     // Flush any pending writer batches before querying SQLite (no RwLock guard held here).
@@ -1577,6 +1605,7 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         }
     }
 
+    let seed_ids: Vec<tarkik_core::SymbolId> = search_results.iter().map(|r| r.symbol_id).collect();
     let builder = ContextBundleBuilder::new(query_str, max_tokens).with_max_depth(max_depth);
     let mut bundle = builder.build_from_hits(
         search_results,
@@ -1601,7 +1630,53 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         );
     }
 
-    let output = json!({
+    let mut file_paths = std::collections::HashMap::with_capacity(state.summary.files.len());
+    for f in &state.summary.files {
+        file_paths.insert(f.semantic.file_id, f.relative_path.clone());
+    }
+    let seed_paths: Vec<String> = source_files.keys().cloned().collect();
+    let seed_path_refs: Vec<&str> = seed_paths.iter().map(String::as_str).collect();
+    let co_changes: Vec<CoChangeEdge> = state
+        .storage
+        .query_co_changes(&seed_path_refs, 1, 25)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| CoChangeEdge {
+            file_a: h.source_file,
+            file_b: h.coupled_file,
+            weight: h.co_count,
+        })
+        .collect();
+    let ppr_ranked = if !seed_ids.is_empty() {
+        rank_graph_ppr(
+            &state.graph,
+            state.pipeline.interner(),
+            &file_paths,
+            &seed_ids,
+            &co_changes,
+            &PprRankConfig::default(),
+        )
+    } else {
+        Vec::new()
+    };
+    let tarkik_dir = state.root_path.join(".tarkik");
+    let ppr_pack = if !ppr_ranked.is_empty() || session_id.is_some() {
+        pack_context_ppr(
+            &tarkik_dir,
+            "live",
+            &ppr_ranked,
+            &source_files,
+            max_tokens,
+            session_id,
+            false,
+            cache_mode,
+        )
+        .ok()
+    } else {
+        None
+    };
+
+    let mut output = json!({
         "query": bundle.query,
         "budget": {
             "max_tokens": bundle.budget_report.max_tokens,
@@ -1623,6 +1698,20 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         "level_5_evidence": bundle.level5_evidence,
         "expansion_suggestions": bundle.expansion_suggestions,
     });
+    if let Some(pack) = ppr_pack {
+        if let Some(obj) = output.as_object_mut() {
+            obj.insert(
+                "ppr_pack".to_string(),
+                json!({
+                    "packed_markdown": sanitize_untrusted_text(&pack.packed_markdown),
+                    "budget": pack.budget,
+                    "session_id": pack.session_id,
+                    "cache_mode": pack.cache_mode,
+                    "invalidations": pack.invalidations,
+                }),
+            );
+        }
+    }
 
     Ok(CallToolResult::json(&output)?)
 }

@@ -79,6 +79,9 @@ fn append_db_suffix(db_path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// Default retention horizon for stale `.tarkik/sessions/<id>.json` ledgers (7 days).
+pub const DEFAULT_SESSION_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
 /// Engine managing project disk accounting, quota enforcement, and pruning.
 pub struct StorageQuotaManager;
 
@@ -261,7 +264,9 @@ impl StorageQuotaManager {
         Ok(report)
     }
 
-    /// Computes total disk footprint of `.tarkik/` (including `blobs.<gen>.pack` and `.idx`)
+    /// Computes total disk footprint of `.tarkik/` (including `blobs.<gen>.pack`, `.idx`,
+    /// `clones.cache.bin`, and `sessions/*.json`), expires stale session ledgers older than
+    /// `DEFAULT_SESSION_TTL_SECS` (unlinking companion `{id}.lock` files best-effort),
     /// and atomically reaps `(blobs.<gen>.pack, blobs.<gen>.idx)` pairs for inactive generations
     /// (oldest first, exempting `active_gen`) when exceeding `total_quota_bytes * eviction_threshold_ratio`.
     pub fn enforce_tarkik_dir_blob_pack_quota(
@@ -269,7 +274,11 @@ impl StorageQuotaManager {
         active_gen: Option<u64>,
         config: &StorageQuotaConfig,
     ) -> StorageResult<EvictionReport> {
-        let mut report = EvictionReport::default();
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut report = Self::prune_expired_sessions(tarkik_dir, now_s, DEFAULT_SESSION_TTL_SECS)?;
         let Ok(entries) = std::fs::read_dir(tarkik_dir) else {
             return Ok(report);
         };
@@ -281,6 +290,18 @@ impl StorageQuotaManager {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
+            if meta.is_dir() && entry.file_name().to_str() == Some("sessions") {
+                if let Ok(sess_entries) = std::fs::read_dir(entry.path()) {
+                    for se in sess_entries.flatten() {
+                        if let Ok(sm) = se.metadata() {
+                            if sm.is_file() {
+                                total_bytes = total_bytes.saturating_add(sm.len());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if !meta.is_file() {
                 continue;
             }
@@ -331,6 +352,54 @@ impl StorageQuotaManager {
                 report.blobs_pruned += 1;
                 report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(pair_bytes);
                 total_bytes = total_bytes.saturating_sub(pair_bytes);
+            }
+        }
+
+        Ok(report)
+    }
+
+    /// Expires `.tarkik/sessions/<id>.json` files older than `ttl_secs` and unlinks their
+    /// companion `{id}.lock` files on a best-effort basis.
+    pub fn prune_expired_sessions(
+        tarkik_dir: &Path,
+        now_unix_s: u64,
+        ttl_secs: u64,
+    ) -> StorageResult<EvictionReport> {
+        let mut report = EvictionReport::default();
+        let sessions_dir = tarkik_dir.join("sessions");
+        let Ok(entries) = std::fs::read_dir(&sessions_dir) else {
+            return Ok(report);
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(session_id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let mtime_s = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(now_unix_s);
+
+            if now_unix_s.saturating_sub(mtime_s) > ttl_secs {
+                let len = meta.len();
+                if std::fs::remove_file(&path).is_ok() {
+                    report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(len);
+                    // Unlink companion `{id}.lock` on a best-effort basis.
+                    let lock_path = sessions_dir.join(format!("{session_id}.lock"));
+                    let _ = std::fs::remove_file(&lock_path);
+                }
             }
         }
 
@@ -449,5 +518,58 @@ mod tests {
         // Active generation 2 must remain intact
         assert!(dir.path().join("blobs.2.pack").exists());
         assert!(dir.path().join("blobs.2.idx").exists());
+    }
+
+    #[test]
+    fn test_prune_expired_sessions_unlinks_json_and_companion_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+
+        let old_json = sessions.join("old_sess.json");
+        let old_lock = sessions.join("old_sess.lock");
+        let fresh_json = sessions.join("fresh_sess.json");
+        let fresh_lock = sessions.join("fresh_sess.lock");
+
+        std::fs::write(&old_json, br#"{"session_id":"old_sess"}"#).unwrap();
+        std::fs::write(&old_lock, b"").unwrap();
+        std::fs::write(&fresh_json, br#"{"session_id":"fresh_sess"}"#).unwrap();
+        std::fs::write(&fresh_lock, b"").unwrap();
+
+        let future_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + DEFAULT_SESSION_TTL_SECS
+            + 60;
+
+        // Touch fresh_json to near future_now so only old_sess expires
+        // (Actually: pass now = now_actual + 10s, ttl = 5s; wait or just use std::fs::File::set_modified)
+        let now_actual = std::time::SystemTime::now();
+        let old_time = now_actual - std::time::Duration::from_secs(DEFAULT_SESSION_TTL_SECS + 100);
+        let old_file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_json)
+            .unwrap();
+        old_file.set_modified(old_time).unwrap();
+        drop(old_file);
+        let _ = future_now;
+
+        let now_s = now_actual
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let report = StorageQuotaManager::prune_expired_sessions(
+            dir.path(),
+            now_s,
+            DEFAULT_SESSION_TTL_SECS,
+        )
+        .unwrap();
+
+        assert!(report.bytes_reclaimed > 0);
+        assert!(!old_json.exists());
+        assert!(!old_lock.exists());
+        assert!(fresh_json.exists());
+        assert!(fresh_lock.exists());
     }
 }

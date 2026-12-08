@@ -35,4 +35,8 @@ pub enum ContextError {
     /// Internal error or IO failure.
     #[error("Internal context error: {0}")]
     Internal(String),
+
+    /// Standard filesystem I/O failure.
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
 }

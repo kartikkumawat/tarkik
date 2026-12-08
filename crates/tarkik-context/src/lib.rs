@@ -8,6 +8,7 @@
 
 pub mod builder;
 pub mod error;
+pub mod ppr_pack;
 pub mod ranking;
 pub mod schema;
 pub mod search_index;
@@ -15,6 +16,11 @@ pub mod token_budget;
 
 pub use builder::{ContextBundle, ContextBundleBuilder};
 pub use error::{ContextError, ContextResult};
+pub use ppr_pack::{
+    load_session_ledger, pack_context_ppr, rank_graph_ppr, rank_subgraph_ppr, short_line_hash,
+    validate_session_id, with_session_lock, CacheMode, CanonicalHandleTarget, CoChangeEdge,
+    PackBudgetBreakdown, PprPackResult, PprRankConfig, PprRankedNode, SessionLedger,
+};
 pub use ranking::{ContextRanker, RankedCandidate};
 pub use schema::{ContextSchema, SearchDoc};
 pub use search_index::{SearchIndex, SearchResult};
