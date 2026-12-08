@@ -295,7 +295,7 @@ pub fn extract_symbol_occ_digests_with_language(
     Ok(out)
 }
 
-/// Extracts semantic OCC digests for a built-in [`SupportedLanguage`] (`Rust` / `Python`).
+/// Extracts semantic OCC digests for a [`SupportedLanguage`].
 pub fn extract_symbol_occ_digests(
     lang: SupportedLanguage,
     source: &[u8],
@@ -303,21 +303,39 @@ pub fn extract_symbol_occ_digests(
     let ts_lang = match lang {
         SupportedLanguage::Rust => RustAdapter::new().tree_sitter_language(),
         SupportedLanguage::Python => PythonAdapter::new().tree_sitter_language(),
+        #[cfg(feature = "bundled-extra-langs")]
+        SupportedLanguage::Go => tarkik_language::GoAdapter::new().tree_sitter_language(),
+        #[cfg(feature = "bundled-extra-langs")]
+        SupportedLanguage::TypeScript => {
+            tarkik_language::EcmaScriptAdapter::new_typescript().tree_sitter_language()
+        }
+        #[cfg(feature = "bundled-extra-langs")]
+        SupportedLanguage::Tsx => {
+            tarkik_language::EcmaScriptAdapter::new_tsx().tree_sitter_language()
+        }
+        #[cfg(feature = "bundled-extra-langs")]
+        SupportedLanguage::JavaScript => {
+            tarkik_language::EcmaScriptAdapter::new_javascript().tree_sitter_language()
+        }
+        #[cfg(not(feature = "bundled-extra-langs"))]
+        _ => anyhow::bail!(
+            "OCC extraction for {} requires a LanguageRegistry or --features bundled-extra-langs",
+            lang
+        ),
     };
     extract_symbol_occ_digests_with_language(&ts_lang, source)
 }
 
-/// Extracts OCC digests for any path using a registry (supporting Rust, Python, and loaded dynamic TS/JS grammars).
+/// Extracts OCC digests for any path using a registry (supporting Rust, Python, and loaded dynamic/bundled Go/TS/JS grammars).
 pub fn extract_symbol_occ_digests_with_registry(
     registry: &tarkik_language::LanguageRegistry,
     path: &Path,
     source: &[u8],
 ) -> Result<Vec<SymbolOccDigest>> {
-    if let Some(lang) = SupportedLanguage::from_path(path) {
-        return extract_symbol_occ_digests(lang, source);
+    if let Some(adapter) = registry.get_for_path(path) {
+        return extract_symbol_occ_digests_with_language(&adapter.tree_sitter_language(), source);
     }
-    let _ = registry;
-    // Fallback for dynamic/unregistered languages (e.g. TS/JS when grammar isn't downloaded):
+    // Fallback for unregistered TS/JS/Go when grammar isn't bundled or downloaded:
     // strip `//` and `/* */` comments cleanly and hash non-empty lines keyed by line symbols.
     let ext = path
         .extension()

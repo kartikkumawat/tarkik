@@ -59,10 +59,14 @@ pub enum CloneLang {
 }
 
 impl CloneLang {
-    fn from_supported(lang: SupportedLanguage) -> Self {
+    fn from_supported(lang: SupportedLanguage) -> Option<Self> {
         match lang {
-            SupportedLanguage::Rust => Self::Rust,
-            SupportedLanguage::Python => Self::Python,
+            SupportedLanguage::Rust => Some(Self::Rust),
+            SupportedLanguage::Python => Some(Self::Python),
+            SupportedLanguage::Go
+            | SupportedLanguage::TypeScript
+            | SupportedLanguage::Tsx
+            | SupportedLanguage::JavaScript => None,
         }
     }
 
@@ -569,6 +573,7 @@ pub fn extract_file_clone_entries(
     let ts_lang = match lang {
         SupportedLanguage::Rust => RustAdapter::new().tree_sitter_language(),
         SupportedLanguage::Python => PythonAdapter::new().tree_sitter_language(),
+        _ => return Ok(Vec::new()),
     };
     let mut parser = Parser::new();
     parser.set_language(&ts_lang)?;
@@ -701,13 +706,16 @@ pub fn sync_clones_cache_for_workspace(repo_root: &Path) -> Result<Vec<CachedFil
                     continue;
                 }
             }
+            let Some(clone_lang) = CloneLang::from_supported(*lang) else {
+                continue;
+            };
             let functions = extract_file_clone_entries(*lang, rel, bytes)?;
             cache_map.insert(
                 *hash,
                 CachedFileClones {
                     content_blake3: *hash,
                     schema_version: CLONE_SCHEMA_VERSION,
-                    lang: CloneLang::from_supported(*lang),
+                    lang: clone_lang,
                     rel_path: rel.clone(),
                     functions,
                 },
@@ -805,11 +813,13 @@ pub fn find_reusable(
         let query_entries: Vec<(CloneLang, String, CloneFunctionEntry)> = if direct.is_file() {
             let lang = SupportedLanguage::from_path(&direct)
                 .context("Unsupported file extension for AST clone matching")?;
+            let clone_lang = CloneLang::from_supported(lang)
+                .context("AST clone matching is currently supported for Rust and Python")?;
             let bytes = fs::read(&direct)?;
             let rel = query_or_target.replace('\\', "/");
             extract_file_clone_entries(lang, &rel, &bytes)?
                 .into_iter()
-                .map(|f| (CloneLang::from_supported(lang), rel.clone(), f))
+                .map(|f| (clone_lang, rel.clone(), f))
                 .collect()
         } else {
             let lang = if query_or_target.contains("def ") {
@@ -817,9 +827,10 @@ pub fn find_reusable(
             } else {
                 SupportedLanguage::Rust
             };
+            let clone_lang = CloneLang::from_supported(lang).unwrap_or(CloneLang::Rust);
             extract_file_clone_entries(lang, "<snippet>", query_or_target.as_bytes())?
                 .into_iter()
-                .map(|f| (CloneLang::from_supported(lang), "<snippet>".to_string(), f))
+                .map(|f| (clone_lang, "<snippet>".to_string(), f))
                 .collect()
         };
 

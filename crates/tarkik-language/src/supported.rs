@@ -10,6 +10,14 @@ pub enum SupportedLanguage {
     Python,
     /// Rust language (`.rs`)
     Rust,
+    /// Go language (`.go`)
+    Go,
+    /// TypeScript language (`.ts`, `.mts`, `.cts`)
+    TypeScript,
+    /// TypeScript with JSX language (`.tsx`)
+    Tsx,
+    /// JavaScript language (`.js`, `.mjs`, `.cjs`, `.jsx`)
+    JavaScript,
 }
 
 impl SupportedLanguage {
@@ -19,6 +27,10 @@ impl SupportedLanguage {
         match ext_lower.as_str() {
             "py" | "pyi" | "pyw" => Some(Self::Python),
             "rs" => Some(Self::Rust),
+            "go" => Some(Self::Go),
+            "ts" | "mts" | "cts" => Some(Self::TypeScript),
+            "tsx" => Some(Self::Tsx),
+            "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
             _ => None,
         }
     }
@@ -35,6 +47,10 @@ impl SupportedLanguage {
         match self {
             Self::Python => "python",
             Self::Rust => "rust",
+            Self::Go => "go",
+            Self::TypeScript => "typescript",
+            Self::Tsx => "tsx",
+            Self::JavaScript => "javascript",
         }
     }
 
@@ -43,6 +59,10 @@ impl SupportedLanguage {
         match self {
             Self::Python => "Python",
             Self::Rust => "Rust",
+            Self::Go => "Go",
+            Self::TypeScript => "TypeScript",
+            Self::Tsx => "TSX",
+            Self::JavaScript => "JavaScript",
         }
     }
 
@@ -51,7 +71,16 @@ impl SupportedLanguage {
         match self {
             Self::Python => &["py", "pyi", "pyw"],
             Self::Rust => &["rs"],
+            Self::Go => &["go"],
+            Self::TypeScript => &["ts", "mts", "cts"],
+            Self::Tsx => &["tsx"],
+            Self::JavaScript => &["js", "mjs", "cjs", "jsx"],
         }
+    }
+
+    /// Returns `true` if the grammar is always statically linked in default builds.
+    pub const fn is_core_bundled(&self) -> bool {
+        matches!(self, Self::Python | Self::Rust)
     }
 }
 
@@ -83,6 +112,26 @@ mod tests {
             SupportedLanguage::from_extension("RS"),
             Some(SupportedLanguage::Rust)
         );
+        assert_eq!(
+            SupportedLanguage::from_extension("go"),
+            Some(SupportedLanguage::Go)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("ts"),
+            Some(SupportedLanguage::TypeScript)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("tsx"),
+            Some(SupportedLanguage::Tsx)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("js"),
+            Some(SupportedLanguage::JavaScript)
+        );
+        assert_eq!(
+            SupportedLanguage::from_extension("JSX"),
+            Some(SupportedLanguage::JavaScript)
+        );
         assert_eq!(SupportedLanguage::from_extension("txt"), None);
         assert_eq!(SupportedLanguage::from_extension(""), None);
     }
@@ -96,6 +145,22 @@ mod tests {
         assert_eq!(
             SupportedLanguage::from_path(Path::new("scripts/run.py")),
             Some(SupportedLanguage::Python)
+        );
+        assert_eq!(
+            SupportedLanguage::from_path(Path::new("cmd/server/main.go")),
+            Some(SupportedLanguage::Go)
+        );
+        assert_eq!(
+            SupportedLanguage::from_path(Path::new("src/index.ts")),
+            Some(SupportedLanguage::TypeScript)
+        );
+        assert_eq!(
+            SupportedLanguage::from_path(Path::new("src/App.tsx")),
+            Some(SupportedLanguage::Tsx)
+        );
+        assert_eq!(
+            SupportedLanguage::from_path(Path::new("web/index.mjs")),
+            Some(SupportedLanguage::JavaScript)
         );
         assert_eq!(SupportedLanguage::from_path(Path::new("Cargo.lock")), None);
     }

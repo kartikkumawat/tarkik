@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 description = "Tree-sitter parser runtime, iterative heap AST traversal, and declaration extractor for Tarkik Engine"
 
+[features]
+default = []
+bundled-extra-langs = ["tarkik-language/bundled-extra-langs"]
+
 [dependencies]
 tarkik-core = { workspace = true }
 tarkik-filesystem = { workspace = true }

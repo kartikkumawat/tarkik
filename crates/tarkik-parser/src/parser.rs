@@ -6,7 +6,10 @@ use tarkik_core::SymbolKind;
 use tarkik_language::{ImportInfo, LanguageAdapter, NodeCategory, SupportedLanguage};
 use tree_sitter::{Parser, Tree};
 
-use crate::cst_walker::{walk_cst_cursor, LanguageKindTable};
+use crate::cst_walker::{
+    class_or_struct_kind, extract_go_receiver_type, language_scope_delimiter,
+    trait_or_interface_kind, walk_cst_cursor, LanguageKindTable,
+};
 use crate::declaration::ParsedDeclaration;
 use crate::error::{ParserError, ParserResult};
 use crate::span_utils::node_to_span;
@@ -189,10 +192,7 @@ impl TarkikParser {
             scope: None,
         });
 
-        let delimiter = match self.adapter.language() {
-            SupportedLanguage::Python => ".",
-            SupportedLanguage::Rust => "::",
-        };
+        let delimiter = language_scope_delimiter(self.adapter.language());
 
         while let Some(frame) = stack.pop() {
             if frame.depth > self.max_depth {
@@ -229,16 +229,22 @@ impl TarkikParser {
 
             let category = self.adapter.node_category(kind);
             match category {
-                NodeCategory::Function => {
+                NodeCategory::Function | NodeCategory::Method => {
                     if let Some(name) = self.adapter.extract_name(&node, source) {
-                        let is_method = frame.scope.is_some();
+                        let go_recv = if self.adapter.language() == SupportedLanguage::Go {
+                            extract_go_receiver_type(&node, source)
+                        } else {
+                            None
+                        };
+                        let eff_scope = frame.scope.as_deref().or(go_recv.as_deref());
+                        let is_method = eff_scope.is_some();
                         let symbol_kind = if is_method {
                             SymbolKind::Method
                         } else {
                             SymbolKind::Function
                         };
 
-                        let qualified_name = match frame.scope.as_deref() {
+                        let qualified_name = match eff_scope {
                             Some(scope) => format!("{scope}{delimiter}{name}"),
                             None => name.to_string(),
                         };
@@ -271,10 +277,7 @@ impl TarkikParser {
                 }
                 NodeCategory::ClassOrStruct => {
                     if let Some(name) = self.adapter.extract_name(&node, source) {
-                        let symbol_kind = match self.adapter.language() {
-                            SupportedLanguage::Python => SymbolKind::Class,
-                            SupportedLanguage::Rust => SymbolKind::Struct,
-                        };
+                        let symbol_kind = class_or_struct_kind(self.adapter.language(), &node);
 
                         let qualified_name: Arc<str> = match frame.scope.as_deref() {
                             Some(scope) => format!("{scope}{delimiter}{name}").into(),
@@ -335,10 +338,7 @@ impl TarkikParser {
                 }
                 NodeCategory::TraitOrInterface => {
                     if let Some(name) = self.adapter.extract_name(&node, source) {
-                        let symbol_kind = match self.adapter.language() {
-                            SupportedLanguage::Python => SymbolKind::Interface,
-                            SupportedLanguage::Rust => SymbolKind::Trait,
-                        };
+                        let symbol_kind = trait_or_interface_kind(self.adapter.language());
 
                         let qualified_name: Arc<str> = match frame.scope.as_deref() {
                             Some(scope) => format!("{scope}{delimiter}{name}").into(),

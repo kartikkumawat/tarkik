@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 description = "Semantic analysis, lexical scope hierarchy, symbol indexing, and reference resolution for Tarkik Engine"
 
+[features]
+default = []
+bundled-extra-langs = ["tarkik-language/bundled-extra-langs", "tarkik-parser/bundled-extra-langs"]
+
 [dependencies]
 tarkik-core.workspace = true
 tarkik-filesystem.workspace = true

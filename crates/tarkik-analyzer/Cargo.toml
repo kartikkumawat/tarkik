@@ -7,6 +7,10 @@ authors.workspace = true
 license.workspace = true
 description = "Static Code Analysis, Memory & Performance Optimization Suggestion Subsystem for Tarkik Engine"
 
+[features]
+default = []
+bundled-extra-langs = ["tarkik-language/bundled-extra-langs"]
+
 [dependencies]
 tarkik-core.workspace = true
 tarkik-parser.workspace = true

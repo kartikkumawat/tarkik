@@ -712,6 +712,7 @@ fn extract_control_flow(
                     _ => {}
                 }
             }
+            _ => {}
         }
 
         // Push children in reverse so left-to-right source order is preserved cleanly
@@ -960,6 +961,7 @@ fn extract_call_sites(
                 }
                 _ => {}
             },
+            _ => {}
         }
 
         let count = node.child_count();
@@ -1109,6 +1111,7 @@ fn detect_route_binding(decorators: &[String], lang: SupportedLanguage) -> Optio
                     });
                 }
             }
+            _ => {}
         }
     }
     None

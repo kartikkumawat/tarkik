@@ -133,6 +133,37 @@ impl LanguageKindTable {
                 ("import_from_statement", KindTag::Import),
                 ("comment", KindTag::Comment),
             ],
+            SupportedLanguage::Go => &[
+                ("function_declaration", KindTag::Function),
+                ("method_declaration", KindTag::Function),
+                ("type_spec", KindTag::ClassOrStruct),
+                ("type_alias", KindTag::TypeAlias),
+                ("const_spec", KindTag::ConstOrStatic),
+                ("import_spec", KindTag::Import),
+                ("comment", KindTag::Comment),
+            ],
+            SupportedLanguage::TypeScript | SupportedLanguage::Tsx => &[
+                ("function_declaration", KindTag::Function),
+                ("generator_function_declaration", KindTag::Function),
+                ("method_definition", KindTag::Function),
+                ("class_declaration", KindTag::ClassOrStruct),
+                ("abstract_class_declaration", KindTag::ClassOrStruct),
+                ("interface_declaration", KindTag::TraitOrInterface),
+                ("enum_declaration", KindTag::Enum),
+                ("type_alias_declaration", KindTag::TypeAlias),
+                ("import_statement", KindTag::Import),
+                ("comment", KindTag::Comment),
+                ("html_comment", KindTag::Comment),
+            ],
+            SupportedLanguage::JavaScript => &[
+                ("function_declaration", KindTag::Function),
+                ("generator_function_declaration", KindTag::Function),
+                ("method_definition", KindTag::Function),
+                ("class_declaration", KindTag::ClassOrStruct),
+                ("import_statement", KindTag::Import),
+                ("comment", KindTag::Comment),
+                ("html_comment", KindTag::Comment),
+            ],
         };
 
         for &(name, tag) in mappings {
@@ -154,11 +185,23 @@ impl LanguageKindTable {
     pub fn for_language(language: SupportedLanguage, ts_lang: &Language) -> &'static Self {
         static RUST_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
         static PYTHON_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
+        static GO_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
+        static TS_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
+        static TSX_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
+        static JS_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
 
         match language {
             SupportedLanguage::Rust => RUST_TABLE.get_or_init(|| Self::build(language, ts_lang)),
             SupportedLanguage::Python => {
                 PYTHON_TABLE.get_or_init(|| Self::build(language, ts_lang))
+            }
+            SupportedLanguage::Go => GO_TABLE.get_or_init(|| Self::build(language, ts_lang)),
+            SupportedLanguage::TypeScript => {
+                TS_TABLE.get_or_init(|| Self::build(language, ts_lang))
+            }
+            SupportedLanguage::Tsx => TSX_TABLE.get_or_init(|| Self::build(language, ts_lang)),
+            SupportedLanguage::JavaScript => {
+                JS_TABLE.get_or_init(|| Self::build(language, ts_lang))
             }
         }
     }
@@ -219,10 +262,7 @@ pub fn walk_cst_cursor(
     let mut imports = Vec::new();
     let mut syntax_errors = Vec::new();
 
-    let delimiter = match kind_table.language {
-        SupportedLanguage::Python => ".",
-        SupportedLanguage::Rust => "::",
-    };
+    let delimiter = language_scope_delimiter(kind_table.language);
 
     let mut cursor = tree.walk();
     let mut depth: usize = 0;
@@ -265,14 +305,20 @@ pub fn walk_cst_cursor(
             }
             KindTag::Function => {
                 if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
-                    let is_method = current_scope.is_some();
+                    let go_recv = if kind_table.language == SupportedLanguage::Go {
+                        extract_go_receiver_type(&node, source)
+                    } else {
+                        None
+                    };
+                    let eff_scope = current_scope.or(go_recv.as_deref());
+                    let is_method = eff_scope.is_some();
                     let symbol_kind = if is_method {
                         SymbolKind::Method
                     } else {
                         SymbolKind::Function
                     };
 
-                    let qualified_name = match current_scope {
+                    let qualified_name = match eff_scope {
                         Some(scope) => format!("{scope}{delimiter}{name}"),
                         None => name.to_string(),
                     };
@@ -305,10 +351,7 @@ pub fn walk_cst_cursor(
             }
             KindTag::ClassOrStruct => {
                 if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
-                    let symbol_kind = match kind_table.language {
-                        SupportedLanguage::Python => SymbolKind::Class,
-                        SupportedLanguage::Rust => SymbolKind::Struct,
-                    };
+                    let symbol_kind = class_or_struct_kind(kind_table.language, &node);
 
                     let qualified_name: Arc<str> = match current_scope {
                         Some(scope) => format!("{scope}{delimiter}{name}").into(),
@@ -369,10 +412,7 @@ pub fn walk_cst_cursor(
             }
             KindTag::TraitOrInterface => {
                 if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
-                    let symbol_kind = match kind_table.language {
-                        SupportedLanguage::Python => SymbolKind::Interface,
-                        SupportedLanguage::Rust => SymbolKind::Trait,
-                    };
+                    let symbol_kind = trait_or_interface_kind(kind_table.language);
 
                     let qualified_name: Arc<str> = match current_scope {
                         Some(scope) => format!("{scope}{delimiter}{name}").into(),
@@ -501,4 +541,69 @@ pub fn walk_cst_cursor(
             depth -= 1;
         }
     }
+}
+
+#[inline]
+pub(crate) fn language_scope_delimiter(lang: SupportedLanguage) -> &'static str {
+    match lang {
+        SupportedLanguage::Rust => "::",
+        SupportedLanguage::Python
+        | SupportedLanguage::Go
+        | SupportedLanguage::TypeScript
+        | SupportedLanguage::Tsx
+        | SupportedLanguage::JavaScript => ".",
+    }
+}
+
+#[inline]
+pub(crate) fn class_or_struct_kind(lang: SupportedLanguage, node: &Node<'_>) -> SymbolKind {
+    match lang {
+        SupportedLanguage::Go => {
+            if node
+                .child_by_field_name("type")
+                .is_some_and(|t| t.kind() == "interface_type")
+            {
+                SymbolKind::Interface
+            } else {
+                SymbolKind::Struct
+            }
+        }
+        SupportedLanguage::Rust => SymbolKind::Struct,
+        SupportedLanguage::Python
+        | SupportedLanguage::TypeScript
+        | SupportedLanguage::Tsx
+        | SupportedLanguage::JavaScript => SymbolKind::Class,
+    }
+}
+
+#[inline]
+pub(crate) fn trait_or_interface_kind(lang: SupportedLanguage) -> SymbolKind {
+    match lang {
+        SupportedLanguage::Rust => SymbolKind::Trait,
+        SupportedLanguage::Python
+        | SupportedLanguage::Go
+        | SupportedLanguage::TypeScript
+        | SupportedLanguage::Tsx
+        | SupportedLanguage::JavaScript => SymbolKind::Interface,
+    }
+}
+
+pub(crate) fn extract_go_receiver_type(node: &Node<'_>, source: &[u8]) -> Option<String> {
+    let recv = node.child_by_field_name("receiver")?;
+    let mut stack = vec![recv];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "type_identifier" {
+            if let Some(txt) = safe_utf8_text(&n, source) {
+                let clean = txt.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+        let mut c = n.walk();
+        for ch in n.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+    None
 }

@@ -176,4 +176,84 @@ class OrderService:
         assert!(r.is_resolved());
         assert_eq!(r.confidence, tarkik_core::Confidence::Confirmed);
     }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_semantic_pipeline_go_typescript_and_javascript() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("server.go"),
+            r#"package main
+
+import "fmt"
+
+type Handler interface {
+    Serve() error
+}
+
+type Server struct{}
+
+func (s *Server) Start() {
+    fmt.Println("started")
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("app.ts"),
+            r#"import { helper } from "./util";
+
+export class WebApp {
+    boot(): void {
+        helper();
+    }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("util.js"),
+            r#"export function helper() {
+    return 42;
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("Widget.tsx"),
+            r#"export function Widget() {
+    return <span>hi</span>;
+}
+"#,
+        )
+        .unwrap();
+
+        let reg = Arc::new(LanguageRegistry::new());
+        let pipeline = SemanticPipeline::new(reg);
+        let summary = pipeline.ingest_repository(dir.path()).unwrap();
+        assert_eq!(summary.source_files_analyzed, 4);
+
+        let all_names: Vec<String> = pipeline
+            .symbol_table()
+            .all_records()
+            .into_iter()
+            .filter_map(|r| interner_resolve(&pipeline, r.qualified_name))
+            .collect();
+        assert!(
+            all_names.contains(&"Server.Start".to_string()),
+            "{all_names:?}"
+        );
+        assert!(all_names.contains(&"Handler".to_string()), "{all_names:?}");
+        assert!(
+            all_names.contains(&"WebApp.boot".to_string()),
+            "{all_names:?}"
+        );
+        assert!(all_names.contains(&"helper".to_string()), "{all_names:?}");
+        assert!(all_names.contains(&"Widget".to_string()), "{all_names:?}");
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    fn interner_resolve(pipeline: &SemanticPipeline, id: tarkik_core::StringId) -> Option<String> {
+        pipeline.interner().resolve(id).map(|s| s.to_string())
+    }
 }

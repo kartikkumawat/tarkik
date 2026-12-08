@@ -671,6 +671,7 @@ pub fn extract_function_cfgs(
     let ts_lang = match lang {
         SupportedLanguage::Rust => RustAdapter::new().tree_sitter_language(),
         SupportedLanguage::Python => PythonAdapter::new().tree_sitter_language(),
+        _ => return Err(ParserError::UnsupportedLanguage(lang.to_string())),
     };
     let mut parser = Parser::new();
     parser

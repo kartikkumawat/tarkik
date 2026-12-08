@@ -14,9 +14,7 @@ use petgraph::graph::DiGraph;
 use serde::{Deserialize, Serialize};
 use tarkik_core::{Confidence, RelationshipKind, StringInterner, SymbolId, SymbolKind, Visibility};
 use tarkik_graph::{SoaCsrGraph, TarkikGraph};
-use tarkik_language::{
-    LanguageAdapter, LanguageRegistry, PythonAdapter, RustAdapter, SupportedLanguage,
-};
+use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tarkik_semantic::SymbolTable;
 
 /// Read-only graph interface shared between [`TarkikGraph`] and [`SoaCsrGraph`].
@@ -286,16 +284,14 @@ fn inspect_file_exemptions(
     abs_path: &Path,
     registry: &LanguageRegistry,
 ) -> Option<FileAstExemptions> {
-    let _ = registry;
     let bytes = std::fs::read(abs_path).ok()?;
     let src = std::str::from_utf8(&bytes).ok()?;
-    let Some(lang) = SupportedLanguage::from_path(abs_path) else {
-        let ext = abs_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        if !matches!(ext.as_str(), "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs") {
+    let lang = SupportedLanguage::from_path(abs_path)?;
+    let Some(adapter) = registry.get_for_path(abs_path) else {
+        if !matches!(
+            lang,
+            SupportedLanguage::TypeScript | SupportedLanguage::Tsx | SupportedLanguage::JavaScript
+        ) {
             return None;
         }
         let mut out = FileAstExemptions {
@@ -319,10 +315,7 @@ fn inspect_file_exemptions(
         return Some(out);
     };
 
-    let ts_lang = match lang {
-        SupportedLanguage::Rust => RustAdapter::new().tree_sitter_language(),
-        SupportedLanguage::Python => PythonAdapter::new().tree_sitter_language(),
-    };
+    let ts_lang = adapter.tree_sitter_language();
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_lang).ok()?;
     let tree = parser.parse(&bytes, None)?;
@@ -338,7 +331,8 @@ fn inspect_file_exemptions(
             "function_item"
             | "function_definition"
             | "function_declaration"
-            | "method_definition" => {
+            | "method_definition"
+            | "method_declaration" => {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     if let Ok(name) = name_node.utf8_text(&bytes) {
                         let exempt = match lang {
@@ -349,6 +343,14 @@ fn inspect_file_exemptions(
                             SupportedLanguage::Python => {
                                 (name.starts_with("__") && name.ends_with("__"))
                                     || has_python_decorator(node)
+                            }
+                            SupportedLanguage::Go => {
+                                name.chars().next().is_some_and(char::is_uppercase)
+                            }
+                            SupportedLanguage::TypeScript
+                            | SupportedLanguage::Tsx
+                            | SupportedLanguage::JavaScript => {
+                                is_inside_rust_trait_impl_or_test_mod(node, src)
                             }
                         };
                         if exempt {

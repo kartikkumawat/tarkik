@@ -11,6 +11,7 @@ description = "Command-line interface for Tarkik Engine repository intelligence 
 [features]
 default = []
 bundled-explorer = ["dep:tarkik-explorer", "dep:tokio"]
+bundled-extra-langs = ["tarkik-language/bundled-extra-langs", "tarkik-parser/bundled-extra-langs", "tarkik-semantic/bundled-extra-langs", "tarkik-analyzer/bundled-extra-langs"]
 
 [dependencies]
 tarkik-core = { workspace = true, features = ["verify"] }

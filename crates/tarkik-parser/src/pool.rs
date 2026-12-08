@@ -191,4 +191,71 @@ mod tests {
         assert_eq!(nested.0.declarations[0].name, "inner_py");
         assert_eq!(nested.1.declarations[0].name, "outer_rs");
     }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_parser_pool_go_typescript_tsx_and_javascript() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+
+        let go = pool
+            .parse_source(
+                SupportedLanguage::Go,
+                r#"
+package svc
+import "fmt"
+type Server struct{}
+type Reader interface { Read() error }
+func (s *Server) Start(addr string) error { fmt.Println(addr); return nil }
+"#,
+            )
+            .unwrap();
+        assert_eq!(go.imports.len(), 1);
+        assert!(go.declarations.iter().any(
+            |d| d.qualified_name == "Server.Start" && d.kind == tarkik_core::SymbolKind::Method
+        ));
+        assert!(go
+            .declarations
+            .iter()
+            .any(|d| d.name == "Reader" && d.kind == tarkik_core::SymbolKind::Interface));
+
+        let ts = pool
+            .parse_source(
+                SupportedLanguage::TypeScript,
+                r#"
+import { join } from "path";
+export interface Opts { port: number; }
+export type Mode = "dev" | "prod";
+export class App {
+    run(opts: Opts): void { join("a", "b"); }
+}
+"#,
+            )
+            .unwrap();
+        assert_eq!(ts.imports.len(), 1);
+        assert!(ts
+            .declarations
+            .iter()
+            .any(|d| d.qualified_name == "App.run" && d.kind == tarkik_core::SymbolKind::Method));
+        assert!(ts
+            .declarations
+            .iter()
+            .any(|d| d.name == "Opts" && d.kind == tarkik_core::SymbolKind::Interface));
+
+        let tsx = pool
+            .parse_source(
+                SupportedLanguage::Tsx,
+                "export function Banner() { return <div>ok</div>; }",
+            )
+            .unwrap();
+        assert!(tsx.declarations.iter().any(|d| d.name == "Banner"));
+
+        let js = pool
+            .parse_source(
+                SupportedLanguage::JavaScript,
+                "export function greet(name) { return name; }",
+            )
+            .unwrap();
+        assert!(js.declarations.iter().any(|d| d.name == "greet"));
+    }
 }

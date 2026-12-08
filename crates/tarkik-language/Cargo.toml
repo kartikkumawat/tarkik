@@ -11,6 +11,7 @@ description = "Multi-language grammar registry and AST adapter specifications fo
 [features]
 default = []
 dynamic-grammars = ["dep:libloading", "tarkik-core/verify"]
+bundled-extra-langs = ["dep:tree-sitter-go", "dep:tree-sitter-typescript", "dep:tree-sitter-javascript"]
 
 [dependencies]
 tarkik-core = { workspace = true }
@@ -18,6 +19,9 @@ thiserror = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-python = { workspace = true }
 tree-sitter-rust = { workspace = true }
+tree-sitter-go = { workspace = true, optional = true }
+tree-sitter-typescript = { workspace = true, optional = true }
+tree-sitter-javascript = { workspace = true, optional = true }
 smallvec = { workspace = true }
 tracing = { workspace = true }
 libloading = { workspace = true, optional = true }

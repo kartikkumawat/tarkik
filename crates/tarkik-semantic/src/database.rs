@@ -280,6 +280,27 @@ pub fn extract_file_database_artifacts(
                     );
                 }
             }
+            SupportedLanguage::Go
+            | SupportedLanguage::TypeScript
+            | SupportedLanguage::Tsx
+            | SupportedLanguage::JavaScript => {
+                if matches!(
+                    kind,
+                    "string"
+                        | "template_string"
+                        | "interpreted_string_literal"
+                        | "raw_string_literal"
+                ) {
+                    inspect_string_for_sql(
+                        file_id,
+                        &node,
+                        source,
+                        &fn_spans,
+                        &mut schemas,
+                        &mut operations,
+                    );
+                }
+            }
         }
 
         let count = node.child_count();
