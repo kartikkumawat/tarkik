@@ -159,7 +159,44 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = "symbols"
+strip = true
+
+# Optimize cold third-party crates for binary size while keeping core engine & hot codecs at O3
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.tarkik-core]
+opt-level = 3
+
+[profile.release.package.tarkik-filesystem]
+opt-level = 3
+
+[profile.release.package.tarkik-language]
+opt-level = 3
+
+[profile.release.package.tarkik-parser]
+opt-level = 3
+
+[profile.release.package.tarkik-semantic]
+opt-level = 3
+
+[profile.release.package.tarkik-graph]
+opt-level = 3
+
+[profile.release.package.tarkik-storage]
+opt-level = 3
+
+[profile.release.package.blake3]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.zstd]
+opt-level = 3
+
+[profile.release.package.lz4_flex]
+opt-level = 3
 
 # --- Maximum Optimization Distribution Profile ---
 [profile.dist]

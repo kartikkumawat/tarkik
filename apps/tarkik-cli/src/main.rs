@@ -964,11 +964,22 @@ where
             }
         }
         let target = target
-            .ok_or_else(|| anyhow::anyhow!("Missing <SYMBOL_OR_FILE> for 'tarkik impact'."))?;
-        return Ok(CliAction::ImpactTests {
-            target,
+            .ok_or_else(|| anyhow::anyhow!("Missing <SYMBOL_OR_FILE> after 'impact'."))?;
+        if tests_only {
+            return Ok(CliAction::ImpactTests {
+                target,
+                target_dir,
+                tests_only,
+                json,
+            });
+        }
+        return Ok(CliAction::Run {
             target_dir,
-            tests_only,
+            impact_target: Some(target),
+            persist: false,
+            storage_quota_mb: None,
+            no_fts: false,
+            full_text: false,
             json,
         });
     }
