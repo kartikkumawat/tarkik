@@ -20,6 +20,8 @@ pub mod analyzer;
 pub mod error;
 /// Pre-PR review compression, 2-hop P2P regression discovery, and escalation policy.
 pub mod review_pack;
+/// Self-contained review proof bundle superseding bare review packs for CI and humans.
+pub mod review_proof;
 /// Test linkage, detection heuristics, and CLI runner command formatting.
 pub mod test_linkage;
 /// Data models, severity levels, and report schemas.
@@ -32,6 +34,7 @@ pub use review_pack::{
     build_review_pack, collect_p2p_regression_tests, evaluate_escalation, ControlPlanePolicy,
     P2pRegressionTest, ReviewBucket, ReviewFileSummary, ReviewPack,
 };
+pub use review_proof::{ProofFinding, ReviewProofBundle, SpecCheckEvidence};
 pub use test_linkage::{
     detect_cargo_package_name, detect_framework, format_batch_command, format_run_command,
     format_workspace_batch_command, format_workspace_run_command, is_test_symbol,

@@ -11,13 +11,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tarkik_analyzer::{AnalysisReport, DiagnosticSeverity, StaticAnalyzer};
+use tarkik_analyzer::{
+    analyze_dead_code_sccs, AnalysisReport, DeadCodeReport, DiagnosticSeverity, StaticAnalyzer,
+};
 use tarkik_core::{FileId, Position, Span, SymbolId};
 #[cfg(feature = "bundled-explorer")]
 use tarkik_explorer::{ExplorerEngine, ExplorerServer};
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
-use tarkik_impact::{build_review_pack, ControlPlanePolicy, ImpactAnalyzer};
-use tarkik_language::LanguageRegistry;
+use tarkik_impact::{
+    build_review_pack, ControlPlanePolicy, ImpactAnalyzer, ProofFinding, ReviewProofBundle,
+    SpecCheckEvidence, TestSliceConfidence,
+};
+use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tarkik_semantic::symbol_table::{
     confidence_from_u8, confidence_to_u8, symbol_kind_from_u8, symbol_kind_to_u8,
     visibility_from_u8, visibility_to_u8,
@@ -89,6 +94,13 @@ enum CliAction {
     ReviewPack {
         target_dir: Option<PathBuf>,
         diff_range: String,
+        json: bool,
+    },
+    ReviewProof {
+        target_dir: Option<PathBuf>,
+        diff_range: String,
+        fail_on_unverified: bool,
+        strict_checkpoint: bool,
         json: bool,
     },
     Run {
@@ -570,6 +582,63 @@ where
             }
         }
         return Ok(CliAction::CheckSpec { repo_dir, yes });
+    }
+
+    if iter.peek().map(String::as_str) == Some("review-proof") {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut diff_range = String::from("HEAD");
+        let mut has_range = false;
+        let mut fail_on_unverified = false;
+        let mut strict_checkpoint = false;
+        let mut json = false;
+        for arg in iter.by_ref() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg == "--md" {
+                json = false;
+                continue;
+            }
+            if arg == "--fail-on-unverified" {
+                fail_on_unverified = true;
+                continue;
+            }
+            if arg == "--strict-checkpoint" {
+                strict_checkpoint = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown option '{arg}' for 'tarkik review-proof'.");
+            }
+            if !has_range
+                && (arg.contains("..")
+                    || arg == "HEAD"
+                    || arg.starts_with("HEAD~")
+                    || arg.starts_with("HEAD^"))
+            {
+                diff_range = arg;
+                has_range = true;
+            } else if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}' for 'tarkik review-proof'.");
+            }
+        }
+        return Ok(CliAction::ReviewProof {
+            target_dir,
+            diff_range,
+            fail_on_unverified,
+            strict_checkpoint,
+            json,
+        });
     }
 
     if iter.peek().map(String::as_str) == Some("review-pack") {
@@ -1167,6 +1236,7 @@ USAGE:
   tarkik telemetry dump [--top-slow] [--top-mem] [--file <PATH>]
   tarkik diagnose-trace <TRACE_OR_LOG_PATH> [REPO]
   tarkik check-spec [REPO] [--yes]
+  tarkik review-proof [DIFF_RANGE] [TARGET_DIRECTORY] [--fail-on-unverified] [--strict-checkpoint] [--json]
   tarkik --help | -h
   tarkik --version | -V
 
@@ -1291,6 +1361,240 @@ fn run_review_pack(target_dir: Option<PathBuf>, diff_range: String, json: bool) 
     Ok(())
 }
 
+fn assemble_review_proof_bundle(root: &Path, diff_range: &str) -> Result<ReviewProofBundle> {
+    if diff_range.starts_with('-') {
+        bail!("Invalid diff range '{diff_range}': leading '-' is forbidden.");
+    }
+
+    let diff_out = Command::new("git")
+        .current_dir(root)
+        .args(["diff", "--name-only", diff_range])
+        .output();
+    let mut modified_files: Vec<String> = match diff_out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().replace('\\', "/"))
+            .filter(|l| !l.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    modified_files.sort();
+    modified_files.dedup();
+
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(Arc::clone(&registry));
+    let summary = pipeline.ingest_repository(root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+
+    let db_path = root.join(".tarkik").join("tarkik.db");
+    let storage = if db_path.exists() {
+        StorageEngine::open(&db_path)?
+    } else {
+        let s = StorageEngine::open_in_memory()?;
+        let _ = s.upsert_files_batch(summary.files.iter().map(|f| {
+            (
+                f.semantic.file_id,
+                f.relative_path.as_str(),
+                f.revision.as_str(),
+                f.size_bytes as usize,
+                f.line_count,
+                f.language.as_str(),
+            )
+        }));
+        s
+    };
+    let _ = sync_git_history_incremental(&storage, root);
+
+    let modified_set: HashSet<String> = modified_files.iter().cloned().collect();
+    let mut modified_symbols = Vec::new();
+    let mut file_paths_by_id = HashMap::new();
+    for f in &summary.files {
+        file_paths_by_id.insert(f.semantic.file_id.as_u32(), f.relative_path.clone());
+        if modified_set.contains(&f.relative_path) {
+            for s in &f.semantic.symbols {
+                modified_symbols.push(s.id);
+            }
+        }
+    }
+
+    let path_refs: Vec<&str> = modified_files.iter().map(String::as_str).collect();
+    let file_churn = storage.query_file_churn(&path_refs).unwrap_or_default();
+    let co_hits = storage
+        .query_co_changes(&path_refs, 2, 10)
+        .unwrap_or_default();
+    let untouched_coupled: Vec<String> = co_hits
+        .into_iter()
+        .map(|h| h.coupled_file)
+        .filter(|c| !modified_set.contains(c))
+        .collect();
+
+    let policy = ControlPlanePolicy::load(root);
+    let pack = build_review_pack(
+        diff_range,
+        &graph,
+        pipeline.interner(),
+        &modified_files,
+        &modified_symbols,
+        &file_paths_by_id,
+        &file_churn,
+        untouched_coupled,
+        0,
+        &policy,
+    );
+
+    let trace_rows = storage
+        .query_runtime_coverage_for_paths(&path_refs)
+        .unwrap_or_default();
+    let test_confidence = if trace_rows.is_empty() {
+        TestSliceConfidence::StaticOnlyPartial
+    } else {
+        TestSliceConfidence::TraceBacked
+    };
+    let mut bundle = ReviewProofBundle::from_review_pack(pack, test_confidence);
+
+    let base_ref = diff_range.split("..").next().unwrap_or("HEAD");
+    if !base_ref.starts_with('-') {
+        for rel in &modified_files {
+            let full = root.join(rel);
+            let Some(lang) = SupportedLanguage::from_path(&full) else {
+                continue;
+            };
+            let Ok(after_bytes) = fs::read(&full) else {
+                continue;
+            };
+            let Ok(before_out) = Command::new("git")
+                .current_dir(root)
+                .args(["show", &format!("{base_ref}:{rel}")])
+                .output()
+            else {
+                continue;
+            };
+            if !before_out.status.success() {
+                continue;
+            }
+            if let (Ok(before_cfgs), Ok(after_cfgs)) = (
+                tarkik_parser::extract_function_cfgs(lang, &before_out.stdout),
+                tarkik_parser::extract_function_cfgs(lang, &after_bytes),
+            ) {
+                for delta in tarkik_parser::diff_cfgs(&before_cfgs, &after_cfgs, &[]) {
+                    bundle.cfg_deltas.push(ProofFinding {
+                        file_path: rel.clone(),
+                        symbol: Some(delta.key.fn_name),
+                        kind: "cfg_delta".to_string(),
+                        message: format!("control-flow change ({:?})", delta.markers),
+                        confirmed_schema_breakage: false,
+                    });
+                }
+            }
+            if let (Ok(before_dfgs), Ok(after_dfgs)) = (
+                tarkik_parser::extract_function_dfgs(lang, &before_out.stdout),
+                tarkik_parser::extract_function_dfgs(lang, &after_bytes),
+            ) {
+                for dw in tarkik_parser::diff_dfgs(&before_dfgs, &after_dfgs) {
+                    bundle.dfg_warnings.push(ProofFinding {
+                        file_path: rel.clone(),
+                        symbol: Some(dw.function),
+                        kind: format!("{:?}", dw.kind),
+                        message: dw.message,
+                        confirmed_schema_breakage: false,
+                    });
+                }
+            }
+        }
+    }
+
+    let all_paths: Vec<&str> = summary
+        .files
+        .iter()
+        .map(|f| f.relative_path.as_str())
+        .collect();
+    let runtime_covered: HashSet<String> = storage
+        .query_runtime_coverage_for_paths(&all_paths)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.symbol_name)
+        .collect();
+    let dead_report = analyze_dead_code_sccs(
+        root,
+        &graph,
+        pipeline.symbol_table(),
+        pipeline.interner(),
+        &file_paths_by_id,
+        &runtime_covered,
+        &registry,
+    );
+    for d in dead_report.findings {
+        bundle.dead_code_sccs.push(ProofFinding {
+            file_path: d.file_path,
+            symbol: Some(d.root_symbol),
+            kind: format!("{:?}", d.reason),
+            message: format!(
+                "{} unreachable symbols: {}",
+                d.symbols.len(),
+                d.symbols.join(", ")
+            ),
+            confirmed_schema_breakage: false,
+        });
+    }
+
+    if let Ok(Some(spec_cfg)) = tarkik_storage::SpecConfig::load_from_repo(root) {
+        if !spec_cfg.acceptance_checks.is_empty() {
+            let current_hash =
+                tarkik_storage::compute_workspace_diff_hash(root).unwrap_or_default();
+            if let Ok(runs) = storage.get_spec_check_runs(&current_hash) {
+                let recorded_by_name: HashMap<&str, &tarkik_storage::SpecCheckRun> =
+                    runs.iter().map(|r| (r.check_name.as_str(), r)).collect();
+                for chk in &spec_cfg.acceptance_checks {
+                    if let Some(run) = recorded_by_name.get(chk.name.as_str()) {
+                        bundle.spec_check_runs.push(SpecCheckEvidence {
+                            name: run.check_name.clone(),
+                            passed: run.exit_code == 0,
+                            exit_code: run.exit_code,
+                            stale: run.diff_hash != current_hash,
+                        });
+                    } else {
+                        bundle.spec_check_runs.push(SpecCheckEvidence {
+                            name: chk.name.clone(),
+                            passed: false,
+                            exit_code: -1,
+                            stale: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    bundle.normalize_deterministic();
+    Ok(bundle)
+}
+
+fn run_review_proof(
+    target_dir: Option<PathBuf>,
+    diff_range: String,
+    fail_on_unverified: bool,
+    strict_checkpoint: bool,
+    json: bool,
+) -> Result<()> {
+    let target = match target_dir {
+        Some(p) => p,
+        None => env::current_dir().context("Failed to determine current directory")?,
+    };
+    let root = target
+        .canonicalize()
+        .context("Failed to canonicalize repository root")?;
+    let bundle = assemble_review_proof_bundle(&root, &diff_range)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&bundle)?);
+    } else {
+        print!("{}", bundle.to_markdown());
+    }
+    if fail_on_unverified && bundle.should_fail_on_unverified(strict_checkpoint) {
+        bail!("Review proof verification failed under --fail-on-unverified.");
+    }
+    Ok(())
+}
+
 fn run_audit(
     target_dir_opt: Option<PathBuf>,
     json_mode: bool,
@@ -1330,6 +1634,7 @@ fn run_audit(
     }
 
     let dep_report = tarkik_analyzer::audit_workspace_dependencies(&target_dir);
+    let dead_code_report = compute_audit_dead_code(&target_dir);
     let online_warnings = if online {
         check_public_registries_online(&dep_report)
     } else {
@@ -1341,6 +1646,12 @@ fn run_audit(
         if let Some(obj) = val.as_object_mut() {
             if !dep_report.findings.is_empty() {
                 obj.insert("dep_guard".to_string(), serde_json::to_value(&dep_report)?);
+            }
+            if !dead_code_report.findings.is_empty() {
+                obj.insert(
+                    "dead_code".to_string(),
+                    serde_json::to_value(&dead_code_report)?,
+                );
             }
             if !online_warnings.is_empty() {
                 obj.insert(
@@ -1445,8 +1756,77 @@ fn run_audit(
             println!(" - [online] {w}");
         }
     }
+    if !dead_code_report.findings.is_empty() {
+        println!("------------------------------------------------------------");
+        println!(
+            "Dead-Code SCC Archaeology: {} unreachable findings ({} exempted)",
+            dead_code_report.findings.len(),
+            dead_code_report.exempted_count
+        );
+        for d in dead_code_report.findings.iter().take(10) {
+            println!(
+                " - [{:?}] {}:{} -> {} ({} symbols)",
+                d.reason,
+                d.file_path,
+                d.line,
+                d.root_symbol,
+                d.symbols.len()
+            );
+        }
+    }
     println!("============================================================");
     Ok(())
+}
+
+fn compute_audit_dead_code(target_dir: &Path) -> DeadCodeReport {
+    let Ok(root) = target_dir.canonicalize() else {
+        return DeadCodeReport::default();
+    };
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(Arc::clone(&registry));
+    let Ok(summary) = pipeline.ingest_repository(&root) else {
+        return DeadCodeReport::default();
+    };
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+    let file_map: HashMap<u32, String> = summary
+        .files
+        .iter()
+        .map(|f| (f.semantic.file_id.as_u32(), f.relative_path.clone()))
+        .collect();
+    let runtime_covered = collect_runtime_covered_symbols(&root, &summary);
+    analyze_dead_code_sccs(
+        &root,
+        &graph,
+        pipeline.symbol_table(),
+        pipeline.interner(),
+        &file_map,
+        &runtime_covered,
+        &registry,
+    )
+}
+
+fn collect_runtime_covered_symbols(
+    root: &Path,
+    summary: &SemanticIngestionSummary,
+) -> HashSet<String> {
+    let db_path = root.join(".tarkik").join("tarkik.db");
+    if !db_path.is_file() {
+        return HashSet::new();
+    }
+    let Ok(storage) = StorageEngine::open(&db_path) else {
+        return HashSet::new();
+    };
+    let paths: Vec<&str> = summary
+        .files
+        .iter()
+        .map(|f| f.relative_path.as_str())
+        .collect();
+    storage
+        .query_runtime_coverage_for_paths(&paths)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.symbol_name)
+        .collect()
 }
 
 /// Opt-in `--online` public registry verification for non-private dependencies only.
@@ -2648,6 +3028,19 @@ fn main() -> Result<()> {
             diff_range,
             json,
         } => run_review_pack(target_dir, diff_range, json),
+        CliAction::ReviewProof {
+            target_dir,
+            diff_range,
+            fail_on_unverified,
+            strict_checkpoint,
+            json,
+        } => run_review_proof(
+            target_dir,
+            diff_range,
+            fail_on_unverified,
+            strict_checkpoint,
+            json,
+        ),
         #[cfg(feature = "bundled-explorer")]
         CliAction::Ui {
             target_dir,
@@ -4612,7 +5005,14 @@ mod tests {
         );
 
         assert_eq!(
-            parse_args(to_args(&["tarkik", "impact", "FastAPI", "./repo", "--persist"])).unwrap(),
+            parse_args(to_args(&[
+                "tarkik",
+                "impact",
+                "FastAPI",
+                "./repo",
+                "--persist"
+            ]))
+            .unwrap(),
             CliAction::Run {
                 target_dir: Some(PathBuf::from("./repo")),
                 impact_target: Some("FastAPI".to_string()),
@@ -4622,6 +5022,30 @@ mod tests {
                 full_text: false,
                 json: false,
             }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "review-proof",
+                "main..HEAD",
+                "./repo",
+                "--fail-on-unverified",
+                "--strict-checkpoint",
+                "--json"
+            ]))
+            .unwrap(),
+            CliAction::ReviewProof {
+                target_dir: Some(PathBuf::from("./repo")),
+                diff_range: "main..HEAD".to_string(),
+                fail_on_unverified: true,
+                strict_checkpoint: true,
+                json: true,
+            }
+        );
+        assert!(
+            parse_args(to_args(&["tarkik", "review-proof", "-c", "diff"])).is_err(),
+            "leading-dash diff_range must be rejected to prevent git option injection"
         );
     }
 }

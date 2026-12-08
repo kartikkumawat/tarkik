@@ -20,6 +20,7 @@
 
 pub mod clone_gate;
 pub mod context_lint;
+pub mod dead_code;
 pub mod dep_guard;
 pub mod engine;
 pub mod rules;
@@ -41,6 +42,9 @@ pub use context_lint::{
     discover_instruction_files, evaluate_context_lint_on_diff, lint_context_files,
     ContextLintFinding, ContextLintKind, ContextLintReport, CONTEXT_BLOAT_MIN_LINES,
     FOSSILIZATION_MIN_SUBSEQUENT_COMMITS,
+};
+pub use dead_code::{
+    analyze_dead_code_sccs, DeadCodeFinding, DeadCodeGraphView, DeadCodeReason, DeadCodeReport,
 };
 pub use dep_guard::{
     audit_workspace_dependencies, evaluate_manifest_diff, normalize_package_name, DeclaredDep,
