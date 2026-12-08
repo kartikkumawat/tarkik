@@ -155,7 +155,10 @@ impl McpServer {
 
             "tools/list" => {
                 let tools_list = ToolsListResult {
-                    tools: crate::tools::list_tools_with_options(self.state.allow_writes),
+                    tools: crate::tools::list_tools_with_toolset(
+                        self.state.allow_writes,
+                        self.state.toolset,
+                    ),
                 };
                 let val = serde_json::to_value(tools_list)
                     .map_err(|e| JsonRpcError::new(error_codes::INTERNAL_ERROR, e.to_string()))?;
@@ -235,7 +238,10 @@ impl McpServer {
 
             "tools/list" => {
                 let tools_list = ToolsListResult {
-                    tools: crate::tools::list_tools_with_options(self.state.allow_writes),
+                    tools: crate::tools::list_tools_with_toolset(
+                        self.state.allow_writes,
+                        self.state.toolset,
+                    ),
                 };
                 let val = serde_json::to_value(tools_list)
                     .map_err(|e| JsonRpcError::new(error_codes::INTERNAL_ERROR, e.to_string()))?;

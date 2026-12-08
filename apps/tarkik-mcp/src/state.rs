@@ -116,8 +116,10 @@ pub struct McpState {
     pub storage: StorageEngine,
     /// Checkpoint snapshot metadata.
     pub snapshot_meta: SnapshotMetadata,
-    /// Whether `edit_lines` file-mutation tool is enabled (`--allow-writes`).
+    /// Whether `edit_lines` / `tarkik_edit` file-mutation tool is enabled (`--allow-writes`).
     pub allow_writes: bool,
+    /// Active MCP toolset surface (`--toolset=legacy|compact`, default `Legacy`).
+    pub toolset: crate::types::McpToolset,
     /// Per-session `STORM` read-set tracker.
     pub read_set: Mutex<ReadSetTracker>,
     /// Consecutive hard-error counter for 3-strike storm-breaker.
@@ -131,6 +133,12 @@ pub struct McpState {
 }
 
 impl McpState {
+    /// Overrides the active MCP toolset (`Legacy` or `Compact`).
+    pub fn with_toolset(mut self, toolset: crate::types::McpToolset) -> Self {
+        self.toolset = toolset;
+        self
+    }
+
     /// Ingests a target repository root path and builds the complete 5-phase analysis state (read-only).
     pub fn initialize<P: AsRef<Path>>(repo_root: P, persist_db: Option<&Path>) -> Result<Self> {
         Self::initialize_with_options(repo_root, persist_db, None, false)
@@ -273,6 +281,7 @@ impl McpState {
             storage,
             snapshot_meta,
             allow_writes,
+            toolset: crate::types::McpToolset::Legacy,
             read_set: Mutex::new(ReadSetTracker::default()),
             consecutive_hard_failures: AtomicU32::new(0),
             policy,

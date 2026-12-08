@@ -19,7 +19,7 @@ use crate::security::{
     validate_workspace_path, wrap_untrusted_source, AccessMode,
 };
 use crate::state::McpState;
-use crate::types::{CallToolResult, ToolDefinition};
+use crate::types::{CallToolResult, McpToolset, ToolAnnotations, ToolDefinition};
 
 /// Returns the read-only MCP tool declarations (13 tools).
 pub fn list_tools() -> Vec<ToolDefinition> {
@@ -37,6 +37,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {},
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "search_symbols".to_string(),
@@ -68,6 +69,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["query"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "get_file_context".to_string(),
@@ -83,6 +85,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["file_path"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "get_function_context".to_string(),
@@ -98,6 +101,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["symbol_name"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "get_call_graph".to_string(),
@@ -122,6 +126,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["symbol_name"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "get_dependencies".to_string(),
@@ -137,6 +142,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["symbol_name"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "get_source_code".to_string(),
@@ -160,6 +166,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["file_path"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "get_analysis_status".to_string(),
@@ -169,6 +176,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {},
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "build_context".to_string(),
@@ -192,6 +200,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["query"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "grep_source".to_string(),
@@ -219,6 +228,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["pattern"],
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "analyze_change_impact".to_string(),
@@ -241,6 +251,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 },
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "verify_diff".to_string(),
@@ -261,6 +272,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 },
                 "additionalProperties": false
             }),
+            annotations: None,
         },
         ToolDefinition {
             name: "export_handoff".to_string(),
@@ -276,6 +288,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 },
                 "additionalProperties": false
             }),
+            annotations: None,
         },
     ];
 
@@ -309,6 +322,168 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "required": ["file_path"],
                 "additionalProperties": false
             }),
+            annotations: None,
+        });
+    }
+
+    tools
+}
+
+/// Returns MCP tool declarations for the requested `McpToolset` (`Legacy` or `Compact`).
+pub fn list_tools_with_toolset(allow_writes: bool, toolset: McpToolset) -> Vec<ToolDefinition> {
+    match toolset {
+        McpToolset::Legacy => list_tools_with_options(allow_writes),
+        McpToolset::Compact => list_compact_tools(allow_writes),
+    }
+}
+
+fn read_only_annotations() -> Option<ToolAnnotations> {
+    Some(ToolAnnotations {
+        read_only_hint: Some(true),
+        destructive_hint: Some(false),
+        idempotent_hint: Some(true),
+    })
+}
+
+fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
+    let mut tools = vec![
+        ToolDefinition {
+            name: "tarkik_explore".to_string(),
+            description: "Explore repository architecture, search symbols, inspect outbound dependencies, or check analysis status.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["overview", "search", "dependencies", "status"],
+                        "description": "Operation mode (default: 'overview')"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Search query (mode='search') or symbol name (mode='dependencies')"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Alias for query/symbol_name in search or dependencies mode"
+                    },
+                    "kind": { "type": "string", "description": "Optional symbol kind filter for search" },
+                    "is_regex": { "type": "boolean" },
+                    "search_docstrings": { "type": "boolean" },
+                    "limit": { "type": "integer" }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations(),
+        },
+        ToolDefinition {
+            name: "tarkik_expand".to_string(),
+            description: "Expand Level 2-5 context: file overview, symbol details, call graph, bounded source slice, token-budgeted context bundle, or source grep.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["file", "symbol", "call_graph", "source", "context", "grep"],
+                        "description": "Expansion mode"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "File path for file/source; symbol name for symbol/call_graph; query for context; regex/text pattern for grep"
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": "Optional relative file path for file/source, symbol/call_graph disambiguation (e.g. 'new'/'parse'), or grep path scoping"
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["callees", "callers", "both"],
+                        "description": "Call graph direction (mode='call_graph')"
+                    },
+                    "start_line": { "type": "integer" },
+                    "end_line": { "type": "integer" },
+                    "max_tokens": { "type": "integer" },
+                    "max_depth": { "type": "integer" },
+                    "case_sensitive": { "type": "boolean" },
+                    "max_matches": { "type": "integer" }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations(),
+        },
+        ToolDefinition {
+            name: "tarkik_verify".to_string(),
+            description: "Read-only verification: blast-radius impact analysis, AST security & diff verification (verify_diff), or inline session handoff snapshot (export_handoff).".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["impact", "verify_diff", "export_handoff"],
+                        "description": "Verification mode"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Symbol name or file path for mode='impact'"
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": "Explicit file path for mode='impact'"
+                    },
+                    "verify_mode": {
+                        "type": "string",
+                        "enum": ["verify", "review"],
+                        "description": "Output detail for mode='verify_diff' ('verify' or 'review')"
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional explicit relative file paths for verify_diff or export_handoff"
+                    },
+                    "max_depth": { "type": "integer" }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations(),
+        },
+    ];
+
+    if allow_writes {
+        tools.push(ToolDefinition {
+            name: "tarkik_edit".to_string(),
+            description: "Atomically edit line ranges using 3-char line hashes with STORM read_set validation and CRLF preservation.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file_path": { "type": "string" },
+                    "expected_hash": { "type": "string" },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "replacement": { "type": "string" },
+                    "hunks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" },
+                                "replacement": { "type": "string" }
+                            },
+                            "required": ["from", "replacement"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "refresh_read_set": { "type": "boolean" }
+                },
+                "required": ["file_path"],
+                "additionalProperties": false
+            }),
+            annotations: Some(ToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(false),
+                idempotent_hint: Some(false),
+            }),
         });
     }
 
@@ -317,7 +492,12 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
 
 /// Computes the deterministic SHA-256 hex digest of the registered JSON tool catalog.
 pub fn manifest_hash(allow_writes: bool) -> String {
-    let tools = list_tools_with_options(allow_writes);
+    manifest_hash_for_toolset(allow_writes, McpToolset::Legacy)
+}
+
+/// Computes the deterministic SHA-256 hex digest of the JSON tool catalog for `toolset`.
+pub fn manifest_hash_for_toolset(allow_writes: bool, toolset: McpToolset) -> String {
+    let tools = list_tools_with_toolset(allow_writes, toolset);
     let canonical_json = serde_json::to_vec(&tools).unwrap_or_default();
     let digest = Sha256::digest(&canonical_json);
     let mut hex = String::with_capacity(64);
@@ -331,14 +511,15 @@ pub fn manifest_hash(allow_writes: bool) -> String {
 fn validate_tool_arguments(
     name: &str,
     allow_writes: bool,
+    toolset: McpToolset,
     arguments: &Value,
 ) -> std::result::Result<(), String> {
-    let canonical_name = if name == "get_impact_analysis" {
+    let canonical_name = if name == "get_impact_analysis" && toolset == McpToolset::Legacy {
         "analyze_change_impact"
     } else {
         name
     };
-    let tools = list_tools_with_options(allow_writes);
+    let tools = list_tools_with_toolset(allow_writes, toolset);
     let Some(tool_def) = tools.iter().find(|t| t.name == canonical_name) else {
         return Ok(());
     };
@@ -363,19 +544,19 @@ fn validate_tool_arguments(
         }
     }
 
-    if canonical_name == "edit_lines" {
+    if canonical_name == "edit_lines" || canonical_name == "tarkik_edit" {
         if let Some(hunks) = arg_obj.get("hunks").and_then(|v| v.as_array()) {
             let allowed_hunk_keys = ["from", "to", "replacement"];
             for (idx, item) in hunks.iter().enumerate() {
                 let Some(hunk_obj) = item.as_object() else {
                     return Err(format!(
-                        "Invalid hunk at index {idx} for 'edit_lines': expected JSON object"
+                        "Invalid hunk at index {idx} for '{name}': expected JSON object"
                     ));
                 };
                 for key in hunk_obj.keys() {
                     if !allowed_hunk_keys.contains(&key.as_str()) {
                         return Err(format!(
-                            "Unknown argument '{key}' in 'edit_lines.hunks[{idx}]' (additionalProperties: false)"
+                            "Unknown argument '{key}' in '{name}.hunks[{idx}]' (additionalProperties: false)"
                         ));
                     }
                 }
@@ -386,31 +567,245 @@ fn validate_tool_arguments(
     Ok(())
 }
 
+fn dispatch_compact_tool(state: &McpState, name: &str, args: &Value) -> Result<CallToolResult> {
+    match name {
+        "tarkik_explore" => {
+            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("overview");
+            match mode {
+                "overview" => handle_project_overview(state, args),
+                "status" => handle_analysis_status(state, args),
+                "search" => {
+                    let query = args
+                        .get("query")
+                        .or_else(|| args.get("target"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "mode 'search' requires parameter 'query' (or 'target')"
+                            )
+                        })?;
+                    let mut fwd = serde_json::Map::new();
+                    fwd.insert("query".into(), Value::String(query.to_string()));
+                    for k in ["kind", "is_regex", "search_docstrings", "limit"] {
+                        if let Some(v) = args.get(k) {
+                            fwd.insert(k.into(), v.clone());
+                        }
+                    }
+                    handle_search_symbols(state, &Value::Object(fwd))
+                }
+                "dependencies" => {
+                    let sym = args
+                        .get("target")
+                        .or_else(|| args.get("query"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "mode 'dependencies' requires parameter 'target' (or 'query')"
+                            )
+                        })?;
+                    handle_dependencies(state, &json!({ "symbol_name": sym }))
+                }
+                other => Ok(CallToolResult::error(format!(
+                    "Unknown mode '{other}' for 'tarkik_explore'. Expected one of: overview, search, dependencies, status."
+                ))),
+            }
+        }
+        "tarkik_expand" => {
+            let Some(mode) = args.get("mode").and_then(|v| v.as_str()) else {
+                return Ok(CallToolResult::error(
+                    "Tool 'tarkik_expand' requires parameter 'mode' (file|symbol|call_graph|source|context|grep)."
+                        .to_string(),
+                ));
+            };
+            let target = args.get("target").and_then(|v| v.as_str());
+            let file_path = args.get("file_path").and_then(|v| v.as_str());
+            match mode {
+                "file" => {
+                    let Some(fp) = target.or(file_path) else {
+                        return Ok(CallToolResult::error(
+                            "mode 'file' requires parameter 'target' (or 'file_path')."
+                                .to_string(),
+                        ));
+                    };
+                    handle_file_context(state, &json!({ "file_path": fp }))
+                }
+                "symbol" => {
+                    let Some(sym) = target else {
+                        return Ok(CallToolResult::error(
+                            "mode 'symbol' requires parameter 'target' (symbol name).".to_string(),
+                        ));
+                    };
+                    let mut fwd = serde_json::Map::new();
+                    fwd.insert("symbol_name".into(), Value::String(sym.to_string()));
+                    if let Some(fp) = file_path {
+                        fwd.insert("file_path".into(), Value::String(fp.to_string()));
+                    }
+                    handle_function_context(state, &Value::Object(fwd))
+                }
+                "call_graph" => {
+                    let Some(sym) = target else {
+                        return Ok(CallToolResult::error(
+                            "mode 'call_graph' requires parameter 'target' (symbol name)."
+                                .to_string(),
+                        ));
+                    };
+                    let mut fwd = serde_json::Map::new();
+                    fwd.insert("symbol_name".into(), Value::String(sym.to_string()));
+                    if let Some(fp) = file_path {
+                        fwd.insert("file_path".into(), Value::String(fp.to_string()));
+                    }
+                    for k in ["direction", "max_depth"] {
+                        if let Some(v) = args.get(k) {
+                            fwd.insert(k.into(), v.clone());
+                        }
+                    }
+                    handle_call_graph(state, &Value::Object(fwd))
+                }
+                "source" => {
+                    let Some(fp) = target.or(file_path) else {
+                        return Ok(CallToolResult::error(
+                            "mode 'source' requires parameter 'target' (or 'file_path')."
+                                .to_string(),
+                        ));
+                    };
+                    let mut fwd = serde_json::Map::new();
+                    fwd.insert("file_path".into(), Value::String(fp.to_string()));
+                    for k in ["start_line", "end_line"] {
+                        if let Some(v) = args.get(k) {
+                            fwd.insert(k.into(), v.clone());
+                        }
+                    }
+                    handle_source_code(state, &Value::Object(fwd))
+                }
+                "context" => {
+                    let Some(query) = target else {
+                        return Ok(CallToolResult::error(
+                            "mode 'context' requires parameter 'target' (query string)."
+                                .to_string(),
+                        ));
+                    };
+                    let mut fwd = serde_json::Map::new();
+                    fwd.insert("query".into(), Value::String(query.to_string()));
+                    for k in ["max_tokens", "max_depth"] {
+                        if let Some(v) = args.get(k) {
+                            fwd.insert(k.into(), v.clone());
+                        }
+                    }
+                    handle_build_context(state, &Value::Object(fwd))
+                }
+                "grep" => {
+                    let Some(pat) = target else {
+                        return Ok(CallToolResult::error(
+                            "mode 'grep' requires parameter 'target' (regex or text pattern)."
+                                .to_string(),
+                        ));
+                    };
+                    let mut fwd = serde_json::Map::new();
+                    fwd.insert("pattern".into(), Value::String(pat.to_string()));
+                    if let Some(fp) = file_path {
+                        fwd.insert("path_filter".into(), Value::String(fp.to_string()));
+                    }
+                    for k in ["case_sensitive", "max_matches"] {
+                        if let Some(v) = args.get(k) {
+                            fwd.insert(k.into(), v.clone());
+                        }
+                    }
+                    handle_grep_source(state, &Value::Object(fwd))
+                }
+                other => Ok(CallToolResult::error(format!(
+                    "Unknown mode '{other}' for 'tarkik_expand'. Expected one of: file, symbol, call_graph, source, context, grep."
+                ))),
+            }
+        }
+        "tarkik_verify" => {
+            let Some(mode) = args.get("mode").and_then(|v| v.as_str()) else {
+                return Ok(CallToolResult::error(
+                    "Tool 'tarkik_verify' requires parameter 'mode' (impact|verify_diff|export_handoff)."
+                        .to_string(),
+                ));
+            };
+            match mode {
+                "impact" => {
+                    let mut fwd = serde_json::Map::new();
+                    if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
+                        fwd.insert("file_path".into(), Value::String(fp.to_string()));
+                    } else if let Some(tgt) = args.get("target").and_then(|v| v.as_str()) {
+                        fwd.insert("symbol_name".into(), Value::String(tgt.to_string()));
+                    } else {
+                        return Ok(CallToolResult::error(
+                            "mode 'impact' requires parameter 'target' or 'file_path'."
+                                .to_string(),
+                        ));
+                    }
+                    if let Some(md) = args.get("max_depth") {
+                        fwd.insert("max_depth".into(), md.clone());
+                    }
+                    handle_analyze_change_impact(state, &Value::Object(fwd))
+                }
+                "verify_diff" => {
+                    let mut fwd = serde_json::Map::new();
+                    if let Some(vm) = args.get("verify_mode") {
+                        fwd.insert("mode".into(), vm.clone());
+                    }
+                    if let Some(paths) = args.get("paths") {
+                        fwd.insert("paths".into(), paths.clone());
+                    }
+                    handle_verify_diff(state, &Value::Object(fwd))
+                }
+                "export_handoff" => {
+                    let mut fwd = serde_json::Map::new();
+                    if let Some(paths) = args.get("paths") {
+                        fwd.insert("paths".into(), paths.clone());
+                    }
+                    handle_export_handoff(state, &Value::Object(fwd))
+                }
+                other => Ok(CallToolResult::error(format!(
+                    "Unknown mode '{other}' for 'tarkik_verify'. Expected one of: impact, verify_diff, export_handoff."
+                ))),
+            }
+        }
+        "tarkik_edit" => {
+            if !state.allow_writes {
+                return Ok(CallToolResult::error(
+                    "Tool 'tarkik_edit' is disabled; start server with --allow-writes.".to_string(),
+                ));
+            }
+            handle_edit_lines(state, args)
+        }
+        other => Ok(CallToolResult::error(format!(
+            "Tool '{other}' is disabled under --toolset=compact; use 'tarkik_explore', 'tarkik_expand', or 'tarkik_verify'."
+        ))),
+    }
+}
+
 /// Dispatches an incoming tool call by name with strict schema validation and audit logging.
 pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<CallToolResult> {
-    if let Err(msg) = validate_tool_arguments(name, state.allow_writes, arguments) {
+    if let Err(msg) = validate_tool_arguments(name, state.allow_writes, state.toolset, arguments) {
         state.audit.log_tool_call(name, false, Some(&msg));
         return Ok(CallToolResult::error(msg));
     }
 
-    let result = match name {
-        "get_project_overview" => handle_project_overview(state, arguments),
-        "search_symbols" => handle_search_symbols(state, arguments),
-        "get_file_context" => handle_file_context(state, arguments),
-        "get_function_context" => handle_function_context(state, arguments),
-        "get_call_graph" => handle_call_graph(state, arguments),
-        "get_dependencies" => handle_dependencies(state, arguments),
-        "get_source_code" => handle_source_code(state, arguments),
-        "get_analysis_status" => handle_analysis_status(state, arguments),
-        "build_context" => handle_build_context(state, arguments),
-        "grep_source" => handle_grep_source(state, arguments),
-        "analyze_change_impact" | "get_impact_analysis" => {
-            handle_analyze_change_impact(state, arguments)
-        }
-        "verify_diff" => handle_verify_diff(state, arguments),
-        "export_handoff" => handle_export_handoff(state, arguments),
-        "edit_lines" => handle_edit_lines(state, arguments),
-        other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
+    let result = match state.toolset {
+        McpToolset::Compact => dispatch_compact_tool(state, name, arguments),
+        McpToolset::Legacy => match name {
+            "get_project_overview" => handle_project_overview(state, arguments),
+            "search_symbols" => handle_search_symbols(state, arguments),
+            "get_file_context" => handle_file_context(state, arguments),
+            "get_function_context" => handle_function_context(state, arguments),
+            "get_call_graph" => handle_call_graph(state, arguments),
+            "get_dependencies" => handle_dependencies(state, arguments),
+            "get_source_code" => handle_source_code(state, arguments),
+            "get_analysis_status" => handle_analysis_status(state, arguments),
+            "build_context" => handle_build_context(state, arguments),
+            "grep_source" => handle_grep_source(state, arguments),
+            "analyze_change_impact" | "get_impact_analysis" => {
+                handle_analyze_change_impact(state, arguments)
+            }
+            "verify_diff" => handle_verify_diff(state, arguments),
+            "export_handoff" => handle_export_handoff(state, arguments),
+            "edit_lines" => handle_edit_lines(state, arguments),
+            other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
+        },
     };
 
     match &result {
@@ -570,16 +965,42 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
 }
 
 fn find_symbol_id(state: &McpState, symbol_name: &str) -> Option<tarkik_core::SymbolId> {
+    find_symbol_id_in_file(state, symbol_name, None)
+}
+
+fn find_symbol_id_in_file(
+    state: &McpState,
+    symbol_name: &str,
+    file_path: Option<&str>,
+) -> Option<tarkik_core::SymbolId> {
+    let filter_norm = file_path.map(|fp| fp.replace('\\', "/"));
+    let matches_file = |fid: tarkik_core::FileId| -> bool {
+        let Some(ref pat) = filter_norm else {
+            return true;
+        };
+        state
+            .summary
+            .files
+            .iter()
+            .find(|f| f.semantic.file_id == fid)
+            .is_some_and(|f| f.relative_path.contains(pat.as_str()))
+    };
     let interner = state.pipeline.interner();
     let symbol_table = state.pipeline.symbol_table();
 
     if let Some(sym_str_id) = interner.lookup(symbol_name) {
         if let Some(rec) = symbol_table.find_by_qualified_name(sym_str_id) {
-            return Some(rec.id);
+            if matches_file(rec.file_id) {
+                return Some(rec.id);
+            }
         }
         let ids = symbol_table.find_by_name(sym_str_id);
-        if let Some(&first) = ids.first() {
-            return Some(first);
+        for id in ids {
+            if let Some(rec) = symbol_table.get(id) {
+                if matches_file(rec.file_id) {
+                    return Some(id);
+                }
+            }
         }
     }
 
@@ -590,7 +1011,7 @@ fn find_symbol_id(state: &McpState, symbol_name: &str) -> Option<tarkik_core::Sy
         }
         let name_str = interner.resolve(r.name).unwrap_or_default();
         let qname_str = interner.resolve(r.qualified_name).unwrap_or_default();
-        if &*name_str == symbol_name || &*qname_str == symbol_name {
+        if (&*name_str == symbol_name || &*qname_str == symbol_name) && matches_file(r.file_id) {
             found = Some(r.id);
         }
     });
@@ -757,6 +1178,19 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
         });
     }
 
+    // Apply optional file_path disambiguation when provided (e.g. from tarkik_expand)
+    if let Some(fp) = args.get("file_path").and_then(|v| v.as_str()) {
+        let norm = fp.replace('\\', "/");
+        target_records.retain(|rec| {
+            state
+                .summary
+                .files
+                .iter()
+                .find(|f| f.semantic.file_id == rec.file_id)
+                .is_some_and(|f| f.relative_path.contains(&norm))
+        });
+    }
+
     let mut matches = Vec::with_capacity(target_records.len());
     for rec in target_records {
         let name_str = interner.resolve(rec.name).unwrap_or_default();
@@ -895,10 +1329,11 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
         .unwrap_or(2)
         .clamp(1, 5) as usize;
 
+    let file_path = args.get("file_path").and_then(|v| v.as_str());
     let interner = state.pipeline.interner();
 
     // Locate initial root symbol with O(1) fast-path
-    let root_id = match find_symbol_id(state, symbol_name) {
+    let root_id = match find_symbol_id_in_file(state, symbol_name, file_path) {
         Some(id) => id,
         None => {
             return Ok(CallToolResult::error(format!(
@@ -1310,5 +1745,97 @@ fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallTo
         Ok(CallToolResult::error(
             "Either 'symbol_name' or 'file_path' must be provided to analyze change impact.",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_compact_toolset_schema_and_read_only_hints() {
+        let ro_compact = list_tools_with_toolset(false, McpToolset::Compact);
+        assert_eq!(ro_compact.len(), 3);
+        let names: Vec<&str> = ro_compact.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["tarkik_explore", "tarkik_expand", "tarkik_verify"]
+        );
+        for t in &ro_compact {
+            assert_eq!(
+                t.annotations.as_ref().and_then(|a| a.read_only_hint),
+                Some(true)
+            );
+        }
+
+        // Write-enabled compact adds opt-in tarkik_edit (readOnlyHint: false) while keeping tarkik_verify read-only
+        let rw_compact = list_tools_with_toolset(true, McpToolset::Compact);
+        assert_eq!(rw_compact.len(), 4);
+        assert_eq!(rw_compact[3].name, "tarkik_edit");
+        assert_eq!(
+            rw_compact[3]
+                .annotations
+                .as_ref()
+                .and_then(|a| a.read_only_hint),
+            Some(false)
+        );
+        assert_eq!(
+            rw_compact[2]
+                .annotations
+                .as_ref()
+                .and_then(|a| a.read_only_hint),
+            Some(true)
+        );
+
+        // Verify substantial JSON schema byte reduction vs legacy (without nested queries bloat)
+        let legacy_bytes = serde_json::to_vec(&list_tools_with_toolset(false, McpToolset::Legacy))
+            .unwrap()
+            .len();
+        let compact_bytes = serde_json::to_vec(&ro_compact).unwrap().len();
+        assert!(
+            compact_bytes * 2 < legacy_bytes,
+            "expected compact schema ({compact_bytes}B) < 50% of legacy ({legacy_bytes}B)"
+        );
+    }
+
+    #[test]
+    fn test_compact_toolset_rejects_legacy_names_and_validates_modes() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn parse() {}\npub fn helper() { parse(); }\n",
+        )
+        .unwrap();
+        let state = McpState::initialize(dir.path(), None)
+            .unwrap()
+            .with_toolset(McpToolset::Compact);
+
+        let legacy_res = call_tool(&state, "get_project_overview", &json!({})).unwrap();
+        assert_eq!(legacy_res.is_error, Some(true));
+
+        let missing_mode = call_tool(&state, "tarkik_expand", &json!({})).unwrap();
+        assert_eq!(missing_mode.is_error, Some(true));
+
+        let ok_overview =
+            call_tool(&state, "tarkik_explore", &json!({ "mode": "overview" })).unwrap();
+        assert_ne!(ok_overview.is_error, Some(true));
+
+        let ok_disambig = call_tool(
+            &state,
+            "tarkik_expand",
+            &json!({ "mode": "symbol", "target": "parse", "file_path": "lib.rs" }),
+        )
+        .unwrap();
+        assert_ne!(ok_disambig.is_error, Some(true));
+
+        let ok_handoff = call_tool(
+            &state,
+            "tarkik_verify",
+            &json!({ "mode": "export_handoff" }),
+        )
+        .unwrap();
+        assert_ne!(ok_handoff.is_error, Some(true));
     }
 }

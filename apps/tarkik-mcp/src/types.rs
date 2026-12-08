@@ -41,6 +41,30 @@ pub struct InitializeResult {
     pub server_info: ServerInfo,
 }
 
+/// Optional MCP tool behavior hints (RFC / MCP 2024-11-05 annotations).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolAnnotations {
+    /// Whether the tool strictly performs read-only operations with no side effects.
+    #[serde(rename = "readOnlyHint", skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    /// Whether the tool may perform destructive modifications.
+    #[serde(rename = "destructiveHint", skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    /// Whether repeated identical calls have the same effect.
+    #[serde(rename = "idempotentHint", skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+}
+
+/// Active MCP toolset surface selected by `--toolset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpToolset {
+    /// Legacy 13/14 granular tools (default in `v0.3`).
+    #[default]
+    Legacy,
+    /// Compact 3-tool surface (`tarkik_explore`, `tarkik_expand`, `tarkik_verify`, plus `tarkik_edit` when writes are allowed).
+    Compact,
+}
+
 /// Definition of an available MCP tool.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -51,6 +75,9 @@ pub struct ToolDefinition {
     /// JSON Schema defining valid input parameters.
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    /// Optional MCP behavioral annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<ToolAnnotations>,
 }
 
 /// List of available tools returned for `tools/list`.

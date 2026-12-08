@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
 
-use tarkik_mcp::{McpServer, McpState};
+use tarkik_mcp::{McpServer, McpState, McpToolset};
 
 #[derive(Debug, PartialEq, Eq)]
 enum McpCliAction {
@@ -13,12 +13,14 @@ enum McpCliAction {
     Version,
     PrintManifestHash {
         allow_writes: bool,
+        toolset: McpToolset,
     },
     Serve {
         target_dir: Option<PathBuf>,
         persist: bool,
         storage_quota_mb: Option<u64>,
         allow_writes: bool,
+        toolset: McpToolset,
     },
 }
 
@@ -47,6 +49,7 @@ where
     let mut persist = false;
     let mut allow_writes = false;
     let mut print_manifest_hash = false;
+    let mut toolset = McpToolset::Legacy;
     let mut storage_quota_mb: Option<u64> = None;
     let mut target_dir: Option<PathBuf> = None;
 
@@ -57,6 +60,23 @@ where
             "--print-manifest-hash" => print_manifest_hash = true,
             "--persist" => persist = true,
             "--allow-writes" => allow_writes = true,
+            "--toolset" => {
+                let raw = take_flag_value("--toolset", None, &mut iter)?;
+                toolset = match raw.as_str() {
+                    "legacy" => McpToolset::Legacy,
+                    "compact" => McpToolset::Compact,
+                    other => bail!("Invalid --toolset '{other}'. Expected 'legacy' or 'compact'."),
+                };
+            }
+            _ if arg.starts_with("--toolset=") => {
+                let val = arg.strip_prefix("--toolset=").unwrap_or("");
+                let raw = take_flag_value("--toolset", Some(val), &mut iter)?;
+                toolset = match raw.as_str() {
+                    "legacy" => McpToolset::Legacy,
+                    "compact" => McpToolset::Compact,
+                    other => bail!("Invalid --toolset '{other}'. Expected 'legacy' or 'compact'."),
+                };
+            }
             "--profile" => {}
             "--storage-quota-mb" => {
                 let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
@@ -92,7 +112,10 @@ where
     }
 
     if print_manifest_hash {
-        return Ok(McpCliAction::PrintManifestHash { allow_writes });
+        return Ok(McpCliAction::PrintManifestHash {
+            allow_writes,
+            toolset,
+        });
     }
 
     Ok(McpCliAction::Serve {
@@ -100,6 +123,7 @@ where
         persist,
         storage_quota_mb,
         allow_writes,
+        toolset,
     })
 }
 
@@ -187,7 +211,7 @@ fn default_profile_log_path() -> PathBuf {
 fn main() -> Result<()> {
     init_allocator();
     let action = parse_args(env::args())?;
-    let (target_dir_opt, persist_flag, storage_quota_mb, allow_writes) = match action {
+    let (target_dir_opt, persist_flag, storage_quota_mb, allow_writes, toolset) = match action {
         McpCliAction::Help => {
             print_help();
             return Ok(());
@@ -196,8 +220,14 @@ fn main() -> Result<()> {
             println!("tarkik-mcp {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        McpCliAction::PrintManifestHash { allow_writes } => {
-            println!("{}", tarkik_mcp::manifest_hash(allow_writes));
+        McpCliAction::PrintManifestHash {
+            allow_writes,
+            toolset,
+        } => {
+            println!(
+                "{}",
+                tarkik_mcp::manifest_hash_for_toolset(allow_writes, toolset)
+            );
             return Ok(());
         }
         McpCliAction::Serve {
@@ -205,7 +235,8 @@ fn main() -> Result<()> {
             persist,
             storage_quota_mb,
             allow_writes,
-        } => (target_dir, persist, storage_quota_mb, allow_writes),
+            toolset,
+        } => (target_dir, persist, storage_quota_mb, allow_writes, toolset),
     };
 
     let hw = tarkik_core::HardwareProfile::global();
@@ -251,7 +282,8 @@ fn main() -> Result<()> {
         storage_quota_mb,
         allow_writes,
     )
-    .context("Failed to initialize Tarkik analysis state")?;
+    .context("Failed to initialize Tarkik analysis state")?
+    .with_toolset(toolset);
     reclaim_mimalloc_pages();
 
     info!(
@@ -347,7 +379,20 @@ mod tests {
         assert_eq!(
             parse_args(to_args(&["tarkik-mcp", "--print-manifest-hash"])).unwrap(),
             McpCliAction::PrintManifestHash {
-                allow_writes: false
+                allow_writes: false,
+                toolset: McpToolset::Legacy,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik-mcp",
+                "--print-manifest-hash",
+                "--toolset=compact"
+            ]))
+            .unwrap(),
+            McpCliAction::PrintManifestHash {
+                allow_writes: false,
+                toolset: McpToolset::Compact,
             }
         );
     }
@@ -361,6 +406,7 @@ mod tests {
                 persist: true,
                 storage_quota_mb: None,
                 allow_writes: false,
+                toolset: McpToolset::Legacy,
             }
         );
         assert_eq!(
@@ -369,6 +415,8 @@ mod tests {
                 "--persist",
                 "--storage-quota-mb",
                 "128",
+                "--toolset",
+                "compact",
                 "--profile",
                 "."
             ]))
@@ -378,8 +426,10 @@ mod tests {
                 persist: true,
                 storage_quota_mb: Some(128),
                 allow_writes: false,
+                toolset: McpToolset::Compact,
             }
         );
+        assert!(parse_args(to_args(&["tarkik-mcp", "--toolset=invalid"])).is_err());
         assert!(parse_args(to_args(&["tarkik-mcp", "--unknown"])).is_err());
     }
 }

@@ -481,8 +481,34 @@ jobs:
           assert 1 in by_id and "result" in by_id[1], f"MCP initialize failed: {mcp_proc.stdout}"
           assert 2 in by_id and "result" in by_id[2], f"MCP tools/list failed: {mcp_proc.stdout}"
           assert 3 in by_id and "result" in by_id[3], f"MCP search_symbols failed: {mcp_proc.stdout}"
+          legacy_schema_bytes = len(json.dumps(by_id[2]["result"]["tools"]))
 
-          print(f"S5 PASS: fts_count={fts_count}, known_symbols={known_symbols}")
+          # 6. compact MCP toolset smoke (--toolset=compact -> 3 read-only tools + overview + schema drop)
+          compact_reqs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ci", "version": "1.0"}}},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+              {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tarkik_explore", "arguments": {"mode": "overview"}}},
+          ]
+          compact_stdin = "\n".join(json.dumps(r) for r in compact_reqs) + "\n"
+          compact_proc = subprocess.run(
+              [tarkik_mcp, str(s5), "--persist", "--toolset=compact"],
+              input=compact_stdin,
+              capture_output=True,
+              text=True,
+              timeout=120,
+              check=True,
+          )
+          c_responses = [json.loads(line) for line in compact_proc.stdout.splitlines() if line.strip()]
+          c_by_id = {r["id"]: r for r in c_responses if "id" in r}
+          c_tools = c_by_id[2]["result"]["tools"]
+          assert len(c_tools) == 3, f"Expected 3 compact tools, got {[t['name'] for t in c_tools]}"
+          assert c_by_id.get(3) and "result" in c_by_id[3], f"tarkik_explore failed: {compact_proc.stdout}"
+          compact_schema_bytes = len(json.dumps(c_tools))
+          assert compact_schema_bytes * 2 < legacy_schema_bytes, (
+              f"Compact schema ({compact_schema_bytes}B) did not drop >50% vs legacy ({legacy_schema_bytes}B)"
+          )
+
+          print(f"S5 PASS: fts_count={fts_count}, compact_bytes={compact_schema_bytes}/{legacy_schema_bytes}, known_symbols={known_symbols}")
           PY
 
       - name: "S6: Dynamic storage quota max(8 MiB, ceil(live_mb * 1.5))"

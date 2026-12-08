@@ -20,5 +20,8 @@ pub use protocol::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 pub use query_engine::SearchPredicate;
 pub use server::McpServer;
 pub use state::McpState;
-pub use tools::{call_tool, list_tools, list_tools_with_options, manifest_hash};
-pub use types::{CallToolResult, ToolDefinition};
+pub use tools::{
+    call_tool, list_tools, list_tools_with_options, list_tools_with_toolset, manifest_hash,
+    manifest_hash_for_toolset,
+};
+pub use types::{CallToolResult, McpToolset, ToolAnnotations, ToolDefinition};
