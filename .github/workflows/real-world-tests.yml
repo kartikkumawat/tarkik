@@ -338,6 +338,12 @@ jobs:
                           os.utime(p, (new_mtime, new_mtime))
                       except OSError:
                           pass
+              # Keep Git's index stat cache aligned with backdated mtimes so subsequent
+              # `git checkout --force` only rewrites files that actually differ between SHAs.
+              subprocess.run(
+                  ["git", "-C", str(repo_dir), "update-index", "-q", "--refresh"],
+                  check=False,
+              )
 
           def canonicalize_audit(repo_dir: Path) -> list:
               proc = subprocess.run(

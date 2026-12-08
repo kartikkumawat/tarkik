@@ -3041,7 +3041,7 @@ fn try_incremental_slab_persist(
         }
     }
 
-    if dirty_files.len() > 512 {
+    if files_parsed > 512 && files_parsed * 2 > next_entries.len() {
         return Ok(false);
     }
 
