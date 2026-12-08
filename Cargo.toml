@@ -156,7 +156,8 @@ opt-level = 2                  # optimize dependencies once; they rarely change
 # --- High-Performance Release Configuration (C/C++ Speed) ---
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
