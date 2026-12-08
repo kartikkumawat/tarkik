@@ -11,6 +11,7 @@ pub mod arena_pool;
 pub mod cfg;
 pub mod cst_walker;
 pub mod declaration;
+pub mod dfg;
 pub mod error;
 pub mod parser;
 pub mod pipeline;
@@ -31,6 +32,10 @@ pub use cst_walker::{
     safe_utf8_text, walk_cst_cursor, CstWalkOutput, KindTag, LanguageKindTable, PreResolvedFields,
 };
 pub use declaration::ParsedDeclaration;
+pub use dfg::{
+    diff_dfgs, extract_function_dfgs, DfgAdvisory, DfgAdvisoryKind, DfgBinding, DfgBindingKind,
+    DfgDeltaWarning, FunctionDfg,
+};
 pub use error::{ParserError, ParserResult};
 pub use parser::{ParsedFile, TarkikParser};
 pub use pipeline::{

@@ -53,6 +53,7 @@ enum CliAction {
     Flow {
         target: String,
         target_dir: Option<PathBuf>,
+        dfg: bool,
         json: bool,
     },
     Pack {
@@ -693,11 +694,13 @@ where
         let _ = iter.next();
         let mut target: Option<String> = None;
         let mut target_dir: Option<PathBuf> = None;
+        let mut dfg = false;
         let mut json = false;
         for arg in iter {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(CliAction::Help),
                 "-V" | "--version" => return Ok(CliAction::Version),
+                "--dfg" => dfg = true,
                 "--json" => json = true,
                 _ if arg.starts_with('-') => {
                     bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
@@ -712,6 +715,7 @@ where
         return Ok(CliAction::Flow {
             target,
             target_dir,
+            dfg,
             json,
         });
     }
@@ -963,8 +967,8 @@ where
                 bail!("Unexpected argument '{arg}' for 'tarkik impact'.");
             }
         }
-        let target = target
-            .ok_or_else(|| anyhow::anyhow!("Missing <SYMBOL_OR_FILE> after 'impact'."))?;
+        let target =
+            target.ok_or_else(|| anyhow::anyhow!("Missing <SYMBOL_OR_FILE> after 'impact'."))?;
         if tests_only {
             return Ok(CliAction::ImpactTests {
                 target,
@@ -1507,7 +1511,12 @@ fn check_public_registries_online(report: &tarkik_analyzer::DepGuardReport) -> V
     warnings
 }
 
-fn run_flow(target: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
+fn run_flow(
+    target: &str,
+    target_dir_opt: Option<PathBuf>,
+    dfg_mode: bool,
+    json_mode: bool,
+) -> Result<()> {
     let target_dir = resolve_target_dir(target_dir_opt)?;
     let direct_path = if Path::new(target).is_absolute() {
         PathBuf::from(target)
@@ -1516,11 +1525,15 @@ fn run_flow(target: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> R
     };
 
     let mut matched_cfgs = Vec::new();
+    let mut matched_dfgs = Vec::new();
     if direct_path.is_file() {
         let lang = tarkik_language::SupportedLanguage::from_path(&direct_path)
             .ok_or_else(|| anyhow::anyhow!("Unsupported file type for CFG flow: {target}"))?;
         let bytes = fs::read(&direct_path)?;
         matched_cfgs = tarkik_parser::extract_function_cfgs(lang, &bytes)?;
+        if dfg_mode {
+            matched_dfgs = tarkik_parser::extract_function_dfgs(lang, &bytes)?;
+        }
     } else {
         let entries =
             tarkik_filesystem::RepositoryScanner::new().scan_metadata_only(&target_dir)?;
@@ -1541,12 +1554,35 @@ fn run_flow(target: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> R
                         }
                     }
                 }
+                if dfg_mode {
+                    if let Ok(dfgs) = tarkik_parser::extract_function_dfgs(lang, &bytes) {
+                        for d in dfgs {
+                            let q = match &d.key.enclosing_type {
+                                Some(t) => format!("{t}::{}", d.key.fn_name),
+                                None => d.key.fn_name.clone(),
+                            };
+                            if d.key.fn_name == target || q == target {
+                                matched_dfgs.push(d);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&matched_cfgs)?);
+        if dfg_mode {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "cfgs": matched_cfgs,
+                    "dfgs": matched_dfgs,
+                }))?
+            );
+        } else {
+            println!("{}", serde_json::to_string_pretty(&matched_cfgs)?);
+        }
     } else {
         println!(
             "CFG Flow Analysis ({}): {} function(s) extracted",
@@ -1569,6 +1605,26 @@ fn run_flow(target: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> R
                 cfg.loop_count(),
                 cfg.normalized_error_exit_count(),
             );
+        }
+        if dfg_mode {
+            println!("DFG Def-Use Summary: {} function(s)", matched_dfgs.len());
+            for d in &matched_dfgs {
+                let qual = match &d.key.enclosing_type {
+                    Some(t) => format!("{t}::{}", d.key.fn_name),
+                    None => d.key.fn_name.clone(),
+                };
+                println!(
+                    " - {} [lines {}-{}]: {} bindings, {} advisories",
+                    qual,
+                    d.key.start_line,
+                    d.key.end_line,
+                    d.bindings.len(),
+                    d.advisories.len()
+                );
+                for adv in &d.advisories {
+                    println!("   * [{:?}] L{}: {}", adv.kind, adv.line, adv.detail);
+                }
+            }
         }
     }
     Ok(())
@@ -2505,8 +2561,9 @@ fn main() -> Result<()> {
         CliAction::Flow {
             target,
             target_dir,
+            dfg,
             json,
-        } => run_flow(&target, target_dir, json),
+        } => run_flow(&target, target_dir, dfg, json),
         CliAction::Pack {
             target,
             target_dir,

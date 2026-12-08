@@ -821,6 +821,19 @@ fn collect_verify_plan_warnings(repo_root: &Path, modified_files: &[String]) -> 
                 }));
             }
         }
+        if let (Ok(before_dfgs), Ok(after_dfgs)) = (
+            tarkik_parser::extract_function_dfgs(lang, &out.stdout),
+            tarkik_parser::extract_function_dfgs(lang, &after_bytes),
+        ) {
+            for dw in tarkik_parser::diff_dfgs(&before_dfgs, &after_dfgs) {
+                warnings.push(json!({
+                    "file": rel,
+                    "function": dw.function,
+                    "kind": dw.kind,
+                    "message": dw.message,
+                }));
+            }
+        }
     }
     warnings
 }
