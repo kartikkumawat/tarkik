@@ -1452,16 +1452,11 @@ fn assemble_review_proof_bundle(root: &Path, diff_range: &str) -> Result<ReviewP
     };
     let mut bundle = ReviewProofBundle::from_review_pack(pack, test_confidence);
 
+    let mut before_sql: HashMap<String, String> = HashMap::new();
     let base_ref = diff_range.split("..").next().unwrap_or("HEAD");
     if !base_ref.starts_with('-') {
         for rel in &modified_files {
             let full = root.join(rel);
-            let Some(lang) = SupportedLanguage::from_path(&full) else {
-                continue;
-            };
-            let Ok(after_bytes) = fs::read(&full) else {
-                continue;
-            };
             let Ok(before_out) = Command::new("git")
                 .current_dir(root)
                 .args(["show", &format!("{base_ref}:{rel}")])
@@ -1472,6 +1467,17 @@ fn assemble_review_proof_bundle(root: &Path, diff_range: &str) -> Result<ReviewP
             if !before_out.status.success() {
                 continue;
             }
+            if rel.to_ascii_lowercase().ends_with(".sql") {
+                if let Ok(txt) = String::from_utf8(before_out.stdout.clone()) {
+                    before_sql.insert(rel.clone(), txt);
+                }
+            }
+            let Some(lang) = SupportedLanguage::from_path(&full) else {
+                continue;
+            };
+            let Ok(after_bytes) = fs::read(&full) else {
+                continue;
+            };
             if let (Ok(before_cfgs), Ok(after_cfgs)) = (
                 tarkik_parser::extract_function_cfgs(lang, &before_out.stdout),
                 tarkik_parser::extract_function_cfgs(lang, &after_bytes),
@@ -1501,6 +1507,17 @@ fn assemble_review_proof_bundle(root: &Path, diff_range: &str) -> Result<ReviewP
                 }
             }
         }
+    }
+
+    for g in tarkik_analyzer::evaluate_order4_guardrails(root, &modified_files, &before_sql) {
+        let confirmed_break = g.is_confirmed_schema_breakage();
+        bundle.guardrail_findings.push(ProofFinding {
+            file_path: g.file_path,
+            symbol: g.symbol,
+            kind: format!("{:?}", g.kind),
+            message: g.message,
+            confirmed_schema_breakage: confirmed_break,
+        });
     }
 
     let all_paths: Vec<&str> = summary
@@ -1634,7 +1651,7 @@ fn run_audit(
     }
 
     let dep_report = tarkik_analyzer::audit_workspace_dependencies(&target_dir);
-    let dead_code_report = compute_audit_dead_code(&target_dir);
+    let (dead_code_report, audit_guardrails) = compute_audit_dead_code_and_guardrails(&target_dir);
     let online_warnings = if online {
         check_public_registries_online(&dep_report)
     } else {
@@ -1651,6 +1668,12 @@ fn run_audit(
                 obj.insert(
                     "dead_code".to_string(),
                     serde_json::to_value(&dead_code_report)?,
+                );
+            }
+            if !audit_guardrails.is_empty() {
+                obj.insert(
+                    "guardrails".to_string(),
+                    serde_json::to_value(&audit_guardrails)?,
                 );
             }
             if !online_warnings.is_empty() {
@@ -1774,18 +1797,30 @@ fn run_audit(
             );
         }
     }
+    if !audit_guardrails.is_empty() {
+        println!("------------------------------------------------------------");
+        println!("Static Guardrails: {} findings", audit_guardrails.len());
+        for g in audit_guardrails.iter().take(10) {
+            println!(
+                " - [{:?}] {}:{}: {}",
+                g.kind, g.file_path, g.line, g.message
+            );
+        }
+    }
     println!("============================================================");
     Ok(())
 }
 
-fn compute_audit_dead_code(target_dir: &Path) -> DeadCodeReport {
+fn compute_audit_dead_code_and_guardrails(
+    target_dir: &Path,
+) -> (DeadCodeReport, Vec<tarkik_analyzer::GuardrailFinding>) {
     let Ok(root) = target_dir.canonicalize() else {
-        return DeadCodeReport::default();
+        return (DeadCodeReport::default(), Vec::new());
     };
     let registry = Arc::new(LanguageRegistry::new());
     let pipeline = SemanticPipeline::new(Arc::clone(&registry));
     let Ok(summary) = pipeline.ingest_repository(&root) else {
-        return DeadCodeReport::default();
+        return (DeadCodeReport::default(), Vec::new());
     };
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
     let file_map: HashMap<u32, String> = summary
@@ -1794,7 +1829,7 @@ fn compute_audit_dead_code(target_dir: &Path) -> DeadCodeReport {
         .map(|f| (f.semantic.file_id.as_u32(), f.relative_path.clone()))
         .collect();
     let runtime_covered = collect_runtime_covered_symbols(&root, &summary);
-    analyze_dead_code_sccs(
+    let dead_code = analyze_dead_code_sccs(
         &root,
         &graph,
         pipeline.symbol_table(),
@@ -1802,7 +1837,14 @@ fn compute_audit_dead_code(target_dir: &Path) -> DeadCodeReport {
         &file_map,
         &runtime_covered,
         &registry,
-    )
+    );
+    let all_rel: Vec<String> = summary
+        .files
+        .iter()
+        .map(|f| f.relative_path.clone())
+        .collect();
+    let guardrails = tarkik_analyzer::evaluate_order4_guardrails(&root, &all_rel, &HashMap::new());
+    (dead_code, guardrails)
 }
 
 fn collect_runtime_covered_symbols(

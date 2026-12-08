@@ -133,6 +133,8 @@ pub const fn symbol_kind_to_u8(kind: SymbolKind) -> u8 {
         SymbolKind::ApiEndpoint => 15,
         SymbolKind::EnvVar => 16,
         SymbolKind::Port => 17,
+        SymbolKind::GeneratedArtifact => 18,
+        SymbolKind::ConfigKey => 19,
     }
 }
 
@@ -158,6 +160,8 @@ pub const fn symbol_kind_from_u8(v: u8) -> SymbolKind {
         15 => SymbolKind::ApiEndpoint,
         16 => SymbolKind::EnvVar,
         17 => SymbolKind::Port,
+        18 => SymbolKind::GeneratedArtifact,
+        19 => SymbolKind::ConfigKey,
         _ => SymbolKind::Function,
     }
 }
@@ -778,6 +782,36 @@ mod tests {
     #[test]
     fn test_symbol_hot_record_size_is_32_bytes() {
         assert_eq!(std::mem::size_of::<SymbolHotRecord>(), 32);
+    }
+
+    #[test]
+    fn test_symbol_kind_u8_legacy_and_v05_roundtrip() {
+        let kinds = [
+            (0u8, SymbolKind::Function),
+            (1, SymbolKind::Method),
+            (2, SymbolKind::Struct),
+            (3, SymbolKind::Class),
+            (4, SymbolKind::Interface),
+            (5, SymbolKind::Trait),
+            (6, SymbolKind::Enum),
+            (7, SymbolKind::EnumVariant),
+            (8, SymbolKind::Variable),
+            (9, SymbolKind::Constant),
+            (10, SymbolKind::Parameter),
+            (11, SymbolKind::Module),
+            (12, SymbolKind::TypeAlias),
+            (13, SymbolKind::Macro),
+            (14, SymbolKind::DatabaseTable),
+            (15, SymbolKind::ApiEndpoint),
+            (16, SymbolKind::EnvVar),
+            (17, SymbolKind::Port),
+            (18, SymbolKind::GeneratedArtifact),
+            (19, SymbolKind::ConfigKey),
+        ];
+        for (byte, kind) in kinds {
+            assert_eq!(symbol_kind_to_u8(kind), byte);
+            assert_eq!(symbol_kind_from_u8(byte), kind);
+        }
     }
 
     #[test]

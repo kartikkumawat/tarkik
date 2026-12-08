@@ -23,6 +23,7 @@ pub mod context_lint;
 pub mod dead_code;
 pub mod dep_guard;
 pub mod engine;
+pub mod guardrails;
 pub mod rules;
 pub mod security_rules;
 pub mod sql_analyzer;
@@ -51,6 +52,10 @@ pub use dep_guard::{
     DepFinding, DepGuardReport, DepVerdict, Ecosystem, WorkspaceDepIndex,
 };
 pub use engine::{AnalyzerEngine, StaticAnalyzer};
+pub use guardrails::{
+    check_config_and_feature_parity, check_schema_migration_drift, evaluate_order4_guardrails,
+    scan_generated_file_edits, GuardrailFinding, GuardrailKind,
+};
 pub use security_rules::{scan_security_rules, SecurityFinding, SecuritySeverity};
 pub use sql_analyzer::{
     DdlCatalog, IndexDef, SqlAnalyzer, SqlCallGraph, SqlFinding, SqlSeverity, TableSchema,

@@ -35,6 +35,12 @@ pub enum RelationshipKind {
     DeclaresEnv = 11,
     /// Config/deployment manifest or service exposes a network port (`source` exposes `port::PORT`).
     ExposesPort = 12,
+    /// Function or statement touches a relational SQL table (`SqlAnalyzer` `SQL_TOUCHES`, bit slot 13).
+    SqlTouches = 13,
+    /// Codegen file generated from an upstream schema/spec artifact (`GENERATED_FROM`, bit slot 14).
+    GeneratedFrom = 14,
+    /// Code or migration alters/reads a schema column (`SCHEMA_TOUCHES`, bit slot 15).
+    SchemaTouches = 15,
 }
 
 impl RelationshipKind {
@@ -54,6 +60,9 @@ impl RelationshipKind {
             Self::ReadsEnv => "READS_ENV",
             Self::DeclaresEnv => "DECLARES_ENV",
             Self::ExposesPort => "EXPOSES_PORT",
+            Self::SqlTouches => "SQL_TOUCHES",
+            Self::GeneratedFrom => "GENERATED_FROM",
+            Self::SchemaTouches => "SCHEMA_TOUCHES",
         }
     }
 }

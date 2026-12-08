@@ -355,6 +355,9 @@ impl PackedEdgeMeta {
             10 => RelationshipKind::ReadsEnv,
             11 => RelationshipKind::DeclaresEnv,
             12 => RelationshipKind::ExposesPort,
+            13 => RelationshipKind::SqlTouches,
+            14 => RelationshipKind::GeneratedFrom,
+            15 => RelationshipKind::SchemaTouches,
             _ => RelationshipKind::DependsOn,
         }
     }
@@ -1630,5 +1633,35 @@ mod tests {
         assert_eq!(fwd_dfs.len(), 2);
         let rev_dfs = g.dfs_reverse_with_scratch(0, 2, &mut scratch);
         assert_eq!(rev_dfs.len(), 2);
+    }
+
+    #[test]
+    fn test_packed_edge_meta_all_16_relationship_kinds_roundtrip() {
+        let all = [
+            RelationshipKind::Calls,
+            RelationshipKind::Imports,
+            RelationshipKind::Inherits,
+            RelationshipKind::Implements,
+            RelationshipKind::ReadsFrom,
+            RelationshipKind::WritesTo,
+            RelationshipKind::DependsOn,
+            RelationshipKind::UsesConfiguration,
+            RelationshipKind::TestedBy,
+            RelationshipKind::RoutesTo,
+            RelationshipKind::ReadsEnv,
+            RelationshipKind::DeclaresEnv,
+            RelationshipKind::ExposesPort,
+            RelationshipKind::SqlTouches,
+            RelationshipKind::GeneratedFrom,
+            RelationshipKind::SchemaTouches,
+        ];
+        assert_eq!(all.len(), 16, "all 4-bit slots 0..=15 must be covered");
+        for (slot, kind) in all.into_iter().enumerate() {
+            assert_eq!(kind as usize, slot);
+            let meta = PackedEdgeMeta::new(42, kind, Confidence::Confirmed);
+            assert_eq!(meta.kind(), kind);
+            assert_eq!(meta.line(), 42);
+            assert_eq!(meta.confidence(), Confidence::Confirmed);
+        }
     }
 }

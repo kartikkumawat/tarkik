@@ -29,9 +29,9 @@ use tree_sitter::Node;
 
 use crate::types::{DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};
 
-/// 4-bit [`RelationshipKind`] discriminant slot reserved for `SQL_TOUCHES` edges
+/// 4-bit [`RelationshipKind`] discriminant slot for `SQL_TOUCHES` edges
 /// packed into [`tarkik_graph::PackedEdgeMeta`] (`(meta.raw() >> 24) & 0x0F`).
-pub const SQL_TOUCHES_KIND_BITS: u8 = 13;
+pub const SQL_TOUCHES_KIND_BITS: u8 = RelationshipKind::SqlTouches as u8;
 
 /// Severity classification for static SQL findings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

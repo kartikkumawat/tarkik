@@ -641,13 +641,42 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
                 .collect()
         };
 
+    // Order 4 (v0.5): Static Guardrails (@generated, config/feature parity, schema migration drift)
+    let mut before_sql = HashMap::new();
+    for rel in &modified_files {
+        if rel.to_ascii_lowercase().ends_with(".sql") {
+            if let Ok(out) = std::process::Command::new("git")
+                .args([
+                    "-C",
+                    &state.root_path.to_string_lossy(),
+                    "show",
+                    &format!("HEAD:{rel}"),
+                ])
+                .output()
+            {
+                if out.status.success() {
+                    if let Ok(txt) = String::from_utf8(out.stdout) {
+                        before_sql.insert(rel.clone(), txt);
+                    }
+                }
+            }
+        }
+    }
+    let guardrail_findings =
+        tarkik_analyzer::evaluate_order4_guardrails(&state.root_path, &modified_files, &before_sql);
+    let schema_hard_errors = guardrail_findings
+        .iter()
+        .filter(|g| g.is_confirmed_schema_breakage())
+        .count();
+
     let hard_errors = security_findings
         .iter()
         .filter(|f| f.severity == SecuritySeverity::Error)
         .count()
         + parity_findings.len()
         + dep_guard_report.blocked_count
-        + occ_conflicts.len();
+        + occ_conflicts.len()
+        + schema_hard_errors;
 
     let consecutive = if hard_errors > 0 {
         state
@@ -716,6 +745,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "config_parity_findings": parity_findings,
             "dep_guard": dep_guard_report,
             "occ_conflicts": occ_conflicts,
+            "guardrail_findings": guardrail_findings,
             "verify_plan_warnings": verify_plan_warnings,
             "clone_warnings": clone_warnings,
             "context_lint_warnings": context_lint_warnings,
@@ -742,6 +772,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "config_parity_findings": parity_findings,
         "dep_guard": dep_guard_report,
         "occ_conflicts": occ_conflicts,
+        "guardrail_findings": guardrail_findings,
         "verify_plan_warnings": verify_plan_warnings,
         "clone_warnings": clone_warnings,
         "context_lint_warnings": context_lint_warnings,

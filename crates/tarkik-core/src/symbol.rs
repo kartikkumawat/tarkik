@@ -41,6 +41,10 @@ pub enum SymbolKind {
     EnvVar,
     /// Synthetic exposed network port entity (`port::<PORT>`).
     Port,
+    /// Generated code artifact carrying a comment-anchored `@generated` / `DO NOT EDIT` header (`u8` slot 18).
+    GeneratedArtifact,
+    /// Literal configuration or Cargo feature key referenced or declared (`u8` slot 19).
+    ConfigKey,
 }
 
 impl SymbolKind {
@@ -65,6 +69,8 @@ impl SymbolKind {
             Self::ApiEndpoint => "api_endpoint",
             Self::EnvVar => "env_var",
             Self::Port => "port",
+            Self::GeneratedArtifact => "generated_artifact",
+            Self::ConfigKey => "config_key",
         }
     }
 }
