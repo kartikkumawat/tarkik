@@ -518,6 +518,9 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         }
     };
 
+    let dep_guard_report =
+        tarkik_analyzer::evaluate_manifest_diff(&state.root_path, &modified_files, None);
+
     let mut modified_symbols: Vec<SymbolId> = Vec::new();
     let mut file_paths_by_id: HashMap<u32, String> = HashMap::new();
     for f in &state.summary.files {
@@ -548,7 +551,8 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         .iter()
         .filter(|f| f.severity == SecuritySeverity::Error)
         .count()
-        + parity_findings.len();
+        + parity_findings.len()
+        + dep_guard_report.blocked_count;
 
     let consecutive = if hard_errors > 0 {
         state
@@ -615,6 +619,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "hard_errors": hard_errors,
             "security_findings": security_findings,
             "config_parity_findings": parity_findings,
+            "dep_guard": dep_guard_report,
             "dynamic_unknown_warnings": dynamic_unknown_warnings,
             "checks_stale": checks_stale,
             "review_pack": pack,
@@ -636,6 +641,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "hard_errors": hard_errors,
         "security_findings": security_findings,
         "config_parity_findings": parity_findings,
+        "dep_guard": dep_guard_report,
         "dynamic_unknown_warnings": dynamic_unknown_warnings,
         "checks_stale": checks_stale,
         "p2p_regression_tests": p2p_tests,

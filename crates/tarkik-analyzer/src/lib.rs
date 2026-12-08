@@ -18,6 +18,7 @@
 //! 11. **Slow Functions:** Highlights high-complexity monolithic functions and recursive cycles.
 //! 12. **Large Binary:** Flags heavy monomorphization bloat across generic functions.
 
+pub mod dep_guard;
 pub mod engine;
 pub mod rules;
 pub mod security_rules;
@@ -26,6 +27,10 @@ pub mod types;
 pub mod visitor;
 
 // Re-exports
+pub use dep_guard::{
+    audit_workspace_dependencies, evaluate_manifest_diff, normalize_package_name, DeclaredDep,
+    DepFinding, DepGuardReport, DepVerdict, Ecosystem, WorkspaceDepIndex,
+};
 pub use engine::{AnalyzerEngine, StaticAnalyzer};
 pub use security_rules::{scan_security_rules, SecurityFinding, SecuritySeverity};
 pub use sql_analyzer::{

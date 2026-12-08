@@ -2961,6 +2961,7 @@ name = "tarkik-analyzer"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "fst",
  "rayon",
  "regex",
  "serde",
@@ -2974,6 +2975,7 @@ dependencies = [
  "tarkik-semantic",
  "tempfile",
  "thiserror 2.0.21",
+ "toml",
  "tracing",
  "tree-sitter",
 ]

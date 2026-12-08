@@ -48,6 +48,7 @@ enum CliAction {
         json: bool,
         no_tests: bool,
         min_severity: Option<DiagnosticSeverity>,
+        online: bool,
     },
     ReviewPack {
         target_dir: Option<PathBuf>,
@@ -660,6 +661,7 @@ where
         let mut target_dir: Option<PathBuf> = None;
         let mut json = false;
         let mut no_tests = false;
+        let mut online = false;
         let mut min_severity: Option<DiagnosticSeverity> = None;
 
         while let Some(arg) = iter.next() {
@@ -671,6 +673,10 @@ where
             }
             if arg == "--json" {
                 json = true;
+                continue;
+            }
+            if arg == "--online" {
+                online = true;
                 continue;
             }
             if arg == "--no-tests" || arg == "--production-only" {
@@ -703,6 +709,7 @@ where
             json,
             no_tests,
             min_severity,
+            online,
         });
     }
 
@@ -940,6 +947,7 @@ fn run_audit(
     json_mode: bool,
     no_tests: bool,
     min_severity: Option<DiagnosticSeverity>,
+    online: bool,
 ) -> Result<()> {
     let target_dir = match target_dir_opt {
         Some(dir) => dir,
@@ -972,8 +980,27 @@ fn run_audit(
             .or_insert(0) += 1;
     }
 
+    let dep_report = tarkik_analyzer::audit_workspace_dependencies(&target_dir);
+    let online_warnings = if online {
+        check_public_registries_online(&dep_report)
+    } else {
+        Vec::new()
+    };
+
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        let mut val = serde_json::to_value(&report)?;
+        if let Some(obj) = val.as_object_mut() {
+            if !dep_report.findings.is_empty() {
+                obj.insert("dep_guard".to_string(), serde_json::to_value(&dep_report)?);
+            }
+            if !online_warnings.is_empty() {
+                obj.insert(
+                    "dep_guard_online".to_string(),
+                    serde_json::to_value(&online_warnings)?,
+                );
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&val)?);
         return Ok(());
     }
 
@@ -1048,8 +1075,106 @@ fn run_audit(
             );
         }
     }
+    if !dep_report.findings.is_empty() {
+        println!("------------------------------------------------------------");
+        println!(
+            "Dependency Guard: {} blocked ({} slopsquatting, {} unpinned), {} unsupported lockfiles",
+            dep_report.blocked_count,
+            dep_report.slopsquatting_count,
+            dep_report.unpinned_count,
+            dep_report.unsupported_lockfile_count,
+        );
+        for f in dep_report.findings.iter().take(10) {
+            println!(
+                " - [{}] {}: {}",
+                f.ecosystem.as_str(),
+                f.manifest_path,
+                f.message
+            );
+        }
+        for w in &online_warnings {
+            println!(" - [online] {w}");
+        }
+    }
     println!("============================================================");
     Ok(())
+}
+
+/// Opt-in `--online` public registry verification for non-private dependencies only.
+/// Enforces compliant `User-Agent`, 4s timeouts, and skips private/custom registries.
+fn check_public_registries_online(report: &tarkik_analyzer::DepGuardReport) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(4)))
+        .user_agent(format!(
+            "tarkik/{} (https://github.com/kartikkumawat/tarkik)",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build()
+        .into();
+
+    for f in report
+        .findings
+        .iter()
+        .filter(|f| {
+            !f.is_private_or_custom && f.verdict != tarkik_analyzer::DepVerdict::LockfileUnsupported
+        })
+        .take(8)
+    {
+        match f.ecosystem {
+            tarkik_analyzer::Ecosystem::Cargo => {
+                let url = format!("https://crates.io/api/v1/crates/{}", f.normalized_name);
+                if let Ok(mut resp) = agent.get(&url).call() {
+                    if let Ok(body) = resp.body_mut().read_to_string() {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                            let recent = json["crate"]["recent_downloads"].as_u64().unwrap_or(0);
+                            if recent < 13_000 {
+                                warnings.push(format!(
+                                    "crates.io '{}': low 90d downloads ({recent} < 13000)",
+                                    f.raw_name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            tarkik_analyzer::Ecosystem::Npm => {
+                let encoded = f.normalized_name.replace('/', "%2F");
+                let dl_url = format!("https://api.npmjs.org/downloads/point/last-week/{encoded}");
+                if let Ok(mut resp) = agent.get(&dl_url).call() {
+                    if let Ok(body) = resp.body_mut().read_to_string() {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                            let dl = json["downloads"].as_u64().unwrap_or(0);
+                            if dl < 1_000 {
+                                warnings.push(format!(
+                                    "npm '{}': low weekly downloads ({dl} < 1000)",
+                                    f.raw_name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            tarkik_analyzer::Ecosystem::Python => {
+                let url = format!("https://pypi.org/pypi/{}/json", f.normalized_name);
+                if let Ok(mut resp) = agent.get(&url).call() {
+                    if let Ok(body) = resp.body_mut().read_to_string() {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                            let release_count =
+                                json["releases"].as_object().map(|m| m.len()).unwrap_or(0);
+                            if release_count <= 1 {
+                                warnings.push(format!(
+                                    "PyPI '{}': single-release package (high slopsquatting risk)",
+                                    f.raw_name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    warnings
 }
 
 fn parse_iso8601_epoch(s: &str) -> Option<u64> {
@@ -1534,7 +1659,8 @@ fn main() -> Result<()> {
             json,
             no_tests,
             min_severity,
-        } => run_audit(target_dir, json, no_tests, min_severity),
+            online,
+        } => run_audit(target_dir, json, no_tests, min_severity, online),
         CliAction::ReviewPack {
             target_dir,
             diff_range,
@@ -3130,6 +3256,7 @@ mod tests {
                 json: false,
                 no_tests: false,
                 min_severity: None,
+                online: false,
             }
         );
         assert_eq!(
@@ -3139,6 +3266,7 @@ mod tests {
                 json: false,
                 no_tests: false,
                 min_severity: None,
+                online: false,
             }
         );
         assert_eq!(
@@ -3147,6 +3275,7 @@ mod tests {
                 "audit",
                 "--json",
                 "--no-tests",
+                "--online",
                 "--min-severity=warning",
                 "crates/tarkik-core"
             ]))
@@ -3156,6 +3285,7 @@ mod tests {
                 json: true,
                 no_tests: true,
                 min_severity: Some(DiagnosticSeverity::Warning),
+                online: true,
             }
         );
         assert!(parse_args(to_args(&["tarkik", "audit", "--unknown-flag"])).is_err());
