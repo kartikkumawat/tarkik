@@ -2961,7 +2961,9 @@ name = "tarkik-analyzer"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "fst",
+ "petgraph",
  "rayon",
  "regex",
  "serde",
@@ -2997,6 +2999,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tarkik-analyzer",
+ "tarkik-context",
  "tarkik-core",
  "tarkik-explorer",
  "tarkik-filesystem",
@@ -3021,6 +3024,7 @@ name = "tarkik-context"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "parking_lot",
  "regex",
  "serde",
@@ -3255,6 +3259,7 @@ dependencies = [
  "crossbeam-channel",
  "parking_lot",
  "rayon",
+ "serde",
  "smallvec",
  "streaming-iterator",
  "tarkik-core",
