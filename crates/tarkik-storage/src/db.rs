@@ -3,6 +3,7 @@
 use foldhash::{HashMap, HashSet};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -192,6 +193,20 @@ pub struct IncrementalDbDelta {
     pub deleted_file_paths: Vec<String>,
     /// Optional revision label for newly inserted edges.
     pub revision_id: Option<String>,
+}
+
+/// Persisted LCOV runtime coverage link keyed by stable names (`test_id`, `rel_path`, `symbol_name`)
+/// rather than raw volatile `SymbolId` integers so entries survive cold `--persist` rebuilds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeCoverageRow {
+    /// Logical test case / `TN:` identifier or explicit `--test` name.
+    pub test_id: String,
+    /// Workspace-relative POSIX path containing `symbol_name`.
+    pub rel_path: String,
+    /// Covered symbol qualified or short name.
+    pub symbol_name: String,
+    /// Total executed hits recorded across covered lines.
+    pub hit_count: u64,
 }
 
 /// Computes the exclusive upper bound for a lowercased `COLLATE NOCASE` prefix range query
@@ -1632,6 +1647,78 @@ impl StorageEngine {
             let mut out = Vec::new();
             for row in rows {
                 out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Upserts imported runtime LCOV coverage rows keyed by `(test_id, rel_path, symbol_name)`.
+    pub fn upsert_runtime_coverage_batch(
+        &self,
+        rows: &[RuntimeCoverageRow],
+    ) -> StorageResult<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let rows_owned = rows.to_vec();
+        self.exec_write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut count = 0usize;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO runtime_coverage (test_id, rel_path, symbol_name, hit_count, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(test_id, rel_path, symbol_name) DO UPDATE SET
+                         hit_count = MAX(runtime_coverage.hit_count, excluded.hit_count),
+                         imported_at = excluded.imported_at",
+                )?;
+                for row in &rows_owned {
+                    count += stmt.execute(params![
+                        row.test_id,
+                        row.rel_path,
+                        row.symbol_name,
+                        row.hit_count.min(i64::MAX as u64) as i64,
+                        now_s
+                    ])?;
+                }
+            }
+            tx.commit()?;
+            Ok(count)
+        })
+    }
+
+    /// Queries persisted `runtime_coverage` rows matching any of the given workspace-relative POSIX paths.
+    pub fn query_runtime_coverage_for_paths(
+        &self,
+        rel_paths: &[&str],
+    ) -> StorageResult<Vec<RuntimeCoverageRow>> {
+        if rel_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let owned: Vec<String> = rel_paths.iter().map(|p| p.replace('\\', "/")).collect();
+        self.with_reader(move |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT test_id, rel_path, symbol_name, hit_count \
+                 FROM runtime_coverage WHERE rel_path = ?1 \
+                 ORDER BY hit_count DESC, test_id ASC",
+            )?;
+            let mut out = Vec::new();
+            for p in &owned {
+                let rows = stmt.query_map([p], |r| {
+                    Ok(RuntimeCoverageRow {
+                        test_id: r.get(0)?,
+                        rel_path: r.get(1)?,
+                        symbol_name: r.get(2)?,
+                        hit_count: r.get::<_, i64>(3)?.max(0) as u64,
+                    })
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
             }
             Ok(out)
         })

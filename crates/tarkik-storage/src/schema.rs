@@ -158,6 +158,18 @@ CREATE TABLE IF NOT EXISTS scip_file_hashes (
     blake3_hash TEXT NOT NULL,
     imported_at INTEGER NOT NULL
 );
+
+-- Name-keyed LCOV runtime test coverage surviving slab rebuilds & delta compactions
+CREATE TABLE IF NOT EXISTS runtime_coverage (
+    test_id TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    symbol_name TEXT NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    imported_at INTEGER NOT NULL,
+    PRIMARY KEY (test_id, rel_path, symbol_name)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_coverage_target
+    ON runtime_coverage(rel_path, symbol_name);
 "#;
 
 /// SQL statements to drop FTS5 sync triggers before bulk symbol ingestion.

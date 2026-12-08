@@ -41,6 +41,8 @@ pub enum TestFramework {
     CargoTest,
     /// Python Pytest test runner (`pytest`).
     PyTest,
+    /// JavaScript/TypeScript Vitest test runner (`vitest run`).
+    Vitest,
     /// Custom or user-specified test runner.
     Custom(String),
 }
@@ -51,9 +53,50 @@ impl TestFramework {
         match self {
             Self::CargoTest => "cargo_test",
             Self::PyTest => "pytest",
+            Self::Vitest => "vitest",
             Self::Custom(name) => name.as_str(),
         }
     }
+}
+
+/// Explicit confidence contract for predictive test slicing (`TRACE_BACKED` vs `STATIC_ONLY_PARTIAL`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TestSliceConfidence {
+    /// Backed by persisted runtime LCOV coverage links (`TN:` / `--test`).
+    TraceBacked,
+    /// Derived purely from static call-graph linkage without runtime coverage traces.
+    #[default]
+    StaticOnlyPartial,
+}
+
+impl TestSliceConfidence {
+    /// Wire/display string (`TRACE_BACKED` or `STATIC_ONLY_PARTIAL`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TraceBacked => "TRACE_BACKED",
+            Self::StaticOnlyPartial => "STATIC_ONLY_PARTIAL",
+        }
+    }
+}
+
+impl fmt::Display for TestSliceConfidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+/// Runtime test-to-symbol link derived from persisted LCOV traces (`RuntimeObserved`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeCoverageLink {
+    /// Logical test identifier (`TN:` or `--test`).
+    pub test_id: String,
+    /// Workspace-relative POSIX file path.
+    pub rel_path: String,
+    /// Covered target symbol name.
+    pub symbol_name: String,
+    /// Executed hit count recorded by LCOV `DA:`.
+    pub hit_count: u64,
 }
 
 impl fmt::Display for TestFramework {
@@ -148,6 +191,10 @@ pub struct ImpactReport {
     pub has_cycles: bool,
     /// Overall confidence score for the analysis (Principle 5).
     pub confidence: Confidence,
+    /// Explicit test slice confidence tag (`TRACE_BACKED` vs `STATIC_ONLY_PARTIAL`).
+    pub test_confidence: TestSliceConfidence,
+    /// Runtime trace-observed coverage links attached for this symbol (if imported).
+    pub runtime_trace_links: Vec<RuntimeCoverageLink>,
     /// Concise human- and AI-readable assessment summary.
     pub summary: String,
 }
@@ -173,6 +220,10 @@ pub struct FileImpactReport {
     pub recommended_test_command: Option<String>,
     /// Per-symbol detailed impact reports for each symbol declared in the file.
     pub symbol_reports: Vec<ImpactReport>,
+    /// Explicit test slice confidence tag (`TRACE_BACKED` vs `STATIC_ONLY_PARTIAL`).
+    pub test_confidence: TestSliceConfidence,
+    /// Runtime trace-observed coverage links attached for this file (if imported).
+    pub runtime_trace_links: Vec<RuntimeCoverageLink>,
     /// Concise human- and AI-readable summary.
     pub summary: String,
 }

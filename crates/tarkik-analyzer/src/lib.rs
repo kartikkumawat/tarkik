@@ -19,6 +19,7 @@
 //! 12. **Large Binary:** Flags heavy monomorphization bloat across generic functions.
 
 pub mod clone_gate;
+pub mod context_lint;
 pub mod dep_guard;
 pub mod engine;
 pub mod rules;
@@ -34,6 +35,11 @@ pub use clone_gate::{
     CloneGateWarning, CloneLang, CloneMatch, FindReusableReport, CLONE_SCHEMA_VERSION,
     FIND_REUSABLE_JACCARD_THRESHOLD, FIND_REUSABLE_MIN_AST_NODES, MIN_UNIQUE_4GRAMS,
     VERIFY_DIFF_JACCARD_THRESHOLD, VERIFY_DIFF_MIN_AST_NODES,
+};
+pub use context_lint::{
+    discover_instruction_files, evaluate_context_lint_on_diff, lint_context_files,
+    ContextLintFinding, ContextLintKind, ContextLintReport, CONTEXT_BLOAT_MIN_LINES,
+    FOSSILIZATION_MIN_SUBSEQUENT_COMMITS,
 };
 pub use dep_guard::{
     audit_workspace_dependencies, evaluate_manifest_diff, normalize_package_name, DeclaredDep,

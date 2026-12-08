@@ -406,7 +406,7 @@ mod tests {
             .collect();
         storage.upsert_files_batch(batch).unwrap();
 
-        // Commit 1: 2 files -> recorded; Commit 2: 35 files (> 30) -> skipped for co_changes!
+        // Commit 1: 2 files -> recorded; Commit 2: 35 files (> 30) -> skipped; Commit 3: 55 files (> 50) -> skipped!
         let commits = vec![
             ParsedCommit {
                 is_bugfix: true,
@@ -416,6 +416,10 @@ mod tests {
                 is_bugfix: false,
                 files: (0..35).map(|i| format!("src/f{i}.rs")).collect(),
             },
+            ParsedCommit {
+                is_bugfix: false,
+                files: (0..55).map(|i| format!("src/f{}.rs", i % 35)).collect(),
+            },
         ];
         storage
             .apply_git_churn_batch("sha_test_1", false, &commits)
@@ -424,8 +428,8 @@ mod tests {
         let churn = storage
             .query_file_churn(&["src/f0.rs", "src/f20.rs"])
             .unwrap();
-        assert_eq!(churn.get("src/f0.rs"), Some(&(2, 1)));
-        assert_eq!(churn.get("src/f20.rs"), Some(&(1, 0)));
+        assert_eq!(churn.get("src/f0.rs"), Some(&(3, 1)));
+        assert_eq!(churn.get("src/f20.rs"), Some(&(2, 0)));
 
         // f0 <-> f1 coupled, f20 has 0 co_changes because 35-file commit was skipped
         let hits_f1 = storage.query_co_changes(&["src/f1.rs"], 1, 10).unwrap();

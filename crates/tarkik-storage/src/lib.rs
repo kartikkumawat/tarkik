@@ -36,7 +36,7 @@ pub use blob_pack::{
 pub use cas::ContentAddressedStore;
 pub use db::{
     nocase_upper_bound, CompilerEdgeInput, DeltaEdgeRow, DeltaSymbolRow, FtsSymbolHit,
-    IncrementalDbDelta, PersistedFileMeta, PersistedSymbolRef, StorageEngine,
+    IncrementalDbDelta, PersistedFileMeta, PersistedSymbolRef, RuntimeCoverageRow, StorageEngine,
 };
 pub use delta::{DeltaEdge, GraphDelta};
 pub use error::{StorageError, StorageResult};

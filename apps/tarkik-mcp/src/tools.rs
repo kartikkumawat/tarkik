@@ -1818,14 +1818,48 @@ fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallTo
 
     if let Some(sym) = symbol_name {
         match analyzer.analyze_symbol_by_name(sym, max_depth) {
-            Ok(report) => Ok(CallToolResult::json(&report)?),
+            Ok(mut report) => {
+                if let Ok(rows) = state
+                    .storage
+                    .query_runtime_coverage_for_paths(&[report.target_file.as_str()])
+                {
+                    let links: Vec<tarkik_impact::RuntimeCoverageLink> = rows
+                        .into_iter()
+                        .map(|r| tarkik_impact::RuntimeCoverageLink {
+                            test_id: r.test_id,
+                            rel_path: r.rel_path,
+                            symbol_name: r.symbol_name,
+                            hit_count: r.hit_count,
+                        })
+                        .collect();
+                    ImpactAnalyzer::apply_runtime_coverage(&mut report, &links);
+                }
+                Ok(CallToolResult::json(&report)?)
+            }
             Err(e) => Ok(CallToolResult::error(format!(
                 "Impact analysis failed: {e}"
             ))),
         }
     } else if let Some(path) = file_path {
         match analyzer.analyze_file(path, max_depth) {
-            Ok(report) => Ok(CallToolResult::json(&report)?),
+            Ok(mut report) => {
+                if let Ok(rows) = state
+                    .storage
+                    .query_runtime_coverage_for_paths(&[report.file_path.as_str()])
+                {
+                    let links: Vec<tarkik_impact::RuntimeCoverageLink> = rows
+                        .into_iter()
+                        .map(|r| tarkik_impact::RuntimeCoverageLink {
+                            test_id: r.test_id,
+                            rel_path: r.rel_path,
+                            symbol_name: r.symbol_name,
+                            hit_count: r.hit_count,
+                        })
+                        .collect();
+                    ImpactAnalyzer::apply_runtime_coverage_file(&mut report, &links);
+                }
+                Ok(CallToolResult::json(&report)?)
+            }
             Err(e) => Ok(CallToolResult::error(format!(
                 "Impact analysis failed: {e}"
             ))),

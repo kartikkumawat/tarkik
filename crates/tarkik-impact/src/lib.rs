@@ -33,9 +33,12 @@ pub use review_pack::{
     P2pRegressionTest, ReviewBucket, ReviewFileSummary, ReviewPack,
 };
 pub use test_linkage::{
-    detect_framework, format_batch_command, format_run_command, is_test_symbol,
+    detect_cargo_package_name, detect_framework, format_batch_command, format_run_command,
+    format_workspace_batch_command, format_workspace_run_command, is_test_symbol,
+    normalize_lcov_source_path, parse_lcov_to_runtime_coverage, LcovImportSummary, SymbolLineSpan,
+    MAX_TEST_BATCH_TARGETS,
 };
 pub use types::{
     AffectedTest, DownstreamFile, FileImpactReport, ImpactReport, ImpactSeverity, ImpactedCaller,
-    TestFramework,
+    RuntimeCoverageLink, TestFramework, TestSliceConfidence,
 };

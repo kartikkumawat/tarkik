@@ -534,6 +534,15 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
     )
     .unwrap_or_default();
 
+    // Order 4a (v0.4): Scoped context-lint (runs ONLY when diff touches instruction file or referenced path)
+    let context_lint_warnings = tarkik_analyzer::evaluate_context_lint_on_diff(
+        &state.root_path,
+        &modified_files,
+        &state.graph,
+        state.pipeline.interner(),
+    )
+    .unwrap_or_default();
+
     let mut modified_symbols: Vec<SymbolId> = Vec::new();
     let mut file_paths_by_id: HashMap<u32, String> = HashMap::new();
     for f in &state.summary.files {
@@ -635,6 +644,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
             "dep_guard": dep_guard_report,
             "verify_plan_warnings": verify_plan_warnings,
             "clone_warnings": clone_warnings,
+            "context_lint_warnings": context_lint_warnings,
             "dynamic_unknown_warnings": dynamic_unknown_warnings,
             "checks_stale": checks_stale,
             "review_pack": pack,
@@ -659,6 +669,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         "dep_guard": dep_guard_report,
         "verify_plan_warnings": verify_plan_warnings,
         "clone_warnings": clone_warnings,
+        "context_lint_warnings": context_lint_warnings,
         "dynamic_unknown_warnings": dynamic_unknown_warnings,
         "checks_stale": checks_stale,
         "p2p_regression_tests": p2p_tests,

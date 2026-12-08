@@ -12,6 +12,7 @@ use crate::test_linkage::{
 };
 use crate::types::{
     AffectedTest, DownstreamFile, FileImpactReport, ImpactReport, ImpactSeverity, ImpactedCaller,
+    RuntimeCoverageLink, TestSliceConfidence,
 };
 
 /// High-performance Change Impact and Blast Radius Analyzer.
@@ -288,6 +289,8 @@ impl<'a> ImpactAnalyzer<'a> {
             recommended_test_command,
             has_cycles,
             confidence: overall_confidence,
+            test_confidence: TestSliceConfidence::StaticOnlyPartial,
+            runtime_trace_links: Vec::new(),
             summary,
         })
     }
@@ -395,6 +398,8 @@ impl<'a> ImpactAnalyzer<'a> {
                 downstream_files: Vec::new(),
                 recommended_test_command: None,
                 symbol_reports: Vec::new(),
+                test_confidence: TestSliceConfidence::StaticOnlyPartial,
+                runtime_trace_links: Vec::new(),
                 summary: format!(
                     "File '{}' has 0 modified symbols to analyze.",
                     reference_path
@@ -505,7 +510,125 @@ impl<'a> ImpactAnalyzer<'a> {
             downstream_files,
             recommended_test_command,
             symbol_reports: reports,
+            test_confidence: TestSliceConfidence::StaticOnlyPartial,
+            runtime_trace_links: Vec::new(),
             summary,
         })
+    }
+
+    /// Attaches persisted LCOV `runtime_coverage` trace links to an [`ImpactReport`],
+    /// upgrading `test_confidence` to [`TestSliceConfidence::TraceBacked`] when any link
+    /// matches `target_file` / target symbols.
+    pub fn apply_runtime_coverage(report: &mut ImpactReport, links: &[RuntimeCoverageLink]) {
+        let target_norm = report.target_file.replace('\\', "/");
+        let matched: Vec<RuntimeCoverageLink> = links
+            .iter()
+            .filter(|l| {
+                l.rel_path == target_norm
+                    && (l.symbol_name == report.target_name
+                        || l.symbol_name == report.target_qualified_name)
+            })
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            report.test_confidence = TestSliceConfidence::TraceBacked;
+            report.runtime_trace_links = matched;
+        }
+    }
+
+    /// Attaches persisted LCOV `runtime_coverage` trace links to a [`FileImpactReport`],
+    /// upgrading `test_confidence` to [`TestSliceConfidence::TraceBacked`] when any link
+    /// matches `file_path` or its child symbol reports.
+    pub fn apply_runtime_coverage_file(
+        report: &mut FileImpactReport,
+        links: &[RuntimeCoverageLink],
+    ) {
+        let file_norm = report.file_path.replace('\\', "/");
+        for sym_rep in &mut report.symbol_reports {
+            Self::apply_runtime_coverage(sym_rep, links);
+        }
+        let matched: Vec<RuntimeCoverageLink> = links
+            .iter()
+            .filter(|l| l.rel_path == file_norm)
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            report.test_confidence = TestSliceConfidence::TraceBacked;
+            report.runtime_trace_links = matched;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarkik_core::{Position, Span, SymbolKind};
+    use tarkik_graph::GraphNode;
+
+    #[test]
+    fn test_apply_runtime_coverage_upgrades_confidence_to_trace_backed() {
+        let interner = StringInterner::new();
+        let sym_table = SymbolTable::new();
+        let mut graph = TarkikGraph::new();
+        let s_id = SymbolId::new(1);
+        let f_id = FileId::new(1);
+        let s_name = interner.intern("verify_jwt");
+        sym_table.insert(tarkik_semantic::SymbolRecord {
+            id: s_id,
+            name: s_name,
+            qualified_name: s_name,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: f_id,
+            scope_id: tarkik_semantic::ScopeId::new(0),
+            span: Span::new(Position::new(1, 1, 0), Position::new(10, 1, 10)),
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: Some("pub fn verify_jwt()".to_string()),
+            docstring: None,
+        });
+        graph.add_node(GraphNode::new(
+            s_id,
+            s_name,
+            s_name,
+            SymbolKind::Function,
+            Visibility::Public,
+            f_id,
+            Span::new(Position::new(1, 1, 0), Position::new(10, 1, 10)),
+            Confidence::Confirmed,
+            false,
+        ));
+        let files = [ProcessedFileReport {
+            relative_path: "src/auth.rs".to_string(),
+            revision: tarkik_core::RevisionId::new("r1"),
+            language: tarkik_language::SupportedLanguage::Rust,
+            line_count: 10,
+            size_bytes: 100,
+            semantic: tarkik_semantic::SemanticFileSummary {
+                file_id: f_id,
+                scope_tree: tarkik_semantic::ScopeTree::new(Span::default()),
+                symbols: Vec::new(),
+                references: Vec::new(),
+                confirmed_references: 0,
+                inferred_references: 0,
+                unresolved_references: 0,
+            },
+            imports: Vec::new(),
+            syntax_errors_count: 0,
+        }];
+
+        let analyzer = ImpactAnalyzer::new(&graph, &sym_table, &interner, &files, &[]);
+        let mut rep = analyzer.analyze_symbol(s_id, 2).unwrap();
+        assert_eq!(rep.test_confidence, TestSliceConfidence::StaticOnlyPartial);
+
+        let links = vec![RuntimeCoverageLink {
+            test_id: "integration_auth::test_login".to_string(),
+            rel_path: "src/auth.rs".to_string(),
+            symbol_name: "verify_jwt".to_string(),
+            hit_count: 4,
+        }];
+        ImpactAnalyzer::apply_runtime_coverage(&mut rep, &links);
+        assert_eq!(rep.test_confidence, TestSliceConfidence::TraceBacked);
+        assert_eq!(rep.runtime_trace_links.len(), 1);
     }
 }

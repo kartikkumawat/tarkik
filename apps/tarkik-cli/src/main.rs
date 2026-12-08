@@ -69,6 +69,22 @@ enum CliAction {
         target_dir: Option<PathBuf>,
         json: bool,
     },
+    ContextLint {
+        target_dir: Option<PathBuf>,
+        json: bool,
+    },
+    TraceImport {
+        lcov_path: PathBuf,
+        test_id: Option<String>,
+        target_dir: Option<PathBuf>,
+        json: bool,
+    },
+    ImpactTests {
+        target: String,
+        target_dir: Option<PathBuf>,
+        tests_only: bool,
+        json: bool,
+    },
     ReviewPack {
         target_dir: Option<PathBuf>,
         diff_range: String,
@@ -823,6 +839,136 @@ where
         return Ok(CliAction::FindReusable {
             query,
             target_dir,
+            json,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("context-lint") {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut json = false;
+        for arg in iter.by_ref() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown flag '{arg}' for 'tarkik context-lint'.");
+            }
+            if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}' for 'tarkik context-lint'.");
+            }
+        }
+        return Ok(CliAction::ContextLint { target_dir, json });
+    }
+
+    if iter.peek().map(String::as_str) == Some("trace") {
+        let _ = iter.next();
+        if iter.peek().map(String::as_str) == Some("import") {
+            let _ = iter.next();
+        }
+        let mut lcov_path: Option<PathBuf> = None;
+        let mut test_id: Option<String> = None;
+        let mut target_dir: Option<PathBuf> = None;
+        let mut json = false;
+        while let Some(arg) = iter.next() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--lcov=") {
+                lcov_path = Some(PathBuf::from(val));
+                continue;
+            }
+            if arg == "--lcov" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Missing file path after --lcov"))?;
+                lcov_path = Some(PathBuf::from(val));
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--test=") {
+                test_id = Some(val.to_string());
+                continue;
+            }
+            if arg == "--test" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Missing test identifier after --test"))?;
+                test_id = Some(val);
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown flag '{arg}' for 'tarkik trace import'.");
+            }
+            if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}' for 'tarkik trace import'.");
+            }
+        }
+        let lcov_path = lcov_path
+            .ok_or_else(|| anyhow::anyhow!("Missing '--lcov <FILE>' for 'tarkik trace import'."))?;
+        return Ok(CliAction::TraceImport {
+            lcov_path,
+            test_id,
+            target_dir,
+            json,
+        });
+    }
+
+    if iter.peek().map(String::as_str) == Some("impact") {
+        let _ = iter.next();
+        let mut target: Option<String> = None;
+        let mut target_dir: Option<PathBuf> = None;
+        let mut tests_only = false;
+        let mut json = false;
+        for arg in iter.by_ref() {
+            if matches!(arg.as_str(), "-h" | "--help") {
+                return Ok(CliAction::Help);
+            }
+            if matches!(arg.as_str(), "-V" | "--version") {
+                return Ok(CliAction::Version);
+            }
+            if arg == "--tests" {
+                tests_only = true;
+                continue;
+            }
+            if arg == "--json" {
+                json = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                bail!("Unknown flag '{arg}' for 'tarkik impact'.");
+            }
+            if target.is_none() {
+                target = Some(arg);
+            } else if target_dir.is_none() {
+                target_dir = Some(PathBuf::from(arg));
+            } else {
+                bail!("Unexpected argument '{arg}' for 'tarkik impact'.");
+            }
+        }
+        let target = target
+            .ok_or_else(|| anyhow::anyhow!("Missing <SYMBOL_OR_FILE> for 'tarkik impact'."))?;
+        return Ok(CliAction::ImpactTests {
+            target,
+            target_dir,
+            tests_only,
             json,
         });
     }
@@ -1618,6 +1764,249 @@ fn run_find_reusable(query: &str, target_dir_opt: Option<PathBuf>, json_mode: bo
     Ok(())
 }
 
+fn run_context_lint(target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
+    let root = resolve_target_dir(target_dir_opt)?;
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(registry);
+    let summary = pipeline.ingest_repository(&root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+
+    let report = tarkik_analyzer::lint_context_files(&root, &graph, pipeline.interner())?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Context-Drift Lint ({} instruction file(s) scanned, {} finding(s))",
+            report.scanned_files.len(),
+            report.findings.len()
+        );
+        for f in &report.findings {
+            println!(
+                " - [{}:{}: {:?}] {}",
+                f.instruction_file, f.line, f.kind, f.message
+            );
+        }
+    }
+    Ok(())
+}
+
+fn run_trace_import(
+    lcov_path: &Path,
+    test_id: Option<String>,
+    target_dir_opt: Option<PathBuf>,
+    json_mode: bool,
+) -> Result<()> {
+    let root = resolve_target_dir(target_dir_opt)?;
+    let lcov_abs = if lcov_path.is_absolute() {
+        lcov_path.to_path_buf()
+    } else {
+        root.join(lcov_path)
+    };
+    let lcov_text = fs::read_to_string(&lcov_abs)
+        .with_context(|| format!("Failed to read LCOV file '{}'", lcov_abs.display()))?;
+
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(registry);
+    let summary = pipeline.ingest_repository(&root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+
+    let mut spans = Vec::new();
+    for f in &summary.files {
+        for s in &f.semantic.symbols {
+            if let Some(node) = graph.get_node(s.id) {
+                let name = pipeline
+                    .interner()
+                    .resolve(node.qualified_name)
+                    .or_else(|| pipeline.interner().resolve(node.name));
+                if let Some(sym_name) = name {
+                    spans.push(tarkik_impact::SymbolLineSpan {
+                        rel_path: f.relative_path.clone(),
+                        symbol_name: sym_name.to_string(),
+                        start_line: node.span.start.line,
+                        end_line: node.span.end.line,
+                    });
+                }
+            }
+        }
+    }
+
+    let imported = tarkik_impact::parse_lcov_to_runtime_coverage(
+        &lcov_text,
+        &root,
+        &spans,
+        test_id.as_deref(),
+    )?;
+
+    let tarkik_dir = root.join(".tarkik");
+    fs::create_dir_all(&tarkik_dir)?;
+    let storage = StorageEngine::open(tarkik_dir.join("tarkik.db"))?;
+    let db_rows: Vec<tarkik_storage::RuntimeCoverageRow> = imported
+        .links
+        .iter()
+        .map(|l| tarkik_storage::RuntimeCoverageRow {
+            test_id: l.test_id.clone(),
+            rel_path: l.rel_path.clone(),
+            symbol_name: l.symbol_name.clone(),
+            hit_count: l.hit_count,
+        })
+        .collect();
+    let persisted = storage.upsert_runtime_coverage_batch(&db_rows)?;
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "records_processed": imported.records_processed,
+                "covered_lines_mapped": imported.covered_lines_mapped,
+                "runtime_links_persisted": persisted,
+                "links": imported.links,
+            }))?
+        );
+    } else {
+        println!(
+            "LCOV Trace Import: {} SF record(s), {} covered line(s) mapped, {} RuntimeObserved row(s) persisted into tarkik.db",
+            imported.records_processed, imported.covered_lines_mapped, persisted
+        );
+    }
+    Ok(())
+}
+
+fn run_impact_tests(
+    target: &str,
+    target_dir_opt: Option<PathBuf>,
+    tests_only: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let root = resolve_target_dir(target_dir_opt)?;
+    let registry = Arc::new(LanguageRegistry::new());
+    let pipeline = SemanticPipeline::new(registry);
+    let summary = pipeline.ingest_repository(&root)?;
+    let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+    let cycles = detect_cycles(&graph);
+    let analyzer = ImpactAnalyzer::new(
+        &graph,
+        pipeline.symbol_table(),
+        pipeline.interner(),
+        &summary.files,
+        &cycles,
+    );
+
+    let db_path = root.join(".tarkik").join("tarkik.db");
+    let storage = if db_path.exists() {
+        StorageEngine::open(&db_path).ok()
+    } else {
+        None
+    };
+
+    let norm_target = target.replace('\\', "/");
+    if root.join(&norm_target).is_file() {
+        let mut rep = analyzer.analyze_file(&norm_target, 5)?;
+        rep.recommended_test_command =
+            tarkik_impact::format_workspace_batch_command(Some(&root), &rep.affected_tests);
+        if let Some(ref st) = storage {
+            if let Ok(rows) = st.query_runtime_coverage_for_paths(&[rep.file_path.as_str()]) {
+                let links: Vec<tarkik_impact::RuntimeCoverageLink> = rows
+                    .into_iter()
+                    .map(|r| tarkik_impact::RuntimeCoverageLink {
+                        test_id: r.test_id,
+                        rel_path: r.rel_path,
+                        symbol_name: r.symbol_name,
+                        hit_count: r.hit_count,
+                    })
+                    .collect();
+                ImpactAnalyzer::apply_runtime_coverage_file(&mut rep, &links);
+            }
+        }
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        } else {
+            println!(
+                "Predictive Test Slice ({}, confidence={})",
+                rep.file_path, rep.test_confidence
+            );
+            for t in &rep.affected_tests {
+                println!(
+                    " - {} [{}:{}] -> {}",
+                    t.test_name,
+                    t.file_path,
+                    t.framework,
+                    tarkik_impact::format_workspace_run_command(
+                        Some(&root),
+                        &t.framework,
+                        &t.file_path,
+                        &t.test_name,
+                    )
+                );
+            }
+            for rt in &rep.runtime_trace_links {
+                println!(
+                    " - [TRACE] {} -> {}::{} (hits={})",
+                    rt.test_id, rt.rel_path, rt.symbol_name, rt.hit_count
+                );
+            }
+            if let Some(cmd) = &rep.recommended_test_command {
+                println!("Recommended batch command: {cmd}");
+            }
+            if !tests_only {
+                println!("{}", rep.summary);
+            }
+        }
+    } else {
+        let mut rep = analyzer.analyze_symbol_by_name(target, 5)?;
+        rep.recommended_test_command =
+            tarkik_impact::format_workspace_batch_command(Some(&root), &rep.affected_tests);
+        if let Some(ref st) = storage {
+            if let Ok(rows) = st.query_runtime_coverage_for_paths(&[rep.target_file.as_str()]) {
+                let links: Vec<tarkik_impact::RuntimeCoverageLink> = rows
+                    .into_iter()
+                    .map(|r| tarkik_impact::RuntimeCoverageLink {
+                        test_id: r.test_id,
+                        rel_path: r.rel_path,
+                        symbol_name: r.symbol_name,
+                        hit_count: r.hit_count,
+                    })
+                    .collect();
+                ImpactAnalyzer::apply_runtime_coverage(&mut rep, &links);
+            }
+        }
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        } else {
+            println!(
+                "Predictive Test Slice ({} in {}, confidence={})",
+                rep.target_qualified_name, rep.target_file, rep.test_confidence
+            );
+            for t in &rep.affected_tests {
+                println!(
+                    " - {} [{}:{}] -> {}",
+                    t.test_name,
+                    t.file_path,
+                    t.framework,
+                    tarkik_impact::format_workspace_run_command(
+                        Some(&root),
+                        &t.framework,
+                        &t.file_path,
+                        &t.test_name,
+                    )
+                );
+            }
+            for rt in &rep.runtime_trace_links {
+                println!(
+                    " - [TRACE] {} -> {}::{} (hits={})",
+                    rt.test_id, rt.rel_path, rt.symbol_name, rt.hit_count
+                );
+            }
+            if let Some(cmd) = &rep.recommended_test_command {
+                println!("Recommended batch command: {cmd}");
+            }
+            if !tests_only {
+                println!("{}", rep.summary);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_iso8601_epoch(s: &str) -> Option<u64> {
     let trimmed = s.trim();
     if trimmed.len() < 19 {
@@ -2129,6 +2518,19 @@ fn main() -> Result<()> {
             target_dir,
             json,
         } => run_find_reusable(&query, target_dir, json),
+        CliAction::ContextLint { target_dir, json } => run_context_lint(target_dir, json),
+        CliAction::TraceImport {
+            lcov_path,
+            test_id,
+            target_dir,
+            json,
+        } => run_trace_import(&lcov_path, test_id, target_dir, json),
+        CliAction::ImpactTests {
+            target,
+            target_dir,
+            tests_only,
+            json,
+        } => run_impact_tests(&target, target_dir, tests_only, json),
         CliAction::ReviewPack {
             target_dir,
             diff_range,

@@ -31,4 +31,8 @@ pub enum ImpactError {
     /// Generic internal impact analysis failure.
     #[error("Impact analysis internal error: {0}")]
     Internal(String),
+
+    /// Invalid input or trace data rejected by impact/trace parser.
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
 }
