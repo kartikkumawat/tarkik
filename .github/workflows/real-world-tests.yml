@@ -362,6 +362,9 @@ jobs:
               return sorted(norm, key=lambda x: json.dumps(x, sort_keys=True))
 
           # S2 (part 1): Cold(sha_a) -> Incremental(sha_b)
+          # Backdate freshly cloned sha_a mtimes past the 2s racy-git window so only
+          # files modified by `git checkout sha_b` are treated as dirty.
+          backdate_mtimes(s2, delta_s=5.0)
           subprocess.run([tarkik, str(s2), "--persist"], check=True)
           cur_a = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
 
@@ -376,6 +379,9 @@ jobs:
           cur_b_inc = (s2 / ".tarkik" / "CURRENT").read_text(encoding="utf-8")
           assert cur_b_inc != cur_a or list((s2 / ".tarkik").glob("graph.*.slab")), "CURRENT did not persist on sha_b"
           if expect_symbols and inc1_payload.get("files_parsed", 0) > 0:
+              assert inc1_payload.get("incremental") is True, (
+                  f"Expected incremental parse on sha_a->sha_b, got {inc1_payload}"
+              )
               assert list((s2 / ".tarkik").glob("blobs.*.pack")), "Missing blobs.<gen>.pack after incremental sha_a->sha_b"
               assert list((s2 / ".tarkik").glob("blobs.*.idx")), "Missing blobs.<gen>.idx after incremental sha_a->sha_b"
 
