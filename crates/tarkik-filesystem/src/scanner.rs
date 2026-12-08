@@ -301,15 +301,11 @@ impl RepositoryScanner {
 
         let filter_exclusions = Arc::new(self.config.custom_exclusions.clone());
         builder.filter_entry(move |entry| {
-            if entry.file_type().is_some_and(|ft| ft.is_dir())
+            !(entry.file_type().is_some_and(|ft| ft.is_dir())
                 && is_excluded_dir_name_bytes(
                     entry.file_name().as_encoded_bytes(),
                     &filter_exclusions,
-                )
-            {
-                return false;
-            }
-            true
+                ))
         });
 
         // Add custom ignore rules across all configured exclusions
