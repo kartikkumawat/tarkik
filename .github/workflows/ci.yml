@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -26,7 +30,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - uses: actions/setup-python@v7
         with:
@@ -45,8 +49,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Run Clippy
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (Default Features)
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Clippy (bundled-extra-langs)
+        run: cargo clippy -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer -p tarkik-cli -p tarkik-mcp --features bundled-extra-langs --all-targets -- -D warnings
 
       - name: Assert tarkik-cli normal dependencies exclude tokio, hyper, and tarkik-explorer
         shell: bash
@@ -76,8 +86,11 @@ jobs:
           cargo build -p tarkik-cli --features bundled-explorer
           cargo build -p tarkik-mcp
 
-      - name: Run Workspace Tests
+      - name: Run Workspace Tests (Default Features)
         run: cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
+
+      - name: Run Go/TS/TSX/JS Tests (bundled-extra-langs)
+        run: cargo test -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer --features bundled-extra-langs
 
       - name: Run Isolated Idle-CPU Telemetry Test
         run: cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact
@@ -104,3 +117,14 @@ jobs:
             exit 1
           fi
 
+      - name: Self-Dogfood v0.5 Verification Commands on Tarkik
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            BIN="./target/release/tarkik.exe"
+          else
+            BIN="./target/release/tarkik"
+          fi
+          "$BIN" review-proof HEAD . --fail-on-unverified --json > /dev/null
+          "$BIN" context-lint . --json > /dev/null
+          "$BIN" flow handle_verify_diff . --dfg --json > /dev/null

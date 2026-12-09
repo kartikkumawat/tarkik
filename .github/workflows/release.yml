@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
   id-token: write
@@ -73,6 +77,22 @@ jobs:
 
           if [ -f "apps/tarkik-scip/Cargo.toml" ]; then
             cargo build --release --target ${{ matrix.target }} -p tarkik-scip --bin tarkik-scip
+          fi
+
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            CLI_BIN="target/${{ matrix.target }}/release/tarkik.exe"
+            MAX_BYTES=$((12 * 1024 * 1024))
+            LIMIT_LABEL="12 MiB"
+          else
+            CLI_BIN="target/${{ matrix.target }}/release/tarkik"
+            MAX_BYTES=$((10 * 1024 * 1024))
+            LIMIT_LABEL="10 MiB"
+          fi
+          CLI_SIZE=$(wc -c < "$CLI_BIN" | tr -d ' ')
+          echo "Release binary size ($CLI_BIN): ${CLI_SIZE} bytes (limit: ${MAX_BYTES} bytes / ${LIMIT_LABEL})"
+          if [ "$CLI_SIZE" -ge "$MAX_BYTES" ]; then
+            echo "ERROR: Release tarkik binary size (${CLI_SIZE} bytes) exceeds ${LIMIT_LABEL} (${MAX_BYTES} bytes)"
+            exit 1
           fi
 
           for crate_dir in crates/tarkik-grammar-*; do

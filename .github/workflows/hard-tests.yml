@@ -10,6 +10,10 @@ on:
     - cron: "0 3 * * *"
   workflow_dispatch:
 
+concurrency:
+  group: hard-tests-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -55,11 +59,12 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy check
+      - name: Clippy check (Default + bundled-extra-langs)
         shell: bash
         run: |
           set -o pipefail
           cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee ci-logs/clippy.log
+          cargo clippy -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer -p tarkik-cli -p tarkik-mcp --features bundled-extra-langs --all-targets --message-format=short -- -D warnings 2>&1 | tee -a ci-logs/clippy.log
 
       - name: Assert tarkik-cli and tarkik-semantic dependency isolation
         shell: bash
@@ -96,11 +101,12 @@ jobs:
           set -o pipefail
           cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact 2>&1 | tee ci-logs/idle-cpu-test.log
 
-      - name: Run tarkik-core verify feature tests
+      - name: Run tarkik-core verify feature & bundled-extra-langs tests
         shell: bash
         run: |
           set -o pipefail
           cargo test -p tarkik-core --features verify --lib verify::tests 2>&1 | tee ci-logs/verify-tests.log
+          cargo test -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer --features bundled-extra-langs 2>&1 | tee ci-logs/extra-langs-tests.log
 
       - name: Upload suite logs
         if: always()
