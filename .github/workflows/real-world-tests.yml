@@ -93,7 +93,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-real-world')) && fromJSON('["ubuntu-24.04","windows-latest"]') || fromJSON('["ubuntu-24.04"]') }}
-        repo: [fastapi, tokio, vite, django, ruff, trpc]
+        repo: [fastapi, tokio, vite, django, ruff, trpc, chi]
 
     steps:
       - uses: actions/checkout@v6
@@ -279,6 +279,9 @@ jobs:
           assert (tarkik_dir / "CURRENT").is_file(), "Missing .tarkik/CURRENT"
           assert list(tarkik_dir.glob("graph.*.slab")), "Missing graph.<rev>.slab"
           assert list(tarkik_dir.glob("search.*.fst")), "Missing search.<rev>.fst"
+          assert not (tarkik_dir / "clones.cache.bin").exists(), (
+              "Unexpected .tarkik/clones.cache.bin after cold S1 --persist"
+          )
 
           # Negative symbols_fts invariant: default Slab+FST must not populate symbols_fts
           db_path = tarkik_dir / "tarkik.db"
@@ -314,7 +317,7 @@ jobs:
           repo_key = os.environ["REPO_KEY"]
           cfg = json.loads(Path("ci/real-world-repos.json").read_text(encoding="utf-8"))
           entry = next(r for r in cfg["repos"] if r["name"] == repo_key)
-          expect_symbols = entry.get("language") in ("python", "rust", "typescript")
+          expect_symbols = entry.get("language") in ("python", "rust", "go", "typescript")
 
           def parse_json_payload(stdout: str) -> dict:
               for line in reversed(stdout.splitlines()):
@@ -457,8 +460,8 @@ jobs:
           known_symbols = entry["known_symbols"]
           impact_target = entry["impact_target"]
 
-          expect_symbols = entry.get("language") in ("python", "rust", "typescript")
-          strict_known_symbols = entry.get("language") in ("python", "rust")
+          expect_symbols = entry.get("language") in ("python", "rust", "go", "typescript")
+          strict_known_symbols = entry.get("language") in ("python", "rust", "go")
 
           # 1. --persist --full-text populates symbols_fts (for Python, Rust, and bundled TypeScript repos)
           subprocess.run([tarkik, str(s5), "--persist", "--full-text"], check=True)
@@ -486,16 +489,23 @@ jobs:
           audit_proc = subprocess.run([tarkik, "audit", str(s5), "--json"], capture_output=True, text=True, check=True)
           json.loads(audit_proc.stdout)
 
-          # 3. impact smoke (Python, Rust, and dynamically resolved TS symbol)
-          if strict_known_symbols:
-              subprocess.run([tarkik, "impact", impact_target, str(s5), "--persist"], check=True)
-              subprocess.run([tarkik, "impact", impact_target, str(s5), "--tests", "--json"], check=True)
-          elif expect_symbols:
-              conn = sqlite3.connect(str(db_path))
-              row = conn.execute("SELECT name FROM symbols WHERE kind IN ('function', 'class', 'interface') LIMIT 1").fetchone()
-              conn.close()
-              if row and row[0]:
-                  subprocess.run([tarkik, "impact", row[0], str(s5), "--tests", "--json"], check=True)
+          # 3. public symbols CLI + impact smoke (Python, Rust, Go, and TypeScript)
+          if expect_symbols:
+              sym_proc = subprocess.run(
+                  [tarkik, "symbols", str(s5), "--kind", "function,class,interface", "--limit", "1", "--json"],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              )
+              sym_data = json.loads(sym_proc.stdout)
+              assert sym_data.get("symbols"), f"Expected non-empty symbols from tarkik symbols: {sym_data}"
+              resolved_sym = sym_data["symbols"][0]["name"]
+
+              if strict_known_symbols:
+                  subprocess.run([tarkik, "impact", impact_target, str(s5), "--persist"], check=True)
+                  subprocess.run([tarkik, "impact", impact_target, str(s5), "--tests", "--json"], check=True)
+              else:
+                  subprocess.run([tarkik, "impact", resolved_sym, str(s5), "--tests", "--json"], check=True)
 
           # 4. explorer (ui --export-html / --export-md) smoke
           html_out = work_root / "s5-explorer.html"
@@ -653,16 +663,57 @@ jobs:
           rp = json.loads(rp_proc.stdout)
           assert "diff_range" in rp and "test_confidence" in rp
 
-          # 3. flow + pack + find-reusable for core Python/Rust repos
-          if entry.get("language") in ("python", "rust"):
-              flow_proc = subprocess.run([tarkik, "flow", impact_target, str(s5), "--dfg", "--json"], capture_output=True, text=True, check=True)
-              json.loads(flow_proc.stdout)
+          # 3. Resolve a real function source file per repo and verify flow --dfg --json
+          lang = entry.get("language")
+          clones_bin = s5 / ".tarkik" / "clones.cache.bin"
+          assert not clones_bin.exists(), f"clones.cache.bin must be absent before S8 find-reusable: {clones_bin}"
 
+          sym_proc = subprocess.run(
+              [tarkik, "symbols", str(s5), "--kind", "function", "--limit", "1", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          sym_data = json.loads(sym_proc.stdout)
+          assert sym_data.get("symbols"), f"Expected non-empty function symbols for S8 flow check: {sym_data}"
+          func_file = sym_data["symbols"][0]["file_path"]
+
+          flow_proc = subprocess.run(
+              [tarkik, "flow", func_file, str(s5), "--dfg", "--json"],
+              capture_output=True,
+              text=True,
+          )
+          if lang in ("python", "rust"):
+              assert flow_proc.returncode == 0, (
+                  f"Expected exit 0 from flow for {lang} ({func_file}), got {flow_proc.returncode}: {flow_proc.stderr}"
+              )
+              flow_data = json.loads(flow_proc.stdout)
+              assert len(flow_data.get("cfgs", [])) > 0, f"Expected non-empty cfgs for {func_file}: {flow_data}"
+          elif lang in ("go", "typescript"):
+              assert flow_proc.returncode == 2, (
+                  f"Expected exit 2 from flow for {lang} ({func_file}), got {flow_proc.returncode}: "
+                  f"stdout={flow_proc.stdout} stderr={flow_proc.stderr}"
+              )
+              err_data = json.loads(flow_proc.stdout)
+              assert err_data.get("error") == "UnsupportedLanguage", (
+                  f"Expected UnsupportedLanguage JSON error for {lang}, got {err_data}"
+              )
+
+          # 4. pack + find-reusable lazy clones sidecar verification
+          if lang in ("python", "rust"):
               pack_proc = subprocess.run([tarkik, "pack", impact_target, str(s5), "--budget", "1000", "--json"], capture_output=True, text=True, check=True)
               json.loads(pack_proc.stdout)
 
-              fr_proc = subprocess.run([tarkik, "find-reusable", impact_target, str(s5), "--json"], capture_output=True, text=True, check=True)
+              fr_proc = subprocess.run([tarkik, "find-reusable", func_file, str(s5), "--json"], capture_output=True, text=True, check=True)
               json.loads(fr_proc.stdout)
+          else:
+              fr_kw = subprocess.run([tarkik, "find-reusable", impact_target, str(s5), "--json"], capture_output=True, text=True, check=True)
+              json.loads(fr_kw.stdout)
+
+              fr_snip = subprocess.run([tarkik, "find-reusable", "fn probe_clone(x: i32) -> i32 { x + 1 }", str(s5), "--json"], capture_output=True, text=True, check=True)
+              json.loads(fr_snip.stdout)
+
+          assert clones_bin.is_file(), f"Expected .tarkik/clones.cache.bin after S8 find-reusable: {clones_bin}"
 
           print("S8 PASS: context-lint, review-proof, flow, pack, find-reusable smoke succeeded")
           PY

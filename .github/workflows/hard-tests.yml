@@ -22,9 +22,39 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
-  # 1. Full workspace build (CLI + MCP binaries first) + all unit/integration/E2E tests
+  # 0. Fast core verification & dependency isolation on push/PR
+  core-verify:
+    name: Core Verify & Dependency Isolation
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Assert tarkik-cli and tarkik-semantic dependency isolation
+        shell: bash
+        run: |
+          TREE=$(cargo tree -p tarkik-cli -e normal)
+          echo "$TREE"
+          if echo "$TREE" | grep -qE '(^|[[:space:]])(tokio|hyper|tarkik-explorer|scip|protobuf)([[:space:]]|$)'; then
+            echo "ERROR: tarkik-cli normal dependencies must not contain tokio, hyper, tarkik-explorer, scip, or protobuf!"
+            echo "$TREE" | grep -E '(^|[[:space:]])(tokio|hyper|tarkik-explorer|scip|protobuf)([[:space:]]|$)'
+            exit 1
+          fi
+          SEM_TREE=$(cargo tree -p tarkik-semantic -e normal)
+          if echo "$SEM_TREE" | grep -qE '(^|[[:space:]])(scip|protobuf)([[:space:]]|$)'; then
+            echo "ERROR: tarkik-semantic normal dependencies must not contain scip or protobuf!"
+            echo "$SEM_TREE" | grep -E '(^|[[:space:]])(scip|protobuf)([[:space:]]|$)'
+            exit 1
+          fi
+
+      - name: Run tarkik-core verify feature tests
+        run: cargo test -p tarkik-core --features verify --lib verify::tests
+
+  # 1. Full workspace build (CLI + MCP binaries first) + all unit/integration/E2E tests (nightly/manual)
   workspace-matrix:
     name: Full Suite (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -86,20 +116,39 @@ jobs:
       - name: Build CLI (with bundled-explorer) and MCP binaries for E2E
         shell: bash
         run: |
+          EXE=""
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            EXE=".exe"
+          fi
           cargo build -p tarkik-cli --features bundled-explorer
           cargo build -p tarkik-mcp
+          mkdir -p target/e2e-bins/default
+          cp "target/debug/tarkik${EXE}" "target/e2e-bins/default/tarkik${EXE}"
+          cp "target/debug/tarkik-mcp${EXE}" "target/e2e-bins/default/tarkik-mcp${EXE}"
+          E2E_EXE="$EXE" python - <<'PY'
+          import os
+          from pathlib import Path
+          exe = os.environ["E2E_EXE"]
+          tarkik_bin = Path(f"target/e2e-bins/default/tarkik{exe}").resolve()
+          mcp_bin = Path(f"target/e2e-bins/default/tarkik-mcp{exe}").resolve()
+          assert tarkik_bin.is_file() and mcp_bin.is_file()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"CARGO_BIN_EXE_tarkik={tarkik_bin}\n")
+              fh.write(f"CARGO_BIN_EXE_tarkik-mcp={mcp_bin}\n")
+          PY
 
       - name: Run workspace tests
         shell: bash
         run: |
           set -o pipefail
-          cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu 2>&1 | tee ci-logs/workspace-tests.log
+          cargo test --workspace --exclude xtask -- --skip test_telemetry_clean_drop_flush_and_idle_cpu 2>&1 | tee ci-logs/workspace-tests.log
 
       - name: Run Isolated Idle-CPU Telemetry Test
         shell: bash
         run: |
           set -o pipefail
-          cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact 2>&1 | tee ci-logs/idle-cpu-test.log
+          cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact --test-threads=1 2>&1 | tee ci-logs/idle-cpu-test.log
+          grep -q "1 passed; 0 failed; 0 ignored" ci-logs/idle-cpu-test.log
 
       - name: Run tarkik-core verify feature & bundled-extra-langs tests
         shell: bash
@@ -120,6 +169,9 @@ jobs:
   release-stress:
     name: Release Opt-3 Stress (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      PROPTEST_CASES: "2000"
+      PROPTEST_MAX_SHRINK_ITERS: "256"
     strategy:
       fail-fast: false
       matrix:
@@ -170,6 +222,24 @@ jobs:
             -p tarkik-scip \
             -p tarkik-explorer \
             -- --skip test_telemetry_clean_drop_flush_and_idle_cpu 2>&1 | tee ci-logs/release-stress.log
+
+      - name: Run isolated release-mode Idle-CPU Telemetry Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact --test-threads=1 2>&1 | tee ci-logs/release-idle-cpu.log
+          grep -q "1 passed; 0 failed; 0 ignored" ci-logs/release-idle-cpu.log
+
+      - name: Run release-mode bundled-extra-langs tests
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release \
+            -p tarkik-language \
+            -p tarkik-parser \
+            -p tarkik-semantic \
+            -p tarkik-analyzer \
+            --features bundled-extra-langs 2>&1 | tee ci-logs/release-extra-langs.log
 
       - name: Upload release stress logs
         if: always()

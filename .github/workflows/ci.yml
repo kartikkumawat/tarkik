@@ -15,8 +15,60 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  PROPTEST_CASES: "128"
+  PROPTEST_MAX_SHRINK_ITERS: "256"
 
 jobs:
+  lint-workflows:
+    name: Lint Workflows & CI Config
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Download SHA-pinned rhysd/actionlint (v1.7.12)
+        id: get_actionlint
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          (
+            cd "$RUNNER_TEMP/actionlint"
+            bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/914e7df21a07ef503a81201c76d2b11c789d3fca/scripts/download-actionlint.bash) 1.7.12
+          )
+
+      - name: Run actionlint
+        shell: bash
+        env:
+          ACTIONLINT_BIN: ${{ steps.get_actionlint.outputs.executable }}
+        run: '"$ACTIONLINT_BIN" -color'
+
+      - name: Validate workflow YAML & ci/real-world-repos.json
+        shell: bash
+        run: |
+          python -c "import yaml" 2>/dev/null || python -m pip install --quiet pyyaml
+          python - <<'PY'
+          import glob
+          import json
+          import yaml
+
+          workflows = sorted(glob.glob(".github/workflows/*.yml"))
+          assert workflows, "No workflow files found"
+          for wf in workflows:
+              with open(wf, encoding="utf-8") as fh:
+                  parsed = yaml.safe_load(fh)
+              assert isinstance(parsed, dict), f"Invalid YAML mapping in {wf}"
+
+          with open("ci/real-world-repos.json", encoding="utf-8") as fh:
+              repos_cfg = json.load(fh)
+          assert isinstance(repos_cfg.get("repos"), list) and len(repos_cfg["repos"]) >= 7, (
+              f"Expected >= 7 repos in ci/real-world-repos.json, got {len(repos_cfg.get('repos', []))}"
+          )
+          print(f"Validated {len(workflows)} workflow(s) and {len(repos_cfg['repos'])} pinned repo(s)")
+          PY
+
   rust-check-and-test:
     name: Rust Check & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -56,7 +108,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Clippy (bundled-extra-langs)
-        run: cargo clippy -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer -p tarkik-cli -p tarkik-mcp --features bundled-extra-langs --all-targets -- -D warnings
+        run: cargo clippy -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer -p tarkik-cli -p tarkik-mcp -p tarkik-e2e --features bundled-extra-langs --all-targets -- -D warnings
 
       - name: Assert tarkik-cli normal dependencies exclude tokio, hyper, and tarkik-explorer
         shell: bash
@@ -80,20 +132,158 @@ jobs:
             exit 1
           fi
 
-      - name: Build CLI (with bundled-explorer) and MCP binaries for E2E
+      - name: Build E2E binaries (default & bundled-extra-langs) and export CARGO_BIN_EXE_*
         shell: bash
         run: |
+          EXE=""
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            EXE=".exe"
+          fi
+
           cargo build -p tarkik-cli --features bundled-explorer
           cargo build -p tarkik-mcp
+          mkdir -p target/e2e-bins/default target/e2e-bins/extra-langs
+          cp "target/debug/tarkik${EXE}" "target/e2e-bins/default/tarkik${EXE}"
+          cp "target/debug/tarkik-mcp${EXE}" "target/e2e-bins/default/tarkik-mcp${EXE}"
+
+          cargo build -p tarkik-cli --features "bundled-explorer,bundled-extra-langs"
+          cargo build -p tarkik-mcp --features bundled-extra-langs
+          cp "target/debug/tarkik${EXE}" "target/e2e-bins/extra-langs/tarkik${EXE}"
+          cp "target/debug/tarkik-mcp${EXE}" "target/e2e-bins/extra-langs/tarkik-mcp${EXE}"
+
+          E2E_EXE="$EXE" python - <<'PY'
+          import os
+          from pathlib import Path
+
+          exe = os.environ["E2E_EXE"]
+          def_tarkik = Path(f"target/e2e-bins/default/tarkik{exe}").resolve()
+          def_mcp = Path(f"target/e2e-bins/default/tarkik-mcp{exe}").resolve()
+          ext_tarkik = Path(f"target/e2e-bins/extra-langs/tarkik{exe}").resolve()
+          ext_mcp = Path(f"target/e2e-bins/extra-langs/tarkik-mcp{exe}").resolve()
+
+          for p in (def_tarkik, def_mcp, ext_tarkik, ext_mcp):
+              assert p.is_file(), f"Missing E2E binary: {p}"
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"CARGO_BIN_EXE_tarkik={def_tarkik}\n")
+              fh.write(f"CARGO_BIN_EXE_tarkik-mcp={def_mcp}\n")
+              fh.write(f"TARKIK_E2E_DEFAULT_BIN={def_tarkik}\n")
+              fh.write(f"TARKIK_MCP_E2E_DEFAULT_BIN={def_mcp}\n")
+              fh.write(f"TARKIK_E2E_EXTRA_BIN={ext_tarkik}\n")
+              fh.write(f"TARKIK_MCP_E2E_EXTRA_BIN={ext_mcp}\n")
+
+          print(f"Exported default E2E binaries: {def_tarkik}, {def_mcp}")
+          print(f"Staged extra-langs E2E binaries: {ext_tarkik}, {ext_mcp}")
+          PY
 
       - name: Run Workspace Tests (Default Features)
-        run: cargo test --workspace -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
-
-      - name: Run Go/TS/TSX/JS Tests (bundled-extra-langs)
-        run: cargo test -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer --features bundled-extra-langs
+        run: cargo test --workspace --exclude xtask --exclude tarkik-e2e -- --skip test_telemetry_clean_drop_flush_and_idle_cpu
 
       - name: Run Isolated Idle-CPU Telemetry Test
-        run: cargo test -p tarkik-core --lib telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu -- --exact
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess
+
+          cmd = [
+              "cargo", "test", "-p", "tarkik-core", "--lib",
+              "telemetry::tests::test_telemetry_clean_drop_flush_and_idle_cpu",
+              "--", "--exact", "--test-threads=1",
+          ]
+          proc = subprocess.run(cmd, capture_output=True, text=True)
+          combined = proc.stdout + proc.stderr
+          print(combined)
+          assert proc.returncode == 0, f"Isolated telemetry test failed with {proc.returncode}"
+          assert "1 passed; 0 failed; 0 ignored" in combined, (
+              "Expected '1 passed; 0 failed; 0 ignored' in isolated telemetry test output"
+          )
+          PY
+
+      - name: Run Default E2E Tests (tier5_v05_verification + tier1..tier4)
+        shell: bash
+        env:
+          CI: "true"
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+
+          env = os.environ.copy()
+          env["CARGO_BIN_EXE_tarkik"] = env["TARKIK_E2E_DEFAULT_BIN"]
+          env["CARGO_BIN_EXE_tarkik-mcp"] = env["TARKIK_MCP_E2E_DEFAULT_BIN"]
+
+          t5 = subprocess.run(
+              ["cargo", "test", "-p", "tarkik-e2e", "--test", "tier5_v05_verification"],
+              env=env,
+              capture_output=True,
+              text=True,
+          )
+          t5_out = t5.stdout + t5.stderr
+          print(t5_out)
+          assert t5.returncode == 0, f"Default tier5_v05_verification failed with {t5.returncode}"
+          assert "6 passed; 0 failed" in t5_out, "Expected '6 passed; 0 failed' in default tier5"
+          assert "test_e2e_default_build_graceful_on_extra_langs ... ok" in t5_out, (
+              "Missing test_e2e_default_build_graceful_on_extra_langs ... ok"
+          )
+
+          subprocess.run(
+              [
+                  "cargo", "test", "-p", "tarkik-e2e",
+                  "--test", "tier1_feature_coverage",
+                  "--test", "tier2_boundary_corner_cases",
+                  "--test", "tier3_cross_feature_combinations",
+                  "--test", "tier4_real_world_scenarios",
+              ],
+              env=env,
+              check=True,
+          )
+          PY
+
+      - name: Run Go/TS/TSX/JS Tests & Extra-Langs E2E (bundled-extra-langs)
+        shell: bash
+        env:
+          CI: "true"
+        run: |
+          cargo test -p tarkik-language -p tarkik-parser -p tarkik-semantic -p tarkik-analyzer --features bundled-extra-langs
+          python - <<'PY'
+          import os
+          import subprocess
+
+          env = os.environ.copy()
+          env["CARGO_BIN_EXE_tarkik"] = env["TARKIK_E2E_EXTRA_BIN"]
+          env["CARGO_BIN_EXE_tarkik-mcp"] = env["TARKIK_MCP_E2E_EXTRA_BIN"]
+
+          t5 = subprocess.run(
+              ["cargo", "test", "-p", "tarkik-e2e", "--features", "bundled-extra-langs", "--test", "tier5_v05_verification"],
+              env=env,
+              capture_output=True,
+              text=True,
+          )
+          t5_out = t5.stdout + t5.stderr
+          print(t5_out)
+          assert t5.returncode == 0, f"Extra-langs tier5_v05_verification failed with {t5.returncode}"
+          assert "6 passed; 0 failed" in t5_out, "Expected '6 passed; 0 failed' in extra-langs tier5"
+          assert "test_e2e_extra_langs_cli_parse_and_impact ... ok" in t5_out, (
+              "Missing test_e2e_extra_langs_cli_parse_and_impact ... ok"
+          )
+          PY
+
+      - name: Run Fuzz Corpus Replay Tests
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess
+
+          for extra_args in ([], ["--features", "bundled-extra-langs"]):
+              cmd = ["cargo", "test", "-p", "tarkik-analyzer", *extra_args, "--test", "fuzz_corpus_replay", "--", "--nocapture"]
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              combined = proc.stdout + proc.stderr
+              print(combined)
+              assert proc.returncode == 0, f"fuzz_corpus_replay failed with {proc.returncode}"
+              assert "1 passed; 0 failed; 0 ignored" in combined, (
+                  "Expected '1 passed; 0 failed; 0 ignored' from fuzz_corpus_replay"
+              )
+          PY
 
       - name: Assert stripped LTO release tarkik binary size limit
         shell: bash
@@ -120,11 +310,45 @@ jobs:
       - name: Self-Dogfood v0.5 Verification Commands on Tarkik
         shell: bash
         run: |
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            BIN="./target/release/tarkik.exe"
-          else
-            BIN="./target/release/tarkik"
-          fi
-          "$BIN" review-proof HEAD . --fail-on-unverified --json > /dev/null
-          "$BIN" context-lint . --json > /dev/null
-          "$BIN" flow handle_verify_diff . --dfg --json > /dev/null
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          bin_path = "./target/release/tarkik.exe" if os.name == "nt" else "./target/release/tarkik"
+
+          rp = subprocess.run(
+              [bin_path, "review-proof", "HEAD", ".", "--fail-on-unverified", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          rp_data = json.loads(rp.stdout)
+          assert rp_data.get("hard_errors") == 0, f"review-proof hard_errors != 0: {rp_data}"
+
+          cl = subprocess.run(
+              [bin_path, "context-lint", ".", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          cl_data = json.loads(cl.stdout)
+          broken_refs = [
+              f for f in cl_data.get("findings", [])
+              if f.get("kind") in ("broken_path_ref", "broken_symbol_ref")
+          ]
+          assert len(broken_refs) == 0, f"context-lint found broken refs: {broken_refs}"
+
+          fl = subprocess.run(
+              [bin_path, "flow", "apps/tarkik-cli/src/main.rs", ".", "--dfg", "--json"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          fl_data = json.loads(fl.stdout)
+          cfgs = fl_data.get("cfgs", [])
+          assert len(cfgs) >= 1, f"Expected len(cfgs) >= 1, got {fl_data}"
+          assert len(cfgs[0].get("nodes", [])) > 0, f"Expected nodes > 0, got {cfgs[0]}"
+          assert len(cfgs[0].get("edges", [])) > 0, f"Expected edges > 0, got {cfgs[0]}"
+          print(f"Self-dogfood PASS: hard_errors=0, broken_refs=0, cfgs={len(cfgs)}, nodes[0]={len(cfgs[0]['nodes'])}, edges[0]={len(cfgs[0]['edges'])}")
+          PY

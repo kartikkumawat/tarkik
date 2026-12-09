@@ -33,6 +33,7 @@ jobs:
             shlib_prefix: ""
             shlib_ext: .dll
             rustflags: "-C target-feature=+crt-static"
+            can_run_native: true
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
@@ -40,6 +41,7 @@ jobs:
             shlib_prefix: lib
             shlib_ext: .so
             rustflags: ""
+            can_run_native: true
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
@@ -47,6 +49,7 @@ jobs:
             shlib_prefix: lib
             shlib_ext: .dylib
             rustflags: ""
+            can_run_native: true
           - os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
@@ -54,6 +57,7 @@ jobs:
             shlib_prefix: lib
             shlib_ext: .dylib
             rustflags: ""
+            can_run_native: false
 
     steps:
       - uses: actions/checkout@v6
@@ -103,6 +107,24 @@ jobs:
               fi
             fi
           done
+
+      - name: Smoke verify native binary (--version and --build-info)
+        if: matrix.can_run_native
+        shell: bash
+        run: |
+          CLI_BIN="target/${{ matrix.target }}/release/tarkik${{ matrix.ext }}"
+          "$CLI_BIN" --version
+          INFO=$("$CLI_BIN" --build-info)
+          echo "$INFO"
+          PY_BIN=$(command -v python3 || command -v python)
+          INFO_JSON="$INFO" "$PY_BIN" - <<'PY'
+          import json, os
+          data = json.loads(os.environ["INFO_JSON"])
+          assert data.get("version"), f"Missing version: {data}"
+          assert isinstance(data.get("features"), list), f"Missing features: {data}"
+          assert data.get("profile") == "release", f"Expected release profile, got {data}"
+          assert data.get("git_sha"), f"Missing git_sha: {data}"
+          PY
 
       - name: Package release archives and stage inner payloads
         shell: bash
@@ -198,15 +220,19 @@ jobs:
           - os: windows-latest
             arch: x64
             target: x86_64-pc-windows-msvc
+            can_run_native: true
           - os: ubuntu-22.04
             arch: x86_64
             target: x86_64-unknown-linux-gnu
+            can_run_native: true
           - os: macos-latest
             arch: arm64
             target: aarch64-apple-darwin
+            can_run_native: true
           - os: macos-latest
             arch: x86_64
             target: x86_64-apple-darwin
+            can_run_native: false
 
     steps:
       - uses: actions/checkout@v6
@@ -282,7 +308,7 @@ jobs:
           args: --release --out dist -i ${{ steps.py313.outputs.python-path }}
 
       - name: Smoke test built wheel (3.13)
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.can_run_native
         shell: bash
         run: |
           REPO_DIR=$(python -c "import os; print(os.getcwd())")

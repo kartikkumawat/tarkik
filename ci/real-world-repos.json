@@ -130,6 +130,27 @@
       "impact_target": "TRPCError",
       "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/trpc/trpc.git /tmp/trpc.git && git -C /tmp/trpc.git log --first-parent --format=%H -n 300 main",
       "changed_files_actual": 66
+    },
+    {
+      "name": "chi",
+      "repo": "go-chi/chi",
+      "url": "https://github.com/go-chi/chi.git",
+      "default_branch": "master",
+      "language": "go",
+      "sha_a": "735ae2b87f8c733d616e809ae86e0985c1bc3350",
+      "sha_b": "7a71d40988a63728d8a700c0667325ed29fd3933",
+      "changed_files_target_range": [
+        50,
+        150
+      ],
+      "known_symbols": [
+        "NewRouter",
+        "Router",
+        "Mux"
+      ],
+      "impact_target": "Mux",
+      "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/go-chi/chi.git /tmp/chi.git && git -C /tmp/chi.git log --first-parent --format=%H -n 300 master",
+      "changed_files_actual": 51
     }
   ]
 }
