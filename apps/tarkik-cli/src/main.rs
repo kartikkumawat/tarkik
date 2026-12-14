@@ -40,6 +40,13 @@ use tarkik_storage::{
 enum CliAction {
     Help,
     Version,
+    BuildInfo,
+    Symbols {
+        target_dir: Option<PathBuf>,
+        kinds: Vec<String>,
+        limit: usize,
+        json: bool,
+    },
     ProfileReport {
         log_path: Option<PathBuf>,
     },
@@ -1131,6 +1138,73 @@ where
         });
     }
 
+    if iter.peek().map(String::as_str) == Some("symbols") {
+        let _ = iter.next();
+        let mut target_dir: Option<PathBuf> = None;
+        let mut kinds: Vec<String> = Vec::new();
+        let mut limit: usize = 50;
+        let mut json = false;
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(CliAction::Help),
+                "-V" | "--version" => return Ok(CliAction::Version),
+                "--build-info" => return Ok(CliAction::BuildInfo),
+                "--json" => json = true,
+                "--kind" => {
+                    let raw = take_flag_value("--kind", None, &mut iter)?;
+                    for part in raw.split(',') {
+                        let norm = part.trim().to_ascii_lowercase();
+                        if !norm.is_empty() && !kinds.contains(&norm) {
+                            kinds.push(norm);
+                        }
+                    }
+                }
+                _ if arg.starts_with("--kind=") => {
+                    let val = arg.strip_prefix("--kind=").unwrap_or("");
+                    let raw = take_flag_value("--kind", Some(val), &mut iter)?;
+                    for part in raw.split(',') {
+                        let norm = part.trim().to_ascii_lowercase();
+                        if !norm.is_empty() && !kinds.contains(&norm) {
+                            kinds.push(norm);
+                        }
+                    }
+                }
+                "--limit" => {
+                    let raw = take_flag_value("--limit", None, &mut iter)?;
+                    limit = raw.parse::<usize>().with_context(|| {
+                        format!("Invalid --limit '{raw}'. Expected non-negative integer")
+                    })?;
+                }
+                _ if arg.starts_with("--limit=") => {
+                    let val = arg.strip_prefix("--limit=").unwrap_or("");
+                    let raw = take_flag_value("--limit", Some(val), &mut iter)?;
+                    limit = raw.parse::<usize>().with_context(|| {
+                        format!("Invalid --limit '{raw}'. Expected non-negative integer")
+                    })?;
+                }
+                _ if arg.starts_with('-') => {
+                    bail!(
+                        "Unknown option '{arg}' for 'tarkik symbols'. Run 'tarkik --help' for usage."
+                    );
+                }
+                _ => {
+                    if target_dir.is_some() {
+                        bail!(
+                            "Unexpected argument '{arg}' for 'tarkik symbols'. Run 'tarkik --help' for usage."
+                        );
+                    }
+                    target_dir = Some(PathBuf::from(arg));
+                }
+            }
+        }
+        return Ok(CliAction::Symbols {
+            target_dir,
+            kinds,
+            limit,
+            json,
+        });
+    }
+
     let mut persist = false;
     let mut no_fts = false;
     let mut full_text = false;
@@ -1142,6 +1216,7 @@ where
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),
+            "--build-info" => return Ok(CliAction::BuildInfo),
             "--persist" => persist = true,
             "--no-fts" => no_fts = true,
             "--full-text" => full_text = true,
@@ -1224,6 +1299,8 @@ Tarkik Engine v{} - Repository Intelligence & Call Graph CLI
 
 USAGE:
   tarkik [TARGET_DIRECTORY] [--persist]
+  tarkik symbols [TARGET_DIRECTORY] [--kind <k1,k2,...>] [--limit <N>] [--json]
+  tarkik flow <FILE_OR_SYMBOL> [TARGET_DIRECTORY] [--dfg] [--json]
   tarkik audit [TARGET_DIRECTORY] [--json] [--no-tests] [--min-severity <suggestion|warning|error>]
   tarkik impact <SYMBOL_OR_FILE> [TARGET_DIRECTORY] [--persist]
   tarkik ui [TARGET_DIRECTORY] [--root-file <PATH>] [--main-file <PATH>] [--port <PORT>] [--depth <N>] [--no-open] [--project] [--export-html <PATH>] [--export-md <PATH>]
@@ -1237,11 +1314,14 @@ USAGE:
   tarkik diagnose-trace <TRACE_OR_LOG_PATH> [REPO]
   tarkik check-spec [REPO] [--yes]
   tarkik review-proof [DIFF_RANGE] [TARGET_DIRECTORY] [--fail-on-unverified] [--strict-checkpoint] [--json]
+  tarkik --build-info
   tarkik --help | -h
   tarkik --version | -V
 
 ARGS:
   [TARGET_DIRECTORY]        Repository root to analyze (defaults to current directory)
+  symbols                   List indexed or parsed symbols deterministically (read-only)
+  flow <FILE_OR_SYMBOL>     Extract intra-procedural CFG (and optional --dfg) for a file or symbol
   audit [TARGET_DIRECTORY]  Run 12-rule static memory & performance optimization audit
   impact <SYMBOL_OR_FILE>   Analyze blast radius and affected tests for a symbol or file
   ui                        Launch interactive browser Workflow & Database Explorer
@@ -1250,6 +1330,9 @@ ARGS:
 OPTIONS:
   --log <PATH>              Path to profiler NDJSON log file (default: %LOCALAPPDATA%/tarkik/tarkik-profile.jsonl)
   --json                    Output findings in structured machine-readable JSON format
+  --kind <k1,k2,...>        Filter `tarkik symbols` by comma-separated lowercase symbol kinds
+  --limit <N>               Maximum number of `tarkik symbols` rows to return (default: 50)
+  --dfg                     Include data-flow def-use summaries in `tarkik flow` output
   --no-tests                Filter out test code findings (alias: --production-only)
   --min-severity <LEVEL>    Filter findings by minimum severity (suggestion, warning, error)
   --persist                 Persist graph, symbols, and Zstd snapshots to .tarkik/tarkik.db
@@ -1262,6 +1345,7 @@ OPTIONS:
   --project                 Include full-project entrypoints & all modules (alias: --all-modules)
   --export-html <PATH>      Export self-contained offline HTML workflow snapshot and exit
   --export-md <PATH>        Export detailed Markdown (.md) technical & workflow documentation and exit
+  --build-info              Print JSON build attestation metadata (version, features, profile, git_sha)
   -h, --help                Print help information
   -V, --version             Print version information",
         env!("CARGO_PKG_VERSION")
@@ -1948,6 +2032,233 @@ fn check_public_registries_online(report: &tarkik_analyzer::DepGuardReport) -> V
     warnings
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct SymbolCliRow {
+    name: String,
+    qualified_name: String,
+    kind: String,
+    file_path: String,
+    line: u32,
+}
+
+fn build_info_json() -> serde_json::Value {
+    let mut features: Vec<&'static str> = Vec::new();
+    if cfg!(feature = "bundled-explorer") {
+        features.push("bundled-explorer");
+    }
+    if cfg!(feature = "bundled-extra-langs") {
+        features.push("bundled-extra-langs");
+    }
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "features": features,
+        "profile": env!("TARKIK_BUILD_PROFILE"),
+        "git_sha": env!("TARKIK_GIT_SHA"),
+    })
+}
+
+fn collect_symbols(
+    root: &Path,
+    kinds: &[String],
+    limit: usize,
+) -> Result<(Vec<SymbolCliRow>, usize)> {
+    let db_path = root.join(".tarkik").join("tarkik.db");
+    let mut rows: Vec<SymbolCliRow> = Vec::new();
+    let mut loaded_from_db = false;
+
+    if db_path.is_file() {
+        if let Ok(conn) = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) {
+            let sym_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get(0))
+                .unwrap_or(0);
+            if sym_count > 0 {
+                let mut stmt = conn.prepare(
+                    "SELECT s.name, s.qualified_name, s.kind, f.path, s.start_line \
+                     FROM symbols s JOIN files f ON s.file_id = f.file_id",
+                )?;
+                let mapped = stmt.query_map([], |row| {
+                    let name: String = row.get(0)?;
+                    let qualified_name: String = row.get(1)?;
+                    let kind_int: i64 = row.get(2)?;
+                    let file_path: String = row.get(3)?;
+                    let line: u32 = row.get(4)?;
+                    Ok((name, qualified_name, kind_int, file_path, line))
+                })?;
+                for item in mapped {
+                    let (name, qualified_name, kind_int, file_path, line) = item?;
+                    let kind_u8 = u8::try_from(kind_int).unwrap_or(0);
+                    let kind = symbol_kind_from_u8(kind_u8).as_str().to_string();
+                    if !kinds.is_empty() && !kinds.iter().any(|k| k == &kind) {
+                        continue;
+                    }
+                    rows.push(SymbolCliRow {
+                        name,
+                        qualified_name,
+                        kind,
+                        file_path: file_path.replace('\\', "/"),
+                        line,
+                    });
+                }
+                loaded_from_db = true;
+            }
+        }
+    }
+
+    if !loaded_from_db {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pipeline = SemanticPipeline::new(registry);
+        let summary = pipeline.ingest_repository(root)?;
+        let symbol_table = pipeline.symbol_table();
+        let interner = pipeline.interner();
+        for f in &summary.files {
+            let file_path = f.relative_path.replace('\\', "/");
+            for sym in &f.semantic.symbols {
+                let Some(hot) = symbol_table.get_hot(sym.id) else {
+                    continue;
+                };
+                let kind = hot.symbol_kind().as_str().to_string();
+                if !kinds.is_empty() && !kinds.iter().any(|k| k == &kind) {
+                    continue;
+                }
+                let name = interner
+                    .resolve_cow(hot.name_id())
+                    .unwrap_or_default()
+                    .into_owned();
+                let qualified_name = interner
+                    .resolve_cow(hot.qualified_name_id())
+                    .unwrap_or_default()
+                    .into_owned();
+                rows.push(SymbolCliRow {
+                    name,
+                    qualified_name,
+                    kind,
+                    file_path: file_path.clone(),
+                    line: sym.span.start.line,
+                });
+            }
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        a.file_path
+            .cmp(&b.file_path)
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let total = rows.len();
+    rows.truncate(limit);
+    Ok((rows, total))
+}
+
+fn run_symbols(
+    target_dir_opt: Option<PathBuf>,
+    kinds: Vec<String>,
+    limit: usize,
+    json_mode: bool,
+) -> Result<()> {
+    let root = resolve_target_dir(target_dir_opt)?;
+    let (symbols, total) = collect_symbols(&root, &kinds, limit)?;
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "symbols": symbols,
+                "total": total,
+            }))?
+        );
+    } else {
+        println!("Symbols (showing {} of {}):", symbols.len(), total);
+        for s in &symbols {
+            println!(
+                " - [{}] {} ({}:{})",
+                s.kind, s.qualified_name, s.file_path, s.line
+            );
+        }
+    }
+    Ok(())
+}
+
+fn flow_unsupported_language_json(lang: SupportedLanguage) -> serde_json::Value {
+    let msg = format!(
+        "CFG/DFG flow extraction is not supported for {} ({})",
+        lang.display_name(),
+        lang.as_str()
+    );
+    serde_json::json!({
+        "error": "UnsupportedLanguage",
+        "language": lang.as_str(),
+        "message": msg,
+    })
+}
+
+fn exit_flow_unsupported_language(lang: SupportedLanguage, json_mode: bool) -> ! {
+    let payload = flow_unsupported_language_json(lang);
+    if json_mode {
+        println!("{}", payload);
+    } else if let Some(msg) = payload.get("message").and_then(|v| v.as_str()) {
+        eprintln!("Error: {msg}");
+    }
+    let _ = io::stdout().flush();
+    let _ = io::stderr().flush();
+    std::process::exit(2);
+}
+
+fn contains_identifier(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let end = abs + needle.len();
+        let left_ok = abs == 0 || !is_ident(bytes[abs - 1]);
+        let right_ok = end == bytes.len() || !is_ident(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn find_unsupported_flow_target_language(
+    entries: &[(PathBuf, SupportedLanguage)],
+    target: &str,
+) -> Option<SupportedLanguage> {
+    let registry = LanguageRegistry::new();
+    for (path, lang) in entries {
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        if let Some(adapter) = registry.get(*lang) {
+            if let Ok(mut parser) = tarkik_parser::TarkikParser::new(adapter) {
+                if let Ok(parsed) = parser.parse_bytes(&bytes) {
+                    if parsed
+                        .declarations
+                        .iter()
+                        .any(|d| d.name == target || d.qualified_name == target)
+                    {
+                        return Some(*lang);
+                    }
+                    continue;
+                }
+            }
+        }
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if contains_identifier(text, target) {
+                return Some(*lang);
+            }
+        }
+    }
+    None
+}
+
 fn run_flow(
     target: &str,
     target_dir_opt: Option<PathBuf>,
@@ -1967,18 +2278,35 @@ fn run_flow(
         let lang = tarkik_language::SupportedLanguage::from_path(&direct_path)
             .ok_or_else(|| anyhow::anyhow!("Unsupported file type for CFG flow: {target}"))?;
         let bytes = fs::read(&direct_path)?;
-        matched_cfgs = tarkik_parser::extract_function_cfgs(lang, &bytes)?;
+        matched_cfgs = match tarkik_parser::extract_function_cfgs(lang, &bytes) {
+            Ok(cfgs) => cfgs,
+            Err(tarkik_parser::ParserError::UnsupportedLanguage(_)) => {
+                exit_flow_unsupported_language(lang, json_mode);
+            }
+            Err(e) => return Err(e.into()),
+        };
         if dfg_mode {
-            matched_dfgs = tarkik_parser::extract_function_dfgs(lang, &bytes)?;
+            matched_dfgs = match tarkik_parser::extract_function_dfgs(lang, &bytes) {
+                Ok(dfgs) => dfgs,
+                Err(tarkik_parser::ParserError::UnsupportedLanguage(_)) => {
+                    exit_flow_unsupported_language(lang, json_mode);
+                }
+                Err(e) => return Err(e.into()),
+            };
         }
     } else {
         let entries =
             tarkik_filesystem::RepositoryScanner::new().scan_metadata_only(&target_dir)?;
+        let mut unsupported_entries: Vec<(PathBuf, SupportedLanguage)> = Vec::new();
         for entry in entries {
             let Some(lang) = tarkik_language::SupportedLanguage::from_path(&entry.absolute_path)
             else {
                 continue;
             };
+            if !matches!(lang, SupportedLanguage::Python | SupportedLanguage::Rust) {
+                unsupported_entries.push((entry.absolute_path, lang));
+                continue;
+            }
             if let Ok(bytes) = fs::read(&entry.absolute_path) {
                 if let Ok(cfgs) = tarkik_parser::extract_function_cfgs(lang, &bytes) {
                     for cfg in cfgs {
@@ -2004,6 +2332,12 @@ fn run_flow(
                         }
                     }
                 }
+            }
+        }
+        if matched_cfgs.is_empty() && !unsupported_entries.is_empty() {
+            if let Some(lang) = find_unsupported_flow_target_language(&unsupported_entries, target)
+            {
+                exit_flow_unsupported_language(lang, json_mode);
             }
         }
     }
@@ -2988,6 +3322,16 @@ fn main() -> Result<()> {
             println!("tarkik {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        CliAction::BuildInfo => {
+            println!("{}", serde_json::to_string(&build_info_json())?);
+            Ok(())
+        }
+        CliAction::Symbols {
+            target_dir,
+            kinds,
+            limit,
+            json,
+        } => run_symbols(target_dir, kinds, limit, json),
         CliAction::PluginDispatch { .. } => unreachable!("handled in Line-1 Plugin Dispatch"),
         CliAction::Mcp {
             target_dir,
@@ -5088,6 +5432,180 @@ mod tests {
         assert!(
             parse_args(to_args(&["tarkik", "review-proof", "-c", "diff"])).is_err(),
             "leading-dash diff_range must be rejected to prevent git option injection"
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "--build-info"])).unwrap(),
+            CliAction::BuildInfo
+        );
+
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "symbols"])).unwrap(),
+            CliAction::Symbols {
+                target_dir: None,
+                kinds: Vec::new(),
+                limit: 50,
+                json: false,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik",
+                "symbols",
+                "./repo",
+                "--kind",
+                "Function,Class,Interface",
+                "--limit=10",
+                "--json"
+            ]))
+            .unwrap(),
+            CliAction::Symbols {
+                target_dir: Some(PathBuf::from("./repo")),
+                kinds: vec![
+                    "function".to_string(),
+                    "class".to_string(),
+                    "interface".to_string(),
+                ],
+                limit: 10,
+                json: true,
+            }
+        );
+        assert!(parse_args(to_args(&["tarkik", "symbols", "--limit", "abc"])).is_err());
+        assert!(parse_args(to_args(&["tarkik", "symbols", "--unknown"])).is_err());
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik", "flow", "main.go", "./repo", "--dfg", "--json"
+            ]))
+            .unwrap(),
+            CliAction::Flow {
+                target: "main.go".to_string(),
+                target_dir: Some(PathBuf::from("./repo")),
+                dfg: true,
+                json: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_build_info_json_contract() {
+        let info = build_info_json();
+        assert_eq!(
+            info.get("version").and_then(|v| v.as_str()),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(info.get("features").and_then(|v| v.as_array()).is_some());
+        let profile = info.get("profile").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(!profile.is_empty());
+        let git_sha = info.get("git_sha").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(!git_sha.is_empty());
+    }
+
+    #[test]
+    fn test_symbols_db_and_pipeline_deterministic_sort_and_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(
+            src_dir.join("b.py"),
+            "class Beta:\n    def m(self):\n        pass\n\ndef z_func():\n    pass\n",
+        )
+        .unwrap();
+        fs::write(src_dir.join("a.py"), "def a_func():\n    pass\n").unwrap();
+
+        // 1. Fresh directory without .tarkik/tarkik.db -> runs read-only SemanticPipeline
+        let (rows, total) = collect_symbols(
+            dir.path(),
+            &["function".to_string(), "class".to_string()],
+            50,
+        )
+        .unwrap();
+        assert!(
+            !dir.path().join(".tarkik").exists(),
+            "symbols must be read-only"
+        );
+        assert_eq!(total, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].file_path, "src/a.py");
+        assert_eq!(rows[0].name, "a_func");
+        assert_eq!(rows[1].file_path, "src/b.py");
+        assert_eq!(rows[1].name, "Beta");
+        assert_eq!(rows[2].file_path, "src/b.py");
+        assert_eq!(rows[2].name, "z_func");
+
+        // 2. --limit truncation preserves total count
+        let (limited, lim_total) = collect_symbols(
+            dir.path(),
+            &["function".to_string(), "class".to_string()],
+            1,
+        )
+        .unwrap();
+        assert_eq!(lim_total, 3);
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].name, "a_func");
+
+        // 3. With populated .tarkik/tarkik.db -> queries SQLite symbols + files directly
+        let registry = Arc::new(LanguageRegistry::new());
+        let pipeline = SemanticPipeline::new(registry);
+        let summary = pipeline.ingest_repository(dir.path()).unwrap();
+        let tarkik_dir = dir.path().join(".tarkik");
+        fs::create_dir_all(&tarkik_dir).unwrap();
+        let storage = StorageEngine::open(tarkik_dir.join("tarkik.db")).unwrap();
+        storage
+            .upsert_files_batch(summary.files.iter().map(|f| {
+                (
+                    f.semantic.file_id,
+                    f.relative_path.as_str(),
+                    f.revision.as_str(),
+                    f.size_bytes as usize,
+                    f.line_count,
+                    f.language.as_str(),
+                )
+            }))
+            .unwrap();
+        storage
+            .sync_symbols(pipeline.symbol_table(), pipeline.interner())
+            .unwrap();
+        drop(storage);
+
+        let (db_rows, db_total) = collect_symbols(
+            dir.path(),
+            &["function".to_string(), "class".to_string()],
+            50,
+        )
+        .unwrap();
+        assert_eq!(db_total, 3);
+        assert_eq!(db_rows, rows);
+    }
+
+    #[test]
+    fn test_flow_unsupported_language_json_payload_and_symbol_detection() {
+        let payload = flow_unsupported_language_json(SupportedLanguage::Go);
+        assert_eq!(
+            payload.get("error").and_then(|v| v.as_str()),
+            Some("UnsupportedLanguage")
+        );
+        assert_eq!(payload.get("language").and_then(|v| v.as_str()), Some("go"));
+        assert!(payload
+            .get("message")
+            .and_then(|v| v.as_str())
+            .is_some_and(|m| m.contains("Go")));
+
+        let dir = tempfile::tempdir().unwrap();
+        let go_path = dir.path().join("handler.go");
+        fs::write(&go_path, "package main\nfunc HandleOrder() {}\n").unwrap();
+        let detected = find_unsupported_flow_target_language(
+            &[(go_path, SupportedLanguage::Go)],
+            "HandleOrder",
+        );
+        assert_eq!(detected, Some(SupportedLanguage::Go));
+        assert_eq!(
+            find_unsupported_flow_target_language(
+                &[(dir.path().join("handler.go"), SupportedLanguage::Go)],
+                "Handle",
+            ),
+            None
         );
     }
 }

@@ -2293,4 +2293,102 @@ mod tests {
         assert!(engine.search_symbols("beta_gone", 10).unwrap().is_empty());
         assert_eq!(engine.search_symbols("alpha", 10).unwrap().len(), 1);
     }
+
+    #[test]
+    fn test_sqlite_symbol_kind_discriminants_pinned() {
+        // Protects persisted SQLite `symbols.kind` integer discriminants against accidental
+        // enum reordering, preserving compatibility for public/legacy readers and CI schema parity
+        // with `crates/tarkik-storage/src/schema.rs` (`symbols.kind INTEGER NOT NULL`).
+        let expected_discriminants = [
+            (tarkik_core::SymbolKind::Function, 0u8),
+            (tarkik_core::SymbolKind::Method, 1),
+            (tarkik_core::SymbolKind::Struct, 2),
+            (tarkik_core::SymbolKind::Class, 3),
+            (tarkik_core::SymbolKind::Interface, 4),
+            (tarkik_core::SymbolKind::Trait, 5),
+            (tarkik_core::SymbolKind::Enum, 6),
+            (tarkik_core::SymbolKind::EnumVariant, 7),
+            (tarkik_core::SymbolKind::Variable, 8),
+            (tarkik_core::SymbolKind::Constant, 9),
+            (tarkik_core::SymbolKind::Parameter, 10),
+            (tarkik_core::SymbolKind::Module, 11),
+            (tarkik_core::SymbolKind::TypeAlias, 12),
+            (tarkik_core::SymbolKind::Macro, 13),
+            (tarkik_core::SymbolKind::DatabaseTable, 14),
+            (tarkik_core::SymbolKind::ApiEndpoint, 15),
+            (tarkik_core::SymbolKind::EnvVar, 16),
+            (tarkik_core::SymbolKind::Port, 17),
+            (tarkik_core::SymbolKind::GeneratedArtifact, 18),
+            (tarkik_core::SymbolKind::ConfigKey, 19),
+        ];
+
+        for (kind, expected_u8) in expected_discriminants {
+            assert_eq!(
+                symbol_kind_to_u8(kind),
+                expected_u8,
+                "SymbolKind::{kind:?} discriminant drifted from {expected_u8}"
+            );
+            assert_eq!(
+                symbol_kind_from_u8(expected_u8),
+                kind,
+                "u8 discriminant {expected_u8} did not decode back to {kind:?}"
+            );
+        }
+
+        // Verify persisted SQLite rows store the exact integer discriminants for core kinds.
+        let engine = StorageEngine::open_in_memory().unwrap();
+        engine
+            .upsert_files_batch([(FileId::new(1), "src/lib.rs", "rev1", 200, 10, "rust")])
+            .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = tarkik_core::StringInterner::new();
+        let core_kinds = [
+            ("sym_fn", tarkik_core::SymbolKind::Function, 0i64),
+            ("sym_method", tarkik_core::SymbolKind::Method, 1),
+            ("sym_struct", tarkik_core::SymbolKind::Struct, 2),
+            ("sym_class", tarkik_core::SymbolKind::Class, 3),
+            ("sym_iface", tarkik_core::SymbolKind::Interface, 4),
+            ("sym_trait", tarkik_core::SymbolKind::Trait, 5),
+            ("sym_enum", tarkik_core::SymbolKind::Enum, 6),
+            ("sym_alias", tarkik_core::SymbolKind::TypeAlias, 12),
+        ];
+
+        for (idx, (name, kind, _)) in core_kinds.iter().enumerate() {
+            let sym_id = table.next_symbol_id();
+            let line = (idx as u32) + 1;
+            table.insert(tarkik_semantic::SymbolRecord {
+                id: sym_id,
+                name: interner.intern(name),
+                qualified_name: interner.intern(name),
+                kind: *kind,
+                visibility: tarkik_core::Visibility::Public,
+                file_id: FileId::new(1),
+                scope_id: tarkik_semantic::ScopeId::new(0),
+                span: tarkik_core::Span::new(
+                    tarkik_core::Position::new(line, 0, idx * 10),
+                    tarkik_core::Position::new(line, 5, idx * 10 + 5),
+                ),
+                confidence: tarkik_core::Confidence::Confirmed,
+                is_async: false,
+                signature: None,
+                docstring: None,
+            });
+        }
+        engine.sync_symbols(&table, &interner).unwrap();
+
+        let persisted: Vec<(String, i64)> = engine
+            .with_reader(|conn| {
+                let mut stmt = conn.prepare("SELECT name, kind FROM symbols ORDER BY symbol_id")?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .unwrap();
+
+        let expected_rows: Vec<(String, i64)> = core_kinds
+            .iter()
+            .map(|(name, _, disc)| ((*name).to_string(), *disc))
+            .collect();
+        assert_eq!(persisted, expected_rows);
+    }
 }
