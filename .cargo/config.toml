@@ -4,3 +4,6 @@ rustflags = ["-L", "/usr/lib/python3.14/config-3.14-x86_64-linux-gnu"]
 [env]
 PYO3_USE_ABI3_FORWARD_COMPATIBILITY = "1"
 
+[alias]
+xtask = "run --package xtask --"
+

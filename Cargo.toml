@@ -18,6 +18,26 @@ members = [
     "apps/tarkik-mcp",
     "apps/tarkik-scip",
     "tests/e2e",
+    "tools/xtask",
+]
+default-members = [
+    "crates/tarkik-core",
+    "crates/tarkik-filesystem",
+    "crates/tarkik-language",
+    "crates/tarkik-parser",
+    "crates/tarkik-semantic",
+    "crates/tarkik-graph",
+    "crates/tarkik-storage",
+    "crates/tarkik-incremental",
+    "crates/tarkik-context",
+    "crates/tarkik-impact",
+    "crates/tarkik-analyzer",
+    "crates/tarkik-explorer",
+    "crates/tarkik-python",
+    "apps/tarkik-cli",
+    "apps/tarkik-mcp",
+    "apps/tarkik-scip",
+    "tests/e2e",
 ]
 
 [workspace.package]
