@@ -35,4 +35,6 @@ rayon.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest = { workspace = true }
+tarkik-impact = { workspace = true }
 

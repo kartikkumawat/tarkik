@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["fuzz"]
 members = [
     "crates/tarkik-core",
     "crates/tarkik-filesystem",
@@ -152,6 +153,7 @@ http = "1"
 
 # Testing & Property tests
 tempfile = "3.13"
+proptest = "1.5"
 
 # SCIP Compiler Index Plugin (strictly isolated to apps/tarkik-scip)
 scip = "0.10"

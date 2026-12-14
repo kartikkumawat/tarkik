@@ -33,11 +33,11 @@ pub mod visitor;
 
 // Re-exports
 pub use clone_gate::{
-    evaluate_clone_gate, exact_minhash_jaccard, extract_file_clone_entries, find_reusable,
-    load_clones_cache, sync_clones_cache_for_workspace, CachedFileClones, CloneFunctionEntry,
-    CloneGateWarning, CloneLang, CloneMatch, FindReusableReport, CLONE_SCHEMA_VERSION,
-    FIND_REUSABLE_JACCARD_THRESHOLD, FIND_REUSABLE_MIN_AST_NODES, MIN_UNIQUE_4GRAMS,
-    VERIFY_DIFF_JACCARD_THRESHOLD, VERIFY_DIFF_MIN_AST_NODES,
+    decode_clones_cache, evaluate_clone_gate, exact_minhash_jaccard, extract_file_clone_entries,
+    find_reusable, load_clones_cache, sync_clones_cache_for_workspace, CachedFileClones,
+    CloneFunctionEntry, CloneGateWarning, CloneLang, CloneMatch, FindReusableReport,
+    CLONE_SCHEMA_VERSION, FIND_REUSABLE_JACCARD_THRESHOLD, FIND_REUSABLE_MIN_AST_NODES,
+    MIN_UNIQUE_4GRAMS, VERIFY_DIFF_JACCARD_THRESHOLD, VERIFY_DIFF_MIN_AST_NODES,
 };
 pub use context_lint::{
     discover_instruction_files, evaluate_context_lint_on_diff, lint_context_files,

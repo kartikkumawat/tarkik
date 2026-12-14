@@ -1,0 +1,5 @@
+3import { join } from "path";
+export interface Config { port: number; }
+export class App {
+    run(cfg: Config): string { return join("a", String(cfg.port)); }
+}

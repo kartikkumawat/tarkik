@@ -1,0 +1,7 @@
+2package svc
+import "fmt"
+type Server struct{}
+func (s *Server) Start(addr string) error {
+    fmt.Println(addr)
+    return nil
+}

@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tarkik_explore","arguments":{"mode":"overview"}}}
+{"jsonrpc":"1.0","id":4,"method":"unknown"}

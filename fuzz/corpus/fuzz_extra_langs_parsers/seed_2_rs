@@ -1,0 +1,8 @@
+1pub struct Engine;
+impl Engine {
+    pub fn run(&self, x: i32) -> Result<i32, &'static str> {
+        if x < 0 { return Err("neg"); }
+        let v = x + 1;
+        Ok(v)
+    }
+}

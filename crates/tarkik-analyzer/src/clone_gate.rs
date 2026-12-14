@@ -256,12 +256,15 @@ fn read_u64(slice: &[u8], pos: &mut usize) -> Option<u64> {
 
 fn read_str(slice: &[u8], pos: &mut usize) -> Option<String> {
     let len = read_u32(slice, pos)? as usize;
-    let raw = slice.get(*pos..*pos + len)?;
-    *pos += len;
+    let end = pos.checked_add(len)?;
+    let raw = slice.get(*pos..end)?;
+    *pos = end;
     String::from_utf8(raw.to_vec()).ok()
 }
 
-fn decode_clones_cache(bytes: &[u8]) -> Option<HashMap<[u8; 32], CachedFileClones>> {
+/// Decodes a serialized `.tarkik/clones.cache.bin` payload, returning `None` on
+/// invalid magic, unsupported schema version, or truncated/corrupt records.
+pub fn decode_clones_cache(bytes: &[u8]) -> Option<HashMap<[u8; 32], CachedFileClones>> {
     if bytes.len() < 12 || bytes[0..4] != CLONE_CACHE_MAGIC {
         return None;
     }
@@ -271,14 +274,23 @@ fn decode_clones_cache(bytes: &[u8]) -> Option<HashMap<[u8; 32], CachedFileClone
         return None;
     }
     let entry_count = read_u32(bytes, &mut pos)? as usize;
+    const MIN_ENTRY_BYTES: usize = 32 + 1 + 4 + 4;
+    if entry_count > bytes.len().saturating_sub(pos) / MIN_ENTRY_BYTES {
+        return None;
+    }
     let mut out = HashMap::with_capacity(entry_count);
 
     for _ in 0..entry_count {
-        let hash: [u8; 32] = bytes.get(pos..pos + 32)?.try_into().ok()?;
-        pos += 32;
+        let hash_end = pos.checked_add(32)?;
+        let hash: [u8; 32] = bytes.get(pos..hash_end)?.try_into().ok()?;
+        pos = hash_end;
         let lang = CloneLang::from_u8(read_u8(bytes, &mut pos)?)?;
         let rel_path = read_str(bytes, &mut pos)?;
         let fn_count = read_u32(bytes, &mut pos)? as usize;
+        const MIN_FN_BYTES: usize = 4 + 4 + 16 + 1 + (MINHASH_PERMS * 8);
+        if fn_count > bytes.len().saturating_sub(pos) / MIN_FN_BYTES {
+            return None;
+        }
         let mut functions = Vec::with_capacity(fn_count);
         for _ in 0..fn_count {
             let qual_name = read_str(bytes, &mut pos)?;

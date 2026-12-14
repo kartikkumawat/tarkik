@@ -1,0 +1,4 @@
+5export function greet(name) {
+    if (!name) { return "anon"; }
+    return "hi " + name;
+}
