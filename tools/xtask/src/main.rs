@@ -263,14 +263,16 @@ fn validate_workflows_and_repos(root: &Path) -> Result<(usize, usize)> {
             println!("    Validated workflows via actionlint.");
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            let py_script = "import glob, sys, yaml\n\
-                files = sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml'))\n\
-                assert files, 'No workflow YAML files found'\n\
-                for p in files:\n\
-                    with open(p, 'r', encoding='utf-8') as f:\n\
-                        doc = yaml.safe_load(f)\n\
-                        assert isinstance(doc, dict), f'{p} did not parse as mapping'\n\
-                print(f'Validated {len(files)} workflow file(s) via PyYAML')";
+            let py_script = concat!(
+                "import glob, sys, yaml\n",
+                "files = sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml'))\n",
+                "assert files, 'No workflow YAML files found'\n",
+                "for p in files:\n",
+                "    with open(p, 'r', encoding='utf-8') as f:\n",
+                "        doc = yaml.safe_load(f)\n",
+                "        assert isinstance(doc, dict), f'{p} did not parse as mapping'\n",
+                "print(f'Validated {len(files)} workflow file(s) via PyYAML')\n",
+            );
 
             let mut py_ok = false;
             let mut last_err = String::new();

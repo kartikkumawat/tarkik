@@ -191,10 +191,20 @@ fn parse_args<I>(args: I) -> Result<CliAction>
 where
     I: IntoIterator<Item = String>,
 {
-    let mut iter = args.into_iter().peekable();
+    let args_vec: Vec<String> = args.into_iter().collect();
+    let is_builtin_trace_import = args_vec.get(1).map(String::as_str) == Some("trace")
+        && args_vec.get(2).is_some_and(|arg| {
+            arg == "import"
+                || arg == "--lcov"
+                || arg.starts_with("--lcov=")
+                || arg == "--test"
+                || arg.starts_with("--test=")
+        });
+    let mut iter = args_vec.into_iter().peekable();
     let _program = iter.next();
 
-    if matches!(iter.peek().map(String::as_str), Some("scip" | "trace")) {
+    if !is_builtin_trace_import && matches!(iter.peek().map(String::as_str), Some("scip" | "trace"))
+    {
         let plugin = iter.next().expect("peeked plugin name");
         let mut yes = false;
         let mut forwarded = Vec::new();
@@ -5298,6 +5308,19 @@ mod tests {
                 plugin: "trace".to_string(),
                 args: vec!["--depth=4".to_string()],
                 yes: false,
+            }
+        );
+
+        assert_eq!(
+            parse_args(to_args(&[
+                "tarkik", "trace", "import", "--lcov", "cov.info", "--test", "t1", "--json"
+            ]))
+            .unwrap(),
+            CliAction::TraceImport {
+                lcov_path: PathBuf::from("cov.info"),
+                test_id: Some("t1".to_string()),
+                target_dir: None,
+                json: true,
             }
         );
 
