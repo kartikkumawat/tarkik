@@ -164,6 +164,18 @@ impl LanguageKindTable {
                 ("comment", KindTag::Comment),
                 ("html_comment", KindTag::Comment),
             ],
+            SupportedLanguage::Css => &[
+                ("keyframes_statement", KindTag::Function),
+                ("rule_set", KindTag::ClassOrStruct),
+                ("import_statement", KindTag::Import),
+                ("comment", KindTag::Comment),
+            ],
+            SupportedLanguage::Html => &[
+                ("element", KindTag::ClassOrStruct),
+                ("script_element", KindTag::ClassOrStruct),
+                ("style_element", KindTag::ClassOrStruct),
+                ("comment", KindTag::Comment),
+            ],
         };
 
         for &(name, tag) in mappings {
@@ -189,6 +201,8 @@ impl LanguageKindTable {
         static TS_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
         static TSX_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
         static JS_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
+        static CSS_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
+        static HTML_TABLE: OnceLock<LanguageKindTable> = OnceLock::new();
 
         match language {
             SupportedLanguage::Rust => RUST_TABLE.get_or_init(|| Self::build(language, ts_lang)),
@@ -203,6 +217,8 @@ impl LanguageKindTable {
             SupportedLanguage::JavaScript => {
                 JS_TABLE.get_or_init(|| Self::build(language, ts_lang))
             }
+            SupportedLanguage::Css => CSS_TABLE.get_or_init(|| Self::build(language, ts_lang)),
+            SupportedLanguage::Html => HTML_TABLE.get_or_init(|| Self::build(language, ts_lang)),
         }
     }
 
@@ -304,7 +320,9 @@ pub fn walk_cst_cursor(
                 }
             }
             KindTag::Function => {
-                if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
+                if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields)
+                    .or_else(|| adapter.extract_name(&node, source))
+                {
                     let go_recv = if kind_table.language == SupportedLanguage::Go {
                         extract_go_receiver_type(&node, source)
                     } else {
@@ -350,7 +368,9 @@ pub fn walk_cst_cursor(
                 }
             }
             KindTag::ClassOrStruct => {
-                if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
+                if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields)
+                    .or_else(|| adapter.extract_name(&node, source))
+                {
                     let symbol_kind = class_or_struct_kind(kind_table.language, &node);
 
                     let qualified_name: Arc<str> = match current_scope {
@@ -380,6 +400,11 @@ pub fn walk_cst_cursor(
                     );
 
                     scope_stack.push((depth, qualified_name));
+                }
+                if kind_table.language == SupportedLanguage::Html {
+                    if let Some(imp) = adapter.extract_import(&node, source) {
+                        imports.push(imp);
+                    }
                 }
             }
             KindTag::Enum => {
@@ -551,7 +576,9 @@ pub(crate) fn language_scope_delimiter(lang: SupportedLanguage) -> &'static str 
         | SupportedLanguage::Go
         | SupportedLanguage::TypeScript
         | SupportedLanguage::Tsx
-        | SupportedLanguage::JavaScript => ".",
+        | SupportedLanguage::JavaScript
+        | SupportedLanguage::Css
+        | SupportedLanguage::Html => ".",
     }
 }
 
@@ -572,7 +599,9 @@ pub(crate) fn class_or_struct_kind(lang: SupportedLanguage, node: &Node<'_>) -> 
         SupportedLanguage::Python
         | SupportedLanguage::TypeScript
         | SupportedLanguage::Tsx
-        | SupportedLanguage::JavaScript => SymbolKind::Class,
+        | SupportedLanguage::JavaScript
+        | SupportedLanguage::Css
+        | SupportedLanguage::Html => SymbolKind::Class,
     }
 }
 
@@ -584,7 +613,9 @@ pub(crate) fn trait_or_interface_kind(lang: SupportedLanguage) -> SymbolKind {
         | SupportedLanguage::Go
         | SupportedLanguage::TypeScript
         | SupportedLanguage::Tsx
-        | SupportedLanguage::JavaScript => SymbolKind::Interface,
+        | SupportedLanguage::JavaScript
+        | SupportedLanguage::Css
+        | SupportedLanguage::Html => SymbolKind::Interface,
     }
 }
 

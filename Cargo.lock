@@ -3085,7 +3085,7 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "tarkik-analyzer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3113,7 +3113,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3150,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-context"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3172,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "crossbeam-utils",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-explorer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-filesystem"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bumpalo",
@@ -3264,7 +3264,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-graph"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "foldhash 0.1.5",
@@ -3285,7 +3285,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-impact"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-incremental"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-language"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libloading",
  "smallvec",
@@ -3344,7 +3344,9 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tree-sitter",
+ "tree-sitter-css",
  "tree-sitter-go",
+ "tree-sitter-html",
  "tree-sitter-javascript",
  "tree-sitter-python",
  "tree-sitter-rust",
@@ -3353,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3388,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-parser"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bumpalo",
  "crossbeam-channel",
@@ -3408,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-python"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3433,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-scip"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3449,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-semantic"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bumpalo",
  "crossbeam-channel",
@@ -3472,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3919,10 +3921,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-css"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ad6489794d41350d12a7fbe520e5199f688618f43aace5443980d1ddcf1b29e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-go"
 version = "0.23.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b13d476345220dbe600147dd444165c5791bf85ef53e28acbedd46112ee18431"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-html"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
 dependencies = [
  "cc",
  "tree-sitter-language",

@@ -579,6 +579,64 @@ fn test_mcp_t1_17_issue3_python_spans_and_js_grep() {
     client.kill();
 }
 
+#[test]
+fn test_mcp_t1_18_css_and_html_ast_indexing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("app/static/css")).unwrap();
+    std::fs::create_dir_all(root.join("app/templates")).unwrap();
+
+    std::fs::write(
+        root.join("app/static/css/app.css"),
+        "@import \"reset.css\";\n.hero-banner {\n  display: flex;\n}\n@keyframes fadeIn {\n  from { opacity: 0; }\n  to { opacity: 1; }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/templates/page.html"),
+        "<!DOCTYPE html>\n<html>\n<head>\n  <link rel=\"stylesheet\" href=\"/static/css/app.css\" />\n</head>\n<body>\n  <main id=\"page-root\">Hello</main>\n</body>\n</html>\n",
+    )
+    .unwrap();
+
+    let mut client = TarkikMcpClient::start(root).expect("start mcp");
+    let _ = client.initialize().expect("initialize");
+
+    let css_resp = client
+        .tools_call(
+            "get_file_context",
+            serde_json::json!({ "file_path": "app/static/css/app.css" }),
+        )
+        .expect("css get_file_context");
+    let css_val: serde_json::Value =
+        serde_json::from_str(css_resp["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("css json");
+    let css_syms = css_val["symbols"].as_array().expect("css symbols");
+    assert!(css_syms.iter().any(|s| s["name"] == ".hero-banner"));
+    assert!(css_syms.iter().any(|s| s["name"] == "fadeIn"));
+    assert!(css_val["imports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i == "reset.css"));
+
+    let html_resp = client
+        .tools_call(
+            "get_file_context",
+            serde_json::json!({ "file_path": "app/templates/page.html" }),
+        )
+        .expect("html get_file_context");
+    let html_val: serde_json::Value =
+        serde_json::from_str(html_resp["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("html json");
+    let html_syms = html_val["symbols"].as_array().expect("html symbols");
+    assert!(html_syms.iter().any(|s| s["name"] == "page-root"));
+    assert!(html_val["imports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i == "/static/css/app.css"));
+    client.kill();
+}
+
 // ============================================================================
 // HTTP/SSE SERVER ENDPOINT TESTS (HTTP-T1-01 to HTTP-T1-13)
 // ============================================================================

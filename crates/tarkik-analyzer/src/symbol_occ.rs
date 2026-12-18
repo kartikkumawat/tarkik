@@ -303,6 +303,8 @@ pub fn extract_symbol_occ_digests(
     let ts_lang = match lang {
         SupportedLanguage::Rust => RustAdapter::new().tree_sitter_language(),
         SupportedLanguage::Python => PythonAdapter::new().tree_sitter_language(),
+        SupportedLanguage::Css => tarkik_language::CssAdapter::new().tree_sitter_language(),
+        SupportedLanguage::Html => tarkik_language::HtmlAdapter::new().tree_sitter_language(),
         #[cfg(feature = "bundled-extra-langs")]
         SupportedLanguage::Go => tarkik_language::GoAdapter::new().tree_sitter_language(),
         #[cfg(feature = "bundled-extra-langs")]

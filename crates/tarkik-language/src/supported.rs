@@ -18,6 +18,10 @@ pub enum SupportedLanguage {
     Tsx,
     /// JavaScript language (`.js`, `.mjs`, `.cjs`, `.jsx`)
     JavaScript,
+    /// CSS stylesheet language (`.css`)
+    Css,
+    /// HTML markup language (`.html`, `.htm`)
+    Html,
 }
 
 impl SupportedLanguage {
@@ -31,6 +35,8 @@ impl SupportedLanguage {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
+            "css" => Some(Self::Css),
+            "html" | "htm" => Some(Self::Html),
             _ => None,
         }
     }
@@ -51,6 +57,8 @@ impl SupportedLanguage {
             Self::TypeScript => "typescript",
             Self::Tsx => "tsx",
             Self::JavaScript => "javascript",
+            Self::Css => "css",
+            Self::Html => "html",
         }
     }
 
@@ -63,6 +71,8 @@ impl SupportedLanguage {
             Self::TypeScript => "TypeScript",
             Self::Tsx => "TSX",
             Self::JavaScript => "JavaScript",
+            Self::Css => "CSS",
+            Self::Html => "HTML",
         }
     }
 
@@ -75,12 +85,14 @@ impl SupportedLanguage {
             Self::TypeScript => &["ts", "mts", "cts"],
             Self::Tsx => &["tsx"],
             Self::JavaScript => &["js", "mjs", "cjs", "jsx"],
+            Self::Css => &["css"],
+            Self::Html => &["html", "htm"],
         }
     }
 
     /// Returns `true` if the grammar is always statically linked in default builds.
     pub const fn is_core_bundled(&self) -> bool {
-        matches!(self, Self::Python | Self::Rust)
+        matches!(self, Self::Python | Self::Rust | Self::Css | Self::Html)
     }
 }
 

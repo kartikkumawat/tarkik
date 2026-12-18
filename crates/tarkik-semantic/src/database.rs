@@ -301,6 +301,7 @@ pub fn extract_file_database_artifacts(
                     );
                 }
             }
+            SupportedLanguage::Css | SupportedLanguage::Html => {}
         }
 
         let count = node.child_count();

@@ -66,7 +66,9 @@ impl CloneLang {
             SupportedLanguage::Go
             | SupportedLanguage::TypeScript
             | SupportedLanguage::Tsx
-            | SupportedLanguage::JavaScript => None,
+            | SupportedLanguage::JavaScript
+            | SupportedLanguage::Css
+            | SupportedLanguage::Html => None,
         }
     }
 

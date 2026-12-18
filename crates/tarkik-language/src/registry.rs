@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use crate::adapter::LanguageAdapter;
+use crate::css::CssAdapter;
 #[cfg(feature = "dynamic-grammars")]
 use crate::dynamic::DynamicGrammarLoader;
 #[cfg(feature = "dynamic-grammars")]
@@ -15,6 +16,7 @@ use crate::ecmascript::EcmaScriptAdapter;
 use crate::error::LanguageResult;
 #[cfg(any(feature = "bundled-extra-langs", feature = "dynamic-grammars"))]
 use crate::go::GoAdapter;
+use crate::html::HtmlAdapter;
 use crate::python::PythonAdapter;
 use crate::rust::RustAdapter;
 use crate::supported::SupportedLanguage;
@@ -43,6 +45,8 @@ impl LanguageRegistry {
         let mut registry = Self::empty();
         registry.register(Arc::new(PythonAdapter::new()));
         registry.register(Arc::new(RustAdapter::new()));
+        registry.register(Arc::new(CssAdapter::new()));
+        registry.register(Arc::new(HtmlAdapter::new()));
         #[cfg(feature = "bundled-extra-langs")]
         {
             registry.register(Arc::new(GoAdapter::new()));
@@ -137,7 +141,10 @@ impl LanguageRegistry {
                 | SupportedLanguage::JavaScript => {
                     Arc::new(EcmaScriptAdapter::with_language(lang, ts_lang))
                 }
-                SupportedLanguage::Python | SupportedLanguage::Rust => return None,
+                SupportedLanguage::Python
+                | SupportedLanguage::Rust
+                | SupportedLanguage::Css
+                | SupportedLanguage::Html => return None,
             };
             if let Ok(mut map) = self.adapters.write() {
                 map.insert(lang, Arc::clone(&adapter));
@@ -181,6 +188,8 @@ mod tests {
         let registry = LanguageRegistry::new();
         assert!(registry.get(SupportedLanguage::Python).is_some());
         assert!(registry.get(SupportedLanguage::Rust).is_some());
+        assert!(registry.get(SupportedLanguage::Css).is_some());
+        assert!(registry.get(SupportedLanguage::Html).is_some());
 
         let py_adapter = registry.get_for_path(Path::new("app/main.py"));
         assert!(py_adapter.is_some());
@@ -193,6 +202,9 @@ mod tests {
         assert!(registry.get_for_path(Path::new("README.md")).is_none());
         assert!(registry.is_supported_extension("py"));
         assert!(registry.is_supported_extension("rs"));
+        assert!(registry.is_supported_extension("css"));
+        assert!(registry.is_supported_extension("html"));
+        assert!(registry.is_supported_extension("htm"));
         assert!(!registry.is_supported_extension("cpp"));
 
         #[cfg(feature = "bundled-extra-langs")]

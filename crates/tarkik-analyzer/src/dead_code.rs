@@ -352,6 +352,7 @@ fn inspect_file_exemptions(
                             | SupportedLanguage::JavaScript => {
                                 is_inside_rust_trait_impl_or_test_mod(node, src)
                             }
+                            SupportedLanguage::Css | SupportedLanguage::Html => false,
                         };
                         if exempt {
                             out.exempt_names.insert(name.to_string());

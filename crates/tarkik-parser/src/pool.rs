@@ -258,4 +258,28 @@ export class App {
             .unwrap();
         assert!(js.declarations.iter().any(|d| d.name == "greet"));
     }
+
+    #[test]
+    fn test_parse_css_and_html_sources() {
+        let pool = ParserPool::new(Arc::new(LanguageRegistry::new()));
+        let css = pool
+            .parse_source(
+                SupportedLanguage::Css,
+                "@import \"base.css\";\n.card { padding: 1rem; }\n@keyframes spin { from {} to {} }\n",
+            )
+            .unwrap();
+        assert!(css.declarations.iter().any(|d| d.name == ".card"));
+        assert!(css.declarations.iter().any(|d| d.name == "spin"));
+        assert!(css.imports.iter().any(|i| i.module_path == "base.css"));
+
+        let html = pool
+            .parse_source(
+                SupportedLanguage::Html,
+                "<html><head><link rel=\"stylesheet\" href=\"app.css\" /><script src=\"app.js\"></script></head><body><div id=\"root\">hi</div></body></html>",
+            )
+            .unwrap();
+        assert!(html.declarations.iter().any(|d| d.name == "root"));
+        assert!(html.imports.iter().any(|i| i.module_path == "app.css"));
+        assert!(html.imports.iter().any(|i| i.module_path == "app.js"));
+    }
 }
