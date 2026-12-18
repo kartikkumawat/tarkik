@@ -668,15 +668,26 @@ jobs:
           clones_bin = s5 / ".tarkik" / "clones.cache.bin"
           assert not clones_bin.exists(), f"clones.cache.bin must be absent before S8 find-reusable: {clones_bin}"
 
+          ext_map = {
+              "python": (".py",),
+              "rust": (".rs",),
+              "go": (".go",),
+              "typescript": (".ts", ".tsx", ".mts", ".cts"),
+          }
+          preferred_exts = ext_map.get(lang, ())
           sym_proc = subprocess.run(
-              [tarkik, "symbols", str(s5), "--kind", "function", "--limit", "1", "--json"],
+              [tarkik, "symbols", str(s5), "--kind", "function", "--limit", "200", "--json"],
               capture_output=True,
               text=True,
               check=True,
           )
           sym_data = json.loads(sym_proc.stdout)
-          assert sym_data.get("symbols"), f"Expected non-empty function symbols for S8 flow check: {sym_data}"
-          func_file = sym_data["symbols"][0]["file_path"]
+          syms = sym_data.get("symbols") or []
+          assert syms, f"Expected non-empty function symbols for S8 flow check: {sym_data}"
+          func_file = next(
+              (s["file_path"] for s in syms if s.get("file_path", "").endswith(preferred_exts)),
+              syms[0]["file_path"],
+          )
 
           flow_proc = subprocess.run(
               [tarkik, "flow", func_file, str(s5), "--dfg", "--json"],

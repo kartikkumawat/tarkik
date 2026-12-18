@@ -183,9 +183,9 @@ jobs:
           for shlib in "${REL_DIR}/${SHLIB_PREFIX}tree_sitter_"*"${SHLIB_EXT}" "${REL_DIR}/${SHLIB_PREFIX}tarkik_grammar_"*"${SHLIB_EXT}"; do
             [ -f "$shlib" ] || continue
             base=$(basename "$shlib")
-            lang="${base#${SHLIB_PREFIX}tree_sitter_}"
-            lang="${lang#${SHLIB_PREFIX}tarkik_grammar_}"
-            lang="${lang%${SHLIB_EXT}}"
+            lang="${base#"${SHLIB_PREFIX}"tree_sitter_}"
+            lang="${lang#"${SHLIB_PREFIX}"tarkik_grammar_}"
+            lang="${lang%"${SHLIB_EXT}"}"
             lang="${lang//_/-}"
 
             GRAM_DIR="tarkik-grammar-${lang}-${TAG_NAME}-${{ matrix.target }}"

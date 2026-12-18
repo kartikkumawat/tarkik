@@ -334,7 +334,7 @@ pub fn normalize_lcov_source_path(sf_path: &str, repo_root: &Path) -> String {
             continue;
         }
         if raw_norm.len() > prefix.len()
-            && raw_norm[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && raw_norm.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
             && raw_norm.as_bytes()[prefix.len()] == b'/'
         {
             return raw_norm[prefix.len() + 1..]
@@ -559,5 +559,15 @@ mod tests {
             parse_lcov_to_runtime_coverage(named_tn_lcov, dir.path(), &spans, None).unwrap();
         assert_eq!(from_tn.links[0].test_id, "test_token_exp");
         assert_eq!(from_tn.links[0].hit_count, 7);
+    }
+
+    #[test]
+    fn test_lcov_normalize_path_multibyte_utf8_does_not_panic() {
+        // Regression test for nightly libFuzzer crash-550eb21ade62847c78a591139457b39fb6608cd9
+        let root = Path::new(".");
+        let normalized = normalize_lcov_source_path("\u{04b1}:", root);
+        assert_eq!(normalized, "\u{04b1}:");
+        // Must not panic on malformed UTF-8 LCOV input (Err is acceptable)
+        let _ = parse_lcov_to_runtime_coverage("\u{04b1}:", root, &[], Some("fuzz_test"));
     }
 }
