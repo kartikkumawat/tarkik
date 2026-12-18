@@ -525,6 +525,60 @@ fn test_mcp_t1_16_tool_analyze_change_impact() {
     client.kill();
 }
 
+#[test]
+fn test_mcp_t1_17_issue3_python_spans_and_js_grep() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("app/static/js")).unwrap();
+
+    let mut py_src = String::from("def init_app():\n    return 1\n\n");
+    for i in 4..=15 {
+        py_src.push_str(&format!("# spacer {i}\n"));
+    }
+    py_src.push_str(
+        "def vacancy_detail(vid: int) -> str:\n\
+         \x20   \"\"\"Get vacancy detail.\"\"\"\n\
+         \x20   return str(vid)\n",
+    );
+    std::fs::write(root.join("app/views.py"), py_src).unwrap();
+    std::fs::write(
+        root.join("app/static/js/main.js"),
+        "export function initStore() {\n  return window.localStorage.length;\n}\n",
+    )
+    .unwrap();
+
+    let mut client = TarkikMcpClient::start(root).expect("start mcp");
+    let _ = client.initialize().expect("initialize");
+
+    let fn_resp = client
+        .tools_call(
+            "get_function_context",
+            serde_json::json!({ "symbol_name": "vacancy_detail" }),
+        )
+        .expect("get_function_context");
+    let fn_val: serde_json::Value =
+        serde_json::from_str(fn_resp["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("json");
+    let m = &fn_val["results"][0];
+    assert_eq!(m["span"]["start_line"], 16);
+    assert!(m["span"]["end_line"].as_u64().unwrap() >= 18);
+    assert!(m["source"].as_str().unwrap().contains("def vacancy_detail"));
+    assert!(m["signature"].as_str().unwrap().contains("vacancy_detail"));
+
+    let grep_resp = client
+        .tools_call(
+            "grep_source",
+            serde_json::json!({ "pattern": "localStorage", "path_filter": "app/static" }),
+        )
+        .expect("grep_source");
+    let grep_val: serde_json::Value =
+        serde_json::from_str(grep_resp["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("json");
+    assert_eq!(grep_val["total_matches"], 1);
+    assert_eq!(grep_val["matches"][0]["file_path"], "app/static/js/main.js");
+    client.kill();
+}
+
 // ============================================================================
 // HTTP/SSE SERVER ENDPOINT TESTS (HTTP-T1-01 to HTTP-T1-13)
 // ============================================================================

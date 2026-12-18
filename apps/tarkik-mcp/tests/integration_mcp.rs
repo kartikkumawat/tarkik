@@ -1123,3 +1123,215 @@ fn test_v23_verify_diff_emits_dynamic_unknown_warnings() {
         0
     );
 }
+
+#[test]
+fn test_issue3_python_symbol_spans_and_signatures_after_cold_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+
+    // Place `vacancy_detail` intentionally starting at line 20 so any 0/1 fallback
+    // or off-by-one bug immediately fails.
+    let mut py_src = String::from("def bootstrap():\n    return True\n\n");
+    for i in 4..=19 {
+        py_src.push_str(&format!("# padding line {i}\n"));
+    }
+    py_src.push_str(
+        "def vacancy_detail(request, vacancy_id: int) -> dict:\n\
+         \x20   \"\"\"Render vacancy details.\"\"\"\n\
+         \x20   item = {\"id\": vacancy_id}\n\
+         \x20   return item\n",
+    );
+    std::fs::write(root.join("app/routes.py"), &py_src).unwrap();
+
+    let state = McpState::initialize(root, None).unwrap();
+    let server = McpServer::new(Arc::new(state));
+
+    // 1. get_file_context must return real 1-based start_line/end_line, from/to hashes, and signature
+    let fc_req = json!({
+        "jsonrpc": "2.0",
+        "id": 601,
+        "method": "tools/call",
+        "params": {
+            "name": "get_file_context",
+            "arguments": { "file_path": "app/routes.py" }
+        }
+    });
+    let fc_resp: Value =
+        serde_json::from_str(&server.handle_line(&fc_req.to_string()).unwrap()).unwrap();
+    let fc_data: Value =
+        serde_json::from_str(fc_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fc_sym = fc_data["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "vacancy_detail")
+        .expect("vacancy_detail missing from get_file_context");
+    let fc_start = fc_sym["span"]["start_line"].as_u64().unwrap();
+    let fc_end = fc_sym["span"]["end_line"].as_u64().unwrap();
+    assert_eq!(fc_start, 20);
+    assert!(
+        fc_end >= 23,
+        "expected multiline end_line >= 23, got {fc_end}"
+    );
+    assert!(fc_sym["span"]["from"].as_str().unwrap().starts_with("20:"));
+    assert!(fc_sym["span"]["to"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{fc_end}:")));
+    assert!(fc_sym["signature"]
+        .as_str()
+        .expect("signature must not be null")
+        .contains("vacancy_detail"));
+
+    // 2. search_symbols must return line=20, signature, and docstring
+    let ss_req = json!({
+        "jsonrpc": "2.0",
+        "id": 602,
+        "method": "tools/call",
+        "params": {
+            "name": "search_symbols",
+            "arguments": { "query": "vacancy_detail" }
+        }
+    });
+    let ss_resp: Value =
+        serde_json::from_str(&server.handle_line(&ss_req.to_string()).unwrap()).unwrap();
+    let ss_data: Value =
+        serde_json::from_str(ss_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let ss_sym = ss_data["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "vacancy_detail")
+        .expect("vacancy_detail missing from search_symbols");
+    assert_eq!(ss_sym["line"], 20);
+    assert!(ss_sym["signature"]
+        .as_str()
+        .expect("signature must not be null")
+        .contains("vacancy_detail"));
+    assert!(ss_sym["docstring"]
+        .as_str()
+        .expect("docstring must not be null")
+        .contains("Render vacancy details."));
+
+    // 3. get_function_context must return lines 20..=end, signature, docstring, and source slice
+    let fn_req = json!({
+        "jsonrpc": "2.0",
+        "id": 603,
+        "method": "tools/call",
+        "params": {
+            "name": "get_function_context",
+            "arguments": { "symbol_name": "vacancy_detail" }
+        }
+    });
+    let fn_resp: Value =
+        serde_json::from_str(&server.handle_line(&fn_req.to_string()).unwrap()).unwrap();
+    let fn_data: Value =
+        serde_json::from_str(fn_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let fn_match = &fn_data["results"].as_array().unwrap()[0];
+    let fn_start = fn_match["span"]["start_line"].as_u64().unwrap();
+    let fn_end = fn_match["span"]["end_line"].as_u64().unwrap();
+    assert_eq!(fn_start, 20);
+    assert_eq!(fn_end, fc_end);
+    assert!(fn_match["span"]["from"]
+        .as_str()
+        .unwrap()
+        .starts_with("20:"));
+    assert!(fn_match["span"]["to"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{fn_end}:")));
+    let source = fn_match["source"].as_str().expect("source must be present");
+    assert!(
+        source.contains("def vacancy_detail") && source.contains("return item"),
+        "source slice did not contain function body: {source}"
+    );
+    assert!(
+        !source.contains("def bootstrap"),
+        "source slice must not contain line 1: {source}"
+    );
+    assert!(fn_match["signature"]
+        .as_str()
+        .expect("signature must not be null")
+        .contains("vacancy_detail"));
+    assert!(fn_match["docstring"]
+        .as_str()
+        .expect("docstring must not be null")
+        .contains("Render vacancy details."));
+}
+
+#[test]
+fn test_issue3_grep_source_searches_non_ast_static_js_and_excludes_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("app/static/js")).unwrap();
+    std::fs::create_dir_all(root.join("app/templates")).unwrap();
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+
+    std::fs::write(
+        root.join("app/routes.py"),
+        "def index():\n    return 'ok'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/static/js/main.js"),
+        "function saveDraft(val) {\n  window.localStorage.setItem('draft', val);\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/templates/index.html"),
+        "<script>const x = localStorage.getItem('draft');</script>\n",
+    )
+    .unwrap();
+    std::fs::write(root.join(".env"), "LOCALSTORAGE_KEY=supersecret\n").unwrap();
+    std::fs::write(root.join("assets/logo.bin"), b"\0PNG\r\nlocalStorage").unwrap();
+
+    let state = McpState::initialize(root, None).unwrap();
+    let server = McpServer::new(Arc::new(state));
+
+    // Unfiltered grep_source finds .js and .html, skips .env and binary files
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 610,
+        "method": "tools/call",
+        "params": {
+            "name": "grep_source",
+            "arguments": { "pattern": "localStorage" }
+        }
+    });
+    let resp: Value = serde_json::from_str(&server.handle_line(&req.to_string()).unwrap()).unwrap();
+    let data: Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let matches = data["matches"].as_array().unwrap();
+    assert!(matches
+        .iter()
+        .any(|m| m["file_path"] == "app/static/js/main.js" && m["line_number"] == 2));
+    assert!(matches
+        .iter()
+        .any(|m| m["file_path"] == "app/templates/index.html" && m["line_number"] == 1));
+    assert!(!matches.iter().any(|m| m["file_path"] == ".env"));
+    assert!(!matches.iter().any(|m| m["file_path"] == "assets/logo.bin"));
+
+    // Filtered grep_source matches app/static/js/main.js specifically
+    let filtered_req = json!({
+        "jsonrpc": "2.0",
+        "id": 611,
+        "method": "tools/call",
+        "params": {
+            "name": "grep_source",
+            "arguments": { "pattern": "localStorage", "path_filter": "app/static" }
+        }
+    });
+    let filtered_resp: Value =
+        serde_json::from_str(&server.handle_line(&filtered_req.to_string()).unwrap()).unwrap();
+    let filtered_data: Value = serde_json::from_str(
+        filtered_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let filtered_matches = filtered_data["matches"].as_array().unwrap();
+    assert_eq!(filtered_matches.len(), 1);
+    assert_eq!(filtered_matches[0]["file_path"], "app/static/js/main.js");
+    assert_eq!(filtered_matches[0]["line_number"], 2);
+}

@@ -204,6 +204,7 @@ impl ContextBundleBuilder {
                 if name_str.to_lowercase().contains(&query_lower)
                     || qname_str.to_lowercase().contains(&query_lower)
                 {
+                    let graph_node = graph.get_node(rec.id);
                     hits.push(SearchResult {
                         symbol_id: rec.id,
                         file_id: rec.file_id,
@@ -211,8 +212,14 @@ impl ContextBundleBuilder {
                         qualified_name: qname_str.to_string(),
                         kind: rec.kind.as_str().to_string(),
                         file_path: String::new(),
-                        docstring: rec.docstring.clone(),
-                        signature: rec.signature.clone(),
+                        docstring: rec
+                            .docstring
+                            .clone()
+                            .or_else(|| graph_node.and_then(|n| n.docstring.clone())),
+                        signature: rec
+                            .signature
+                            .clone()
+                            .or_else(|| graph_node.and_then(|n| n.signature.clone())),
                         revision: "HEAD".to_string(),
                         score: 1.0,
                     });
@@ -377,11 +384,20 @@ impl ContextBundleBuilder {
         // Extract excerpts for top primary symbols
         for &sym_id in accepted_symbol_ids.iter().take(3) {
             if let Some(record) = symbol_table.get(sym_id) {
+                let span = if record.span.start.line > 0 {
+                    record.span
+                } else {
+                    graph
+                        .get_node(sym_id)
+                        .filter(|n| n.span.start.line > 0)
+                        .map(|n| n.span)
+                        .unwrap_or(record.span)
+                };
                 for path in &included_file_paths {
                     if let Some(content) = source_files.get(path) {
                         let lines: Vec<&str> = content.lines().collect();
-                        let start_line = (record.span.start.line as usize).saturating_sub(1);
-                        let end_line = (record.span.end.line as usize).min(lines.len());
+                        let start_line = (span.start.line as usize).saturating_sub(1);
+                        let end_line = (span.end.line as usize).min(lines.len());
 
                         if start_line < end_line && end_line <= lines.len() {
                             let snippet = lines[start_line..end_line].join("\n");
@@ -391,8 +407,8 @@ impl ContextBundleBuilder {
                                 level5_evidence.push(Level5EvidenceContext {
                                     symbol_id: sym_id.as_u64(),
                                     file_path: path.clone(),
-                                    start_line: record.span.start.line as usize,
-                                    end_line: record.span.end.line as usize,
+                                    start_line: span.start.line as usize,
+                                    end_line: span.end.line as usize,
                                     snippet,
                                 });
                                 break;

@@ -920,6 +920,35 @@ fn handle_project_overview(state: &McpState, _args: &Value) -> Result<CallToolRe
     Ok(CallToolResult::json(&overview)?)
 }
 
+/// Resolves authoritative symbol span, signature, and docstring.
+///
+/// After cold-metadata eviction on `SymbolTable`, hot records retain `0:0` spans
+/// and `None` signature/docstring, while `state.graph` still preserves the parsed
+/// `GraphNode` metadata in memory without duplicating strings.
+fn resolve_symbol_meta<'a>(
+    state: &'a McpState,
+    rec: &'a tarkik_semantic::SymbolRecord,
+) -> (tarkik_core::Span, Option<&'a str>, Option<&'a str>) {
+    let graph_node = state.graph.get_node(rec.id);
+    let span = if rec.span.start.line > 0 {
+        rec.span
+    } else {
+        graph_node
+            .filter(|n| n.span.start.line > 0)
+            .map(|n| n.span)
+            .unwrap_or(rec.span)
+    };
+    let signature = rec
+        .signature
+        .as_deref()
+        .or_else(|| graph_node.and_then(|n| n.signature.as_deref()));
+    let docstring = rec
+        .docstring
+        .as_deref()
+        .or_else(|| graph_node.and_then(|n| n.docstring.as_deref()));
+    (span, signature, docstring)
+}
+
 fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let query_str = args
         .get("query")
@@ -966,11 +995,12 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
         let mut best_score = name_score.max(qname_score);
 
         if search_docstrings {
-            if let Some(ref doc) = rec.docstring {
+            let (_, sig_opt, doc_opt) = resolve_symbol_meta(state, rec);
+            if let Some(doc) = doc_opt {
                 let doc_score = predicate.score_text(doc);
                 best_score = best_score.max(doc_score / 2);
             }
-            if let Some(ref sig) = rec.signature {
+            if let Some(sig) = sig_opt {
                 let sig_score = predicate.score_text(sig);
                 best_score = best_score.max((sig_score * 3) / 4);
             }
@@ -1008,6 +1038,7 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
             symbol_table.get(sym_id).map(|rec| {
                 let name_str = interner.resolve(rec.name).unwrap_or_default();
                 let qname_str = interner.resolve(rec.qualified_name).unwrap_or_default();
+                let (span, signature, docstring) = resolve_symbol_meta(state, &rec);
                 json!({
                     "symbol_id": rec.id.as_u64(),
                     "name": &*name_str,
@@ -1015,11 +1046,11 @@ fn handle_search_symbols(state: &McpState, args: &Value) -> Result<CallToolResul
                     "kind": rec.kind.as_str(),
                     "visibility": rec.visibility.as_str(),
                     "file_id": rec.file_id.as_u32(),
-                    "line": rec.span.start.line,
+                    "line": span.start.line,
                     "confidence": rec.confidence.as_str(),
                     "is_async": rec.is_async,
-                    "signature": rec.signature,
-                    "docstring": rec.docstring,
+                    "signature": signature,
+                    "docstring": docstring,
                     "relevance_score": score,
                 })
             })
@@ -1117,16 +1148,17 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
             let interner = state.pipeline.interner();
             let symbols: Vec<Value> = f.semantic.symbols.iter().filter_map(|s| {
                 state.pipeline.symbol_table().get(s.id).map(|rec| {
+                    let (span, signature, _) = resolve_symbol_meta(state, &rec);
                     json!({
                         "id": rec.id.as_u64(),
                         "name": sanitize_untrusted_text(&interner.resolve(rec.name).unwrap_or_default()),
                         "qualified_name": sanitize_untrusted_text(&interner.resolve(rec.qualified_name).unwrap_or_default()),
                         "kind": rec.kind.as_str(),
                         "span": {
-                            "start_line": rec.span.start.line,
-                            "end_line": rec.span.end.line,
+                            "start_line": span.start.line,
+                            "end_line": span.end.line,
                         },
-                        "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
+                        "signature": signature.map(sanitize_untrusted_text),
                     })
                 })
             }).collect();
@@ -1168,13 +1200,16 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                 .iter()
                 .filter_map(|sym_span| {
                     sym_table_ref.get(sym_span.id).map(|rec| {
-                        let sl = rec.span.start.line as usize + 1;
-                        let el = rec.span.end.line as usize + 1;
-                        let s_hash = file_lines
-                            .get(sl - 1)
+                        let (span, signature, _) = resolve_symbol_meta(state, &rec);
+                        let sl = span.start.line as usize;
+                        let el = span.end.line as usize;
+                        let s_hash = sl
+                            .checked_sub(1)
+                            .and_then(|idx| file_lines.get(idx))
                             .map(|l| format!("{sl}:{}", line_hash_3char(l)));
-                        let e_hash = file_lines
-                            .get(el - 1)
+                        let e_hash = el
+                            .checked_sub(1)
+                            .and_then(|idx| file_lines.get(idx))
                             .map(|l| format!("{el}:{}", line_hash_3char(l)));
                         let name_raw = interner.resolve(rec.name).unwrap_or_default();
                         let qname_raw = interner.resolve(rec.qualified_name).unwrap_or_default();
@@ -1197,7 +1232,7 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                                 "from": s_hash,
                                 "to": e_hash,
                             },
-                            "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
+                            "signature": signature.map(sanitize_untrusted_text),
                         })
                     })
                 })
@@ -1325,6 +1360,8 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             })
             .collect();
 
+        let (span, signature, docstring) = resolve_symbol_meta(state, &rec);
+
         let mut file_path_opt: Option<String> = None;
         let mut from_ref: Option<String> = None;
         let mut to_ref: Option<String> = None;
@@ -1358,15 +1395,15 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
                             .map(|d| d.blake3_16.clone());
                     }
                     let lines: Vec<&str> = content.lines().collect();
-                    let sl = rec.span.start.line as usize + 1;
-                    let el = rec.span.end.line as usize + 1;
-                    if let Some(l) = lines.get(sl - 1) {
+                    let sl = span.start.line as usize;
+                    let el = span.end.line as usize;
+                    if let Some(l) = sl.checked_sub(1).and_then(|idx| lines.get(idx)) {
                         from_ref = Some(format!("{sl}:{}", line_hash_3char(l)));
                     }
-                    if let Some(l) = lines.get(el - 1) {
+                    if let Some(l) = el.checked_sub(1).and_then(|idx| lines.get(idx)) {
                         to_ref = Some(format!("{el}:{}", line_hash_3char(l)));
                     }
-                    if el >= sl && el <= lines.len() {
+                    if sl > 0 && el >= sl && el <= lines.len() {
                         let (formatted, redacted) =
                             format_lines_with_hashes_sanitized(&content, sl, el);
                         redacted_lines = redacted;
@@ -1392,8 +1429,8 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             "file_path": file_path_opt,
             "symbol_occ_hash": occ_hash_opt,
             "span": {
-                "start_line": rec.span.start.line,
-                "end_line": rec.span.end.line,
+                "start_line": span.start.line,
+                "end_line": span.end.line,
                 "from": from_ref,
                 "to": to_ref,
             },
@@ -1401,8 +1438,8 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
             "redacted_lines": redacted_lines,
             "confidence": rec.confidence.as_str(),
             "is_async": rec.is_async,
-            "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
-            "docstring": rec.docstring.as_deref().map(sanitize_untrusted_text),
+            "signature": signature.map(sanitize_untrusted_text),
+            "docstring": docstring.map(sanitize_untrusted_text),
             "callers_count": callers.len(),
             "callers": callers,
             "callees_count": callees.len(),
@@ -1877,29 +1914,48 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
     let mut matches = Vec::new();
     let normalized_filter = path_filter.map(|p| p.replace('\\', "/").to_lowercase());
 
-    for f in &state.summary.files {
-        let rel_norm = f.relative_path.replace('\\', "/").to_lowercase();
+    // Search all non-ignored, non-secret repository files (e.g. .js, .html, .css, .py, .rs)
+    // rather than limiting grep_source to AST-parsed files in state.summary.files.
+    let candidate_paths: Vec<String> =
+        match tarkik_filesystem::RepositoryScanner::new().scan_metadata_only(&state.root_path) {
+            Ok(entries) => entries.into_iter().map(|e| e.relative_path).collect(),
+            Err(_) => state
+                .summary
+                .files
+                .iter()
+                .map(|f| f.relative_path.clone())
+                .collect(),
+        };
+
+    for rel_path in candidate_paths {
+        let rel_norm = rel_path.replace('\\', "/").to_lowercase();
         if let Some(ref filter) = normalized_filter {
             if !rel_norm.contains(filter) {
                 continue;
             }
         }
 
-        let canonical =
-            match validate_workspace_path(&state.root_path, &f.relative_path, AccessMode::Read) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-
-        let content = match std::fs::read_to_string(&canonical) {
-            Ok(c) => c,
+        let canonical = match validate_workspace_path(&state.root_path, &rel_path, AccessMode::Read)
+        {
+            Ok(p) => p,
             Err(_) => continue,
+        };
+
+        let bytes = match std::fs::read(&canonical) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        if tarkik_filesystem::BinaryDetector::is_binary(&bytes) {
+            continue;
+        }
+        let Ok(content) = std::str::from_utf8(&bytes) else {
+            continue;
         };
 
         for (idx, line) in content.lines().enumerate() {
             if let Some(mat) = regex.find(line) {
                 matches.push(json!({
-                    "file_path": f.relative_path,
+                    "file_path": &rel_path,
                     "line_number": idx + 1,
                     "line_content": sanitize_untrusted_text(line.trim()),
                     "matched_text": sanitize_untrusted_text(mat.as_str()),
