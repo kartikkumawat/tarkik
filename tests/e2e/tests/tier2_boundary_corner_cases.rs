@@ -205,8 +205,8 @@ fn test_mcp_t2_03_batch_json_rpc_array_request() {
     let resp_line = client.read_raw_line().expect("read line");
     let resp: serde_json::Value = serde_json::from_str(&resp_line).expect("parse json");
     assert_eq!(
-        resp["error"]["code"], -32700,
-        "Batch requests rejected by line-framing parser"
+        resp["error"]["code"], -32600,
+        "Batch requests rejected as Invalid Request (-32600) by line-framing parser"
     );
     client.kill();
 }
@@ -258,8 +258,11 @@ fn test_mcp_t2_06_unknown_tool_name() {
     let resp = client
         .tools_call("nonexistent_tool_xyz", serde_json::json!({}))
         .expect("resp");
-    assert_eq!(resp["result"]["isError"], true);
-    assert!(resp["result"]["content"][0]["text"]
+    assert_eq!(
+        resp["error"]["code"], -32602,
+        "Unknown tool returns INVALID_PARAMS (-32602)"
+    );
+    assert!(resp["error"]["message"]
         .as_str()
         .unwrap()
         .contains("Unknown tool"));
@@ -328,10 +331,11 @@ fn test_mcp_t2_10_empty_search_query_string() {
     let resp = client
         .tools_call("search_symbols", serde_json::json!({ "query": "" }))
         .expect("resp");
-    let text = resp["result"]["content"][0]["text"].as_str().expect("text");
-    let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
-    assert!(val.get("total_matches").is_some());
-    assert!(val.get("symbols").is_some());
+    assert_eq!(resp["result"]["isError"], true);
+    assert!(resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("minLength 1"));
     client.kill();
 }
 
@@ -346,7 +350,7 @@ fn test_mcp_t2_11_empty_grep_regex_pattern() {
     assert!(resp["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("cannot be empty"));
+        .contains("minLength 1"));
     client.kill();
 }
 
@@ -355,31 +359,31 @@ fn test_mcp_t2_12_extreme_parameter_clamping() {
     let fixture = FixtureRepo::minimal_python();
     let mut client = TarkikMcpClient::start(fixture.path()).expect("start mcp");
     let _ = client.initialize().expect("initialize");
-    // 1,000,000 token budget must clamp to 16,000 max
+    // Out-of-range parameters are rejected by JSON Schema validation (`isError: true`)
     let resp_ctx = client
         .tools_call(
             "build_context",
             serde_json::json!({ "query": "greet", "max_tokens": 1_000_000, "max_depth": 99 }),
         )
         .expect("call build_context");
-    let text = resp_ctx["result"]["content"][0]["text"]
+    assert_eq!(resp_ctx["result"]["isError"], true);
+    assert!(resp_ctx["result"]["content"][0]["text"]
         .as_str()
-        .expect("text");
-    let val: serde_json::Value = serde_json::from_str(text).expect("parsed json");
-    assert_eq!(val["budget"]["max_tokens"], 16_000);
+        .unwrap()
+        .contains("exceeds maximum"));
 
-    // Call graph depth 99 must clamp to 5
+    // Call graph depth 99 must be rejected by JSON Schema maximum validation
     let resp_cg = client
         .tools_call(
             "get_call_graph",
             serde_json::json!({ "symbol_name": "greet", "max_depth": 99 }),
         )
         .expect("call get_call_graph");
-    let cg_text = resp_cg["result"]["content"][0]["text"]
+    assert_eq!(resp_cg["result"]["isError"], true);
+    assert!(resp_cg["result"]["content"][0]["text"]
         .as_str()
-        .expect("cg text");
-    let cg_val: serde_json::Value = serde_json::from_str(cg_text).expect("parsed json");
-    assert_eq!(cg_val["max_depth"], 5);
+        .unwrap()
+        .contains("exceeds maximum"));
 
     client.kill();
 }
