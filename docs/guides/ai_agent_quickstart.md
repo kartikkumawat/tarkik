@@ -154,11 +154,13 @@ Suppose you ask an agent: *"Before changing `save_snapshot`, explain what calls 
 ## 7. Troubleshooting & FAQ
 
 ### Windows PowerShell pipes fail with JSON parse error (`-32700`)
-When testing `tarkik-mcp` manually from Windows PowerShell 5.1 by piping JSON strings (for example `'{"jsonrpc":"2.0",...}' | tarkik-mcp .`), PowerShell may prepend a **UTF-8 BOM** (`\uFEFF`) or re-encode piped text, causing a `-32700 Parse error`.
+Current versions of `tarkik-mcp` strip a leading **UTF-8 BOM** (`\u{feff}`) on the first line of the stdio stream (in both sync and async modes), so PowerShell 5.1 piping a BOM-prefixed first request no longer triggers `-32700 Parse error`.
 
-**Fix:**
-- MCP clients (Cursor, Claude Code, Windsurf) spawn the binary directly with raw UTF-8 stdio and are not affected.
-- For manual CLI smoke tests on Windows, send raw UTF-8 without BOM (e.g., via `cmd /c`, Python `subprocess`, or setting `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` in PowerShell).
+If you are running an older release (such as `v0.2.0` / `v0.2.1`) and see `-32700`:
+- **Upgrade** to a newer `tarkik-mcp` release, or
+- Send raw UTF-8 without BOM (e.g., via `cmd /c`, Python `subprocess`, or setting `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` in PowerShell).
+
+*(Note: MCP clients such as Cursor, Claude Code, and Windsurf spawn the binary directly with raw UTF-8 stdio and are unaffected. A BOM on lines after line 1 is still rejected with `-32700`.)*
 
 ### `tarkik update` / `tarkik plugin install` fails with a signature verification error
 Tarkik verifies downloaded release manifests (`SHA256SUMS.txt` + `.sig`) offline using its pinned Minisign Ed25519 public key (`RELEASE_PUBKEY` in `crates/tarkik-core/src/verify.rs`) and requires an exact `tarkik:v<version>` trusted comment.
@@ -167,11 +169,11 @@ Tarkik verifies downloaded release manifests (`SHA256SUMS.txt` + `.sig`) offline
 - **Fix:** Use an official signed release binary, or build from source locally with Cargo instead of running `tarkik update` against an unsigned artifact.
 
 ### Why did a tool error return `isError: true` instead of JSON-RPC `-32602`?
-In Tarkik's MCP server:
-- **JSON-RPC `-32602` (`Invalid params`)** is returned only when the `tools/call` **envelope itself** is malformed (missing `params` or missing `name` string).
-- **Tool-level errors** (unknown tool name, unknown argument rejected by `additionalProperties: false`, missing required `mode`/parameter, or calling `edit_lines`/`tarkik_edit` without `--allow-writes`) return a normal JSON-RPC response whose `result` object has `"isError": true` and a human-readable message inside `content[0].text`.
+Tarkik follows the MCP 2025-11-25 error classification:
+- **JSON-RPC `-32602` (`Invalid params`)** (preserving request `id`) is returned for **unknown tool names** and malformed `tools/call` structure (missing `params`, missing `name`, or non-object `arguments`).
+- **`CallToolResult` with `"isError": true`** (and a human-readable message in `content[0].text`) is returned for **tool-level failures**: input-schema validation errors (missing required arguments, wrong types, enum/range violations, unknown arguments rejected by `additionalProperties: false`), business-logic failures (e.g. calling `edit_lines`/`tarkik_edit` without `--allow-writes`), and execution failures.
 
-This matches MCP client expectations so the model can see the error text and correct its next tool call.
+This matches MCP client expectations so the model can see tool-level validation messages and correct its next call, while protocol-level misuse fails loudly as JSON-RPC errors.
 
 ### The server starts but Cursor / Claude Code shows 0 tools or hangs
 - Make sure diagnostics are not mixed into stdout — `tarkik-mcp` always writes logs to **stderr** and reserves **stdout** strictly for JSON-RPC 2.0.
