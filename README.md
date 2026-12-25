@@ -122,7 +122,9 @@ Comprehensive documentation is available in [`docs/`](docs/):
 
 | Guide | Target Audience | Key Contents |
 | :--- | :--- | :--- |
-| [**Complete Capabilities & Feature Reference**](docs/capabilities_and_reference.md) | All Users & Agents | Complete `v0.2.0` reference: CLI commands, all `OPT`/`SEC`/`SQL` rules, 14 MCP tools, `.tarkik/spec.toml`, Explorer, SCIP, and Python SDK. |
+| [**Capabilities Overview (Plain-Language)**](docs/guides/capabilities.md) | All Users | Plain-language tour of scan/`--persist`, `audit`, `impact`, `flow`, `symbols`, `context-lint`, `review-proof`, `find-reusable`, `mcp`, `ui`, `update`, and `plugin`/`lang`. |
+| [**AI Agent Quickstart**](docs/guides/ai_agent_quickstart.md) | Cursor, Claude Code, Windsurf Users | Step-by-step MCP setup, parameter defaults, 4-step workflow, copy-paste `.cursorrules`/`CLAUDE.md`, worked token-reduction example, and troubleshooting FAQ. |
+| [**Complete Capabilities & Feature Reference**](docs/capabilities_and_reference.md) | All Users & Agents | Complete `v0.2.0` reference: CLI commands, all `OPT`/`SEC`/`SQL` rules, 13+1 MCP tools, `.tarkik/spec.toml`, Explorer, SCIP, and Python SDK. |
 | [**Standalone Executable Guide**](docs/guides/standalone_executable_guide.md) | End Users & DevOps | Running Tarkik completely standalone on Linux, macOS, and Windows with zero Cargo/Rust. |
 | [**Build, Cross-Platform & CI/CD Guide**](docs/guides/build_and_cross_platform_guide.md) | Developers & DevOps | Compiling for Windows, Linux, and macOS, Python wheel assembly (`.whl`), and GitHub Actions CI/CD workflows. |
 | [**Releasing & Changelog Guide**](docs/releasing.md) | Maintainers | Conventional Commits, `CHANGELOG.md` workflow, version bumping, tagging, and Minisign release signing. |
@@ -173,7 +175,7 @@ tarkik/
 ├── Cargo.toml
 ├── apps/
 │   ├── tarkik-cli/         # Developer CLI interface (scanning, impact analysis, code audit, browser UI)
-│   └── tarkik-mcp/         # Model Context Protocol (MCP) server for AI assistants (11 tools)
+│   └── tarkik-mcp/         # Model Context Protocol (MCP) server (13 read-only + edit_lines + compact mode)
 ├── crates/
 │   ├── tarkik-core/        # Fundamental domain types (SymbolId, Span, Confidence, StringInterner)
 │   ├── tarkik-filesystem/  # Multi-threaded filesystem scanner (ignore), streaming BLAKE3 hasher
@@ -196,7 +198,9 @@ tarkik/
 
 ## Model Context Protocol (MCP) Integration
 
-`tarkik-mcp` exposes 11 production-grade tools over JSON-RPC 2.0 stdio with stderr diagnostic isolation:
+`tarkik-mcp` (and the embedded `tarkik mcp` subcommand) exposes tools over JSON-RPC 2.0 stdio with stderr diagnostic isolation. See the [AI Agent Quickstart](docs/guides/ai_agent_quickstart.md) for setup with Cursor, Claude Code, and Windsurf.
+
+### Standard Toolset (`--toolset legacy`, default): 13 Read-Only Tools
 
 | MCP Tool Name | Purpose | Progressive Level |
 | :--- | :--- | :---: |
@@ -211,6 +215,27 @@ tarkik/
 | `build_context` | Progressive 5-tier context assembly strictly bounded by LLM token budget | Levels 1–5 |
 | `grep_source` | High-speed regex / substring source code matching with line coordinates | Search |
 | `analyze_change_impact`| Transitive blast radius, risk scoring (0–100), polyglot test linkage, and minimal test suite command | Impact |
+| `verify_diff` | Deterministic `<10ms` pre-commit AST security (`SEC-01..04`), Config/Env parity, 2-hop regression test discovery, and review dossier (`mode='review'`) | Verify |
+| `export_handoff` | Compact (`<= 600` token) session handoff snapshot of hard errors, active `read_set` hashes, and untested modified symbols | Handoff |
+
+*(Alias note: `get_impact_analysis` is also accepted as an alias for `analyze_change_impact` in legacy mode.)*
+
+### Optional Mutating Tool (`--allow-writes`)
+
+| MCP Tool Name | Purpose | Gate |
+| :--- | :--- | :---: |
+| `edit_lines` | Atomically edits line ranges using 3-char line hashes with STORM `read_set` validation, optional symbol OCC preconditions, and CRLF preservation | Requires `--allow-writes` |
+
+### Compact Toolset Mode (`--toolset compact` on `tarkik-mcp`)
+
+To minimize MCP tool-schema token overhead in client system prompts, launch `tarkik-mcp --toolset compact` to consolidate the catalog into 3 read-only facade tools (plus 1 optional mutating tool when `--allow-writes` is passed):
+
+| Compact Tool Name | Modes / Purpose | Gate |
+| :--- | :--- | :---: |
+| `tarkik_explore` | `overview`, `search`, `dependencies`, `status` | Read-only |
+| `tarkik_expand` | `file`, `symbol`, `call_graph`, `source`, `context`, `grep` | Read-only |
+| `tarkik_verify` | `impact`, `verify_diff`, `export_handoff` | Read-only |
+| `tarkik_edit` | Atomic line-range edits (same contract as `edit_lines`) | Requires `--allow-writes` |
 
 ---
 
@@ -362,6 +387,8 @@ RECOMMENDED TEST COMMAND:
 ## Verification & Documentation Index
 
 ### Comprehensive Architecture & Integration Guides
+- **Capabilities Overview (Plain-Language):** [docs/guides/capabilities.md](docs/guides/capabilities.md)
+- **AI Agent Quickstart (Cursor, Claude Code, Windsurf):** [docs/guides/ai_agent_quickstart.md](docs/guides/ai_agent_quickstart.md)
 - **Complete Capabilities & Feature Reference (`v0.2.0`):** [docs/capabilities_and_reference.md](docs/capabilities_and_reference.md)
 - **Future Advancement & Smartness Roadmap:** [docs/future_roadmap_and_smartness.md](docs/future_roadmap_and_smartness.md)
 - **Releasing & Changelog Guide:** [docs/releasing.md](docs/releasing.md)
