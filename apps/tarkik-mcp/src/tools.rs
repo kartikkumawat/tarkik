@@ -50,6 +50,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "query": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Symbol name, substring, regex pattern (e.g. 'save_.*snapshot'), or boolean condition ('compress OR snapshot')"
                     },
                     "kind": {
@@ -66,6 +67,8 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                     },
                     "limit": {
                         "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
                         "description": "Maximum number of symbols to return (default: 20, max: 100)"
                     }
                 },
@@ -82,6 +85,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "file_path": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Relative path to the source file from the repository root (e.g. 'crates/tarkik-core/src/lib.rs')"
                     }
                 },
@@ -98,6 +102,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "symbol_name": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Unqualified or qualified symbol identifier (e.g. 'save_snapshot' or 'StorageEngine::save_snapshot')"
                     }
                 },
@@ -114,6 +119,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "symbol_name": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Starting symbol name for call graph traversal"
                     },
                     "direction": {
@@ -123,6 +129,8 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                     },
                     "max_depth": {
                         "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
                         "description": "Maximum traversal depth hops (1 to 5, default: 2)"
                     }
                 },
@@ -139,6 +147,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "symbol_name": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Symbol identifier to inspect for outbound dependencies"
                     }
                 },
@@ -155,14 +164,17 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "file_path": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Relative path to source file"
                     },
                     "start_line": {
                         "type": "integer",
+                        "minimum": 1,
                         "description": "1-indexed starting line number (optional)"
                     },
                     "end_line": {
                         "type": "integer",
+                        "minimum": 1,
                         "description": "1-indexed ending line number (optional)"
                     }
                 },
@@ -189,14 +201,19 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "query": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Target workflow or symbol query (e.g. 'How does snapshot compression work?')"
                     },
                     "max_tokens": {
                         "type": "integer",
+                        "minimum": 50,
+                        "maximum": 16000,
                         "description": "Maximum estimated token budget (default: 4000, max: 16000)"
                     },
                     "max_depth": {
                         "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4,
                         "description": "Call graph depth for context retrieval (default: 2, max: 4)"
                     }
                 },
@@ -213,6 +230,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "pattern": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Regex pattern or text to search for across repository source files"
                     },
                     "path_filter": {
@@ -225,6 +243,8 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                     },
                     "max_matches": {
                         "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
                         "description": "Maximum number of matched lines to return (default: 50, max: 200)"
                     }
                 },
@@ -241,14 +261,18 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "symbol_name": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "Symbol identifier or function name to analyze (e.g. 'save_snapshot' or 'StorageEngine::save_snapshot')"
                     },
                     "file_path": {
                         "type": "string",
+                        "minLength": 1,
                         "description": "File path to analyze entire file impact (e.g. 'crates/tarkik-storage/src/database.rs')"
                     },
                     "max_depth": {
                         "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
                         "description": "Maximum reverse call graph depth (1 to 20, default: 5)"
                     }
                 },
@@ -316,7 +340,7 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "file_path": { "type": "string" },
+                    "file_path": { "type": "string", "minLength": 1 },
                     "expected_hash": { "type": "string" },
                     "from": { "type": "string" },
                     "to": { "type": "string" },
@@ -400,7 +424,7 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                     "kind": { "type": "string", "description": "Optional symbol kind filter for search" },
                     "is_regex": { "type": "boolean" },
                     "search_docstrings": { "type": "boolean" },
-                    "limit": { "type": "integer" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
                 },
                 "additionalProperties": false
             }),
@@ -430,10 +454,10 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                         "enum": ["callees", "callers", "both"],
                         "description": "Call graph direction (mode='call_graph')"
                     },
-                    "start_line": { "type": "integer" },
-                    "end_line": { "type": "integer" },
-                    "max_tokens": { "type": "integer" },
-                    "max_depth": { "type": "integer" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 },
+                    "max_tokens": { "type": "integer", "minimum": 50, "maximum": 16000 },
+                    "max_depth": { "type": "integer", "minimum": 1, "maximum": 5 },
                     "session_id": {
                         "type": "string",
                         "description": "Optional session identifier ([A-Za-z0-9_-]{1,64}) for monotonic @fN/@sN handles and frozen KV prefixes (mode='context')"
@@ -444,7 +468,7 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                         "description": "Session cache invalidation mode (mode='context'): 'append' keeps prefix byte-identical, 'prune' re-freezes dirty files"
                     },
                     "case_sensitive": { "type": "boolean" },
-                    "max_matches": { "type": "integer" }
+                    "max_matches": { "type": "integer", "minimum": 1, "maximum": 200 }
                 },
                 "required": ["mode"],
                 "additionalProperties": false
@@ -494,7 +518,7 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                         },
                         "description": "Optional stateless symbol OCC preconditions (mode='verify_diff')"
                     },
-                    "max_depth": { "type": "integer" }
+                    "max_depth": { "type": "integer", "minimum": 1, "maximum": 20 }
                 },
                 "required": ["mode"],
                 "additionalProperties": false
@@ -510,7 +534,7 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "file_path": { "type": "string" },
+                    "file_path": { "type": "string", "minLength": 1 },
                     "expected_hash": { "type": "string" },
                     "from": { "type": "string" },
                     "to": { "type": "string" },
@@ -575,64 +599,222 @@ pub fn manifest_hash_for_toolset(allow_writes: bool, toolset: McpToolset) -> Str
     hex
 }
 
-/// Validates tool arguments against the registered schema (`additionalProperties: false`).
+/// Returns the canonical tool name for a given tool name and toolset (handling legacy aliases).
+fn canonical_tool_name(name: &str, toolset: McpToolset) -> &str {
+    if name == "get_impact_analysis" && toolset == McpToolset::Legacy {
+        "analyze_change_impact"
+    } else {
+        name
+    }
+}
+
+/// Returns `true` if `name` is a registered tool for the given `allow_writes` and `toolset`.
+pub fn is_known_tool(name: &str, allow_writes: bool, toolset: McpToolset) -> bool {
+    let canonical = canonical_tool_name(name, toolset);
+    list_tools_with_toolset(allow_writes, toolset)
+        .iter()
+        .any(|t| t.name == canonical)
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn value_matches_type(value: &Value, expected_type: &str) -> bool {
+    match expected_type {
+        "null" => value.is_null(),
+        "boolean" => value.is_boolean(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "string" => value.is_string(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => true,
+    }
+}
+
+/// Reusable, recursive JSON Schema validator driven by a tool's declared `input_schema`.
+///
+/// Enforces: `type` (including rejecting `null` unless permitted and rejecting strings/fractional
+/// floats for `integer`), `enum`, `minimum`, `maximum`, `minLength`, `required`, `properties`,
+/// `additionalProperties: false`, and array `items`.
+pub fn validate_value_against_schema(
+    value: &Value,
+    schema: &Value,
+    path: &str,
+) -> std::result::Result<(), String> {
+    let Some(schema_obj) = schema.as_object() else {
+        return Ok(());
+    };
+
+    // Explicit null handling: reject null unless allowed by `type` or `enum`.
+    if value.is_null() {
+        let null_allowed_by_type = match schema_obj.get("type") {
+            Some(Value::String(t)) => t == "null",
+            Some(Value::Array(types)) => types.iter().any(|t| t.as_str() == Some("null")),
+            _ => false,
+        };
+        let null_allowed_by_enum = schema_obj
+            .get("enum")
+            .and_then(|v| v.as_array())
+            .is_some_and(|vals| vals.iter().any(Value::is_null));
+        if schema_obj.contains_key("type") || schema_obj.contains_key("enum") {
+            if !null_allowed_by_type && !null_allowed_by_enum {
+                return Err(format!(
+                    "Invalid value at '{path}': expected non-null value"
+                ));
+            }
+            return Ok(());
+        }
+    }
+
+    // `type` check (single type string or array of type strings)
+    if let Some(type_spec) = schema_obj.get("type") {
+        match type_spec {
+            Value::String(expected) => {
+                if !value_matches_type(value, expected) {
+                    return Err(format!(
+                        "Invalid type at '{path}': expected {expected}, got {}",
+                        json_type_name(value)
+                    ));
+                }
+            }
+            Value::Array(allowed_types) => {
+                let matched = allowed_types
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|t| value_matches_type(value, t));
+                if !matched {
+                    let allowed_list: Vec<&str> =
+                        allowed_types.iter().filter_map(Value::as_str).collect();
+                    return Err(format!(
+                        "Invalid type at '{path}': expected one of {allowed_list:?}, got {}",
+                        json_type_name(value)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // `enum` check
+    if let Some(enum_values) = schema_obj.get("enum").and_then(|v| v.as_array()) {
+        if !enum_values.iter().any(|allowed| allowed == value) {
+            return Err(format!(
+                "Invalid value at '{path}': {value} is not one of allowed enum values {enum_values:?}"
+            ));
+        }
+    }
+
+    // String constraints: `minLength`
+    if let Some(s) = value.as_str() {
+        if let Some(min_len) = schema_obj.get("minLength").and_then(|v| v.as_u64()) {
+            let actual_len = s.chars().count() as u64;
+            if actual_len < min_len {
+                return Err(format!(
+                    "Invalid value at '{path}': string length {actual_len} is less than minLength {min_len}"
+                ));
+            }
+        }
+    }
+
+    // Numeric constraints: `minimum` / `maximum`
+    if let Some(num) = value.as_f64() {
+        if let Some(min_val) = schema_obj.get("minimum").and_then(|v| v.as_f64()) {
+            if num < min_val {
+                return Err(format!(
+                    "Invalid value at '{path}': value {value} is less than minimum {min_val}"
+                ));
+            }
+        }
+        if let Some(max_val) = schema_obj.get("maximum").and_then(|v| v.as_f64()) {
+            if num > max_val {
+                return Err(format!(
+                    "Invalid value at '{path}': value {value} exceeds maximum {max_val}"
+                ));
+            }
+        }
+    }
+
+    // Object constraints: `required`, `additionalProperties: false`, nested `properties`
+    if let Some(obj) = value.as_object() {
+        if let Some(required) = schema_obj.get("required").and_then(|v| v.as_array()) {
+            for req in required {
+                if let Some(req_name) = req.as_str() {
+                    if !obj.contains_key(req_name) {
+                        return Err(format!(
+                            "Missing required property '{req_name}' at '{path}'"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let props = schema_obj.get("properties").and_then(|v| v.as_object());
+        let disallow_additional =
+            schema_obj.get("additionalProperties") == Some(&Value::Bool(false));
+
+        if disallow_additional {
+            for key in obj.keys() {
+                let allowed = props.is_some_and(|p| p.contains_key(key));
+                if !allowed {
+                    return Err(format!(
+                        "Unknown property '{key}' at '{path}' (additionalProperties: false)"
+                    ));
+                }
+            }
+        }
+
+        if let Some(props_map) = props {
+            for (key, prop_val) in obj {
+                if let Some(prop_schema) = props_map.get(key) {
+                    let child_path = if path == "$" {
+                        format!("$.{key}")
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    validate_value_against_schema(prop_val, prop_schema, &child_path)?;
+                }
+            }
+        }
+    }
+
+    // Array constraints: `items`
+    if let Some(arr) = value.as_array() {
+        if let Some(item_schema) = schema_obj.get("items") {
+            for (idx, item) in arr.iter().enumerate() {
+                let child_path = format!("{path}[{idx}]");
+                validate_value_against_schema(item, item_schema, &child_path)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates tool arguments against the tool's declared JSON Schema.
 fn validate_tool_arguments(
     name: &str,
     allow_writes: bool,
     toolset: McpToolset,
     arguments: &Value,
 ) -> std::result::Result<(), String> {
-    let canonical_name = if name == "get_impact_analysis" && toolset == McpToolset::Legacy {
-        "analyze_change_impact"
-    } else {
-        name
-    };
+    let canonical_name = canonical_tool_name(name, toolset);
     let tools = list_tools_with_toolset(allow_writes, toolset);
     let Some(tool_def) = tools.iter().find(|t| t.name == canonical_name) else {
         return Ok(());
     };
 
-    let Some(arg_obj) = arguments.as_object() else {
-        return Err(format!(
-            "Invalid arguments for tool '{name}': expected JSON object"
-        ));
-    };
-
-    if let Some(props) = tool_def
-        .input_schema
-        .get("properties")
-        .and_then(|v| v.as_object())
-    {
-        for key in arg_obj.keys() {
-            if !props.contains_key(key) {
-                return Err(format!(
-                    "Unknown argument '{key}' for tool '{name}' (additionalProperties: false)"
-                ));
-            }
-        }
-    }
-
-    if canonical_name == "edit_lines" || canonical_name == "tarkik_edit" {
-        if let Some(hunks) = arg_obj.get("hunks").and_then(|v| v.as_array()) {
-            let allowed_hunk_keys = ["from", "to", "replacement"];
-            for (idx, item) in hunks.iter().enumerate() {
-                let Some(hunk_obj) = item.as_object() else {
-                    return Err(format!(
-                        "Invalid hunk at index {idx} for '{name}': expected JSON object"
-                    ));
-                };
-                for key in hunk_obj.keys() {
-                    if !allowed_hunk_keys.contains(&key.as_str()) {
-                        return Err(format!(
-                            "Unknown argument '{key}' in '{name}.hunks[{idx}]' (additionalProperties: false)"
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
+    validate_value_against_schema(arguments, &tool_def.input_schema, "$")
+        .map_err(|err| format!("Invalid arguments for tool '{name}': {err}"))
 }
 
 fn dispatch_compact_tool(state: &McpState, name: &str, args: &Value) -> Result<CallToolResult> {
@@ -2142,5 +2324,212 @@ mod tests {
         )
         .unwrap();
         assert_ne!(ok_handoff.is_error, Some(true));
+    }
+
+    #[test]
+    fn test_schema_validation_enforces_all_registered_tools_and_constraints() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("lib.rs"),
+            "pub fn parse() {}\npub fn helper() { parse(); }\n",
+        )
+        .unwrap();
+        let state = McpState::initialize_with_options(dir.path(), None, None, true).unwrap();
+
+        // Missing required query
+        let res = call_tool(&state, "search_symbols", &json!({})).unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Empty query (minLength: 1)
+        let res = call_tool(&state, "search_symbols", &json!({ "query": "" })).unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Non-integer limit: string
+        let res = call_tool(
+            &state,
+            "search_symbols",
+            &json!({ "query": "parse", "limit": "abc" }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Non-integer limit: fractional float
+        let res = call_tool(
+            &state,
+            "search_symbols",
+            &json!({ "query": "parse", "limit": 1.5 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Out-of-bounds limit
+        let res = call_tool(
+            &state,
+            "search_symbols",
+            &json!({ "query": "parse", "limit": 0 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "search_symbols",
+            &json!({ "query": "parse", "limit": 101 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Null value rejected when not allowed by schema
+        let res = call_tool(
+            &state,
+            "search_symbols",
+            &json!({ "query": "parse", "limit": null }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // build_context max_tokens: -1 and max_depth: 0 / 999
+        let res = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "parse", "max_tokens": -1 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "parse", "max_depth": 0 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "parse", "max_depth": 999 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // get_call_graph direction enum and max_depth bounds
+        let res = call_tool(
+            &state,
+            "get_call_graph",
+            &json!({ "symbol_name": "parse", "direction": "sideways" }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "get_call_graph",
+            &json!({ "symbol_name": "parse", "max_depth": 0 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "get_call_graph",
+            &json!({ "symbol_name": "parse", "max_depth": 999 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // grep_source empty pattern and invalid max_matches
+        let res = call_tool(&state, "grep_source", &json!({ "pattern": "" })).unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "grep_source",
+            &json!({ "pattern": "parse", "max_matches": 999 }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Nested object & array items validation (verify_diff.expected_symbol_hashes & edit_lines.hunks)
+        let res = call_tool(
+            &state,
+            "verify_diff",
+            &json!({ "expected_symbol_hashes": [{ "file_path": "lib.rs" }] }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(&state, "verify_diff", &json!({ "paths": [123] })).unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "edit_lines",
+            &json!({
+                "file_path": "lib.rs",
+                "hunks": [{ "from": "1:aaa", "replacement": "x", "bogus": true }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+        let res = call_tool(
+            &state,
+            "edit_lines",
+            &json!({
+                "file_path": "lib.rs",
+                "hunks": [{ "from": "1:aaa" }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Unknown additional property rejected
+        let res = call_tool(&state, "get_project_overview", &json!({ "unexpected": 1 })).unwrap();
+        assert_eq!(res.is_error, Some(true));
+
+        // Verify valid calls still pass
+        let ok_search = call_tool(
+            &state,
+            "search_symbols",
+            &json!({ "query": "parse", "limit": 10 }),
+        )
+        .unwrap();
+        assert_ne!(ok_search.is_error, Some(true));
+        assert!(ok_search.structured_content.is_some());
+
+        let ok_cg = call_tool(
+            &state,
+            "get_call_graph",
+            &json!({ "symbol_name": "parse", "direction": "both", "max_depth": 2 }),
+        )
+        .unwrap();
+        assert_ne!(ok_cg.is_error, Some(true));
+
+        // Verify every registered tool schema (both Legacy and Compact) validates cleanly
+        for toolset in [McpToolset::Legacy, McpToolset::Compact] {
+            let tools = list_tools_with_toolset(true, toolset);
+            assert!(!tools.is_empty());
+            for tool in &tools {
+                assert_eq!(tool.input_schema["type"], "object");
+                // Any schema with required fields must reject empty object `{}`
+                if tool
+                    .input_schema
+                    .get("required")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|r| !r.is_empty())
+                {
+                    assert!(
+                        validate_value_against_schema(&json!({}), &tool.input_schema, "$").is_err(),
+                        "Tool '{}' must reject missing required properties",
+                        tool.name
+                    );
+                }
+                // Any schema with additionalProperties: false must reject unknown field
+                if tool.input_schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                    assert!(
+                        validate_value_against_schema(
+                            &json!({ "__nonexistent_field__": 1 }),
+                            &tool.input_schema,
+                            "$"
+                        )
+                        .is_err(),
+                        "Tool '{}' must reject unknown properties",
+                        tool.name
+                    );
+                }
+            }
+        }
     }
 }

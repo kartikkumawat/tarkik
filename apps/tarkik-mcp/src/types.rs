@@ -104,17 +104,22 @@ pub enum ContentItem {
 pub struct CallToolResult {
     /// Output content items.
     pub content: Vec<ContentItem>,
+    /// Typed JSON payload matching the tool output for structured MCP clients.
+    #[serde(rename = "structuredContent", skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
     /// Whether the tool execution resulted in an error.
     #[serde(rename = "isError", skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
 }
 
 impl CallToolResult {
-    /// Creates a successful tool result with high-performance compact JSON text content.
+    /// Creates a successful tool result with both compact JSON text content and `structuredContent`.
     pub fn json<T: Serialize>(data: &T) -> Result<Self, serde_json::Error> {
-        let text = serde_json::to_string(data)?;
+        let structured = serde_json::to_value(data)?;
+        let text = serde_json::to_string(&structured)?;
         Ok(Self {
             content: vec![ContentItem::Text { text }],
+            structured_content: Some(structured),
             is_error: None,
         })
     }
@@ -125,7 +130,72 @@ impl CallToolResult {
             content: vec![ContentItem::Text {
                 text: message.into(),
             }],
+            structured_content: None,
             is_error: Some(true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_call_tool_result_structured_content_types_and_backwards_compat() {
+        let payload = json!({
+            "nested": { "flag": true, "empty": null },
+            "items": [1, 2.5, "three", false, null],
+            "label": "tarkik",
+            "count": 42,
+            "ratio": 0.75,
+            "enabled": true,
+            "missing": null
+        });
+
+        let result = CallToolResult::json(&payload).expect("serialize CallToolResult");
+        let serialized = serde_json::to_value(&result).expect("to_value");
+
+        // structuredContent is the original typed JSON value, never a JSON string
+        assert_eq!(serialized["structuredContent"], payload);
+        assert!(serialized["structuredContent"].is_object());
+        assert!(serialized["structuredContent"]["nested"].is_object());
+        assert!(serialized["structuredContent"]["items"].is_array());
+        assert!(serialized["structuredContent"]["label"].is_string());
+        assert!(serialized["structuredContent"]["count"].is_number());
+        assert!(serialized["structuredContent"]["ratio"].is_number());
+        assert!(serialized["structuredContent"]["enabled"].is_boolean());
+        assert!(serialized["structuredContent"]["missing"].is_null());
+
+        // Backwards-compatible content[0].text contains equivalent JSON string
+        let text = serialized["content"][0]["text"]
+            .as_str()
+            .expect("content[0].text must be string");
+        let reparsed: Value = serde_json::from_str(text).expect("valid JSON text");
+        assert_eq!(reparsed, payload);
+        assert!(serialized.get("isError").is_none());
+
+        // Scalar and null values
+        for scalar in [
+            json!("hello"),
+            json!(123),
+            json!(1.25),
+            json!(false),
+            json!(null),
+            json!([1, "two", null]),
+        ] {
+            let res = CallToolResult::json(&scalar).expect("serialize scalar");
+            let val = serde_json::to_value(&res).expect("to_value scalar");
+            assert_eq!(val["structuredContent"], scalar);
+            let txt = val["content"][0]["text"].as_str().expect("text");
+            assert_eq!(serde_json::from_str::<Value>(txt).unwrap(), scalar);
+        }
+
+        // Error result omits structuredContent and sets isError: true
+        let err = CallToolResult::error("boom");
+        let err_val = serde_json::to_value(&err).expect("to_value error");
+        assert_eq!(err_val["isError"], true);
+        assert!(err_val.get("structuredContent").is_none());
+        assert_eq!(err_val["content"][0]["text"], "boom");
     }
 }
