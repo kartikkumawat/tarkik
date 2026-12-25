@@ -404,8 +404,8 @@ jobs:
           RELEASE_PUBKEY: ${{ vars.TARKIK_MINISIGN_PUBLIC_KEY }}
         run: |
           if [ -z "${TARKIK_MINISIGN_SECRET_KEY:-}" ]; then
-            echo "::warning::TARKIK_MINISIGN_SECRET_KEY secret is not set; skipping Minisign signing."
-            exit 0
+            echo "::error::TARKIK_MINISIGN_SECRET_KEY secret is not set; refusing to publish an unsigned release." >&2
+            exit 1
           fi
 
           TAG="${GITHUB_REF_NAME}"

@@ -348,6 +348,26 @@ fn resolve_redirect_url(current_url: &str, location: &str) -> Result<String> {
     bail!("Unsupported relative redirect Location '{loc}'");
 }
 
+/// Structured error for non-2xx HTTP responses so callers can handle specific status codes
+/// without brittle string matching.
+#[derive(Debug)]
+struct HttpStatusError {
+    url: String,
+    status: ureq::http::StatusCode,
+}
+
+impl std::fmt::Display for HttpStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "HTTP request to {} failed with status {}",
+            self.url, self.status
+        )
+    }
+}
+
+impl std::error::Error for HttpStatusError {}
+
 /// Executes a GET request with manual redirect handling (max 3 hops), strict HTTPS
 /// enforcement, and host-scoped `Authorization: Bearer <GITHUB_TOKEN>` stripping.
 pub fn fetch_with_redirects(
@@ -418,11 +438,11 @@ pub fn fetch_with_redirects(
         }
 
         if !resp.status().is_success() {
-            bail!(
-                "HTTP request to {} failed with status {}",
-                current_url,
-                resp.status()
-            );
+            return Err(HttpStatusError {
+                url: current_url,
+                status: resp.status(),
+            }
+            .into());
         }
 
         return Ok((current_url, resp));
@@ -535,8 +555,22 @@ fn fetch_and_verify_manifest(
     let manifest_bytes =
         download_bounded_bytes(&manifest_url, MAX_MANIFEST_BYTES, &opts.http_policy)
             .with_context(|| format!("Failed to download manifest from {manifest_url}"))?;
-    let sig_bytes = download_bounded_bytes(&sig_url, MAX_MANIFEST_BYTES, &opts.http_policy)
-        .with_context(|| format!("Failed to download manifest signature from {sig_url}"))?;
+    let sig_bytes = match download_bounded_bytes(&sig_url, MAX_MANIFEST_BYTES, &opts.http_policy) {
+        Ok(bytes) => bytes,
+        Err(err)
+            if err
+                .downcast_ref::<HttpStatusError>()
+                .is_some_and(|e| e.status == ureq::http::StatusCode::NOT_FOUND) =>
+        {
+            bail!(
+                "Release v{version} does not publish a detached signature (SHA256SUMS.txt.sig not found at {sig_url}). Refusing to install an unsigned release; Ed25519 signature verification is mandatory. Please wait for a signed release or download manually from https://github.com/kartikkumawat/tarkik/releases/tag/v{version}."
+            );
+        }
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("Failed to download manifest signature from {sig_url}"));
+        }
+    };
 
     let verified = verify_manifest_bytes(&manifest_bytes, &sig_bytes, &opts.pubkey_b64, version)
         .context("Manifest signature verification failed")?;
@@ -1583,6 +1617,159 @@ mod tests {
         let ver = resolve_latest_version_from_url(&format!("{base_url}/releases/latest"), &policy)
             .expect("resolve latest");
         assert_eq!(ver, Version::new(1, 4, 2));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_missing_signature_404_returns_actionable_error_and_leaves_install_untouched() {
+        let tmp = tempdir().expect("tempdir");
+        let existing_manifest_dir = tmp.path().join("manifests").join("v0.1.0");
+        fs::create_dir_all(&existing_manifest_dir).unwrap();
+        fs::write(existing_manifest_dir.join("SHA256SUMS.txt"), b"old-sums").unwrap();
+        fs::write(existing_manifest_dir.join("SHA256SUMS.txt.sig"), b"old-sig").unwrap();
+        let fake_exe = tmp.path().join("tarkik.exe");
+        fs::write(&fake_exe, b"original-exe").unwrap();
+
+        let (base_url, handle) = spawn_mock_http_server(2, |path, _headers| {
+            if path == "/v0.2.0/SHA256SUMS.txt" {
+                let body = b"deadbeef  tarkik-v0.2.0.zip\n";
+                (
+                    200,
+                    vec![("Content-Length".to_string(), body.len().to_string())],
+                    body.to_vec(),
+                )
+            } else {
+                (404, Vec::new(), Vec::new())
+            }
+        });
+
+        let update_opts = UpdateOptions {
+            check: false,
+            yes: true,
+            version: Some("0.2.0".to_string()),
+            allow_downgrade: false,
+            force: false,
+        };
+        let install_opts = InstallOptions {
+            tarkik_home: tmp.path().to_path_buf(),
+            base_url: base_url.clone(),
+            http_policy: HttpPolicy {
+                enforce_https_initial: false,
+                enforce_https_redirects: false,
+                ..HttpPolicy::default()
+            },
+            ..InstallOptions::default()
+        };
+
+        let err = execute_update_with_paths(
+            &update_opts,
+            &install_opts,
+            &format!("{base_url}/releases/latest"),
+            &fake_exe,
+            &Version::new(0, 1, 0),
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("v0.2.0"),
+            "expected version in error message, got: {msg}"
+        );
+        assert!(
+            msg.contains("does not publish a detached signature"),
+            "expected unsigned-release explanation, got: {msg}"
+        );
+        assert!(
+            msg.contains("SHA256SUMS.txt.sig"),
+            "expected missing filename in error message, got: {msg}"
+        );
+        assert!(
+            msg.contains("download manually") && msg.contains("signed release"),
+            "expected actionable advice in error message, got: {msg}"
+        );
+
+        assert_eq!(fs::read(&fake_exe).unwrap(), b"original-exe");
+        assert_eq!(
+            fs::read(existing_manifest_dir.join("SHA256SUMS.txt")).unwrap(),
+            b"old-sums"
+        );
+        assert_eq!(
+            fs::read(existing_manifest_dir.join("SHA256SUMS.txt.sig")).unwrap(),
+            b"old-sig"
+        );
+        assert!(!tmp.path().join("manifests").join("v0.2.0").exists());
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_invalid_signature_fails_verification_and_leaves_install_untouched() {
+        let tmp = tempdir().expect("tempdir");
+        let existing_manifest_dir = tmp.path().join("manifests").join("v0.1.0");
+        fs::create_dir_all(&existing_manifest_dir).unwrap();
+        fs::write(existing_manifest_dir.join("SHA256SUMS.txt"), b"old-sums").unwrap();
+        fs::write(existing_manifest_dir.join("SHA256SUMS.txt.sig"), b"old-sig").unwrap();
+        let fake_exe = tmp.path().join("tarkik.exe");
+        fs::write(&fake_exe, b"original-exe").unwrap();
+
+        let (base_url, handle) = spawn_mock_http_server(2, |path, _headers| {
+            if path == "/v0.2.0/SHA256SUMS.txt" {
+                let body = b"deadbeef  tarkik-v0.2.0.zip\n";
+                (
+                    200,
+                    vec![("Content-Length".to_string(), body.len().to_string())],
+                    body.to_vec(),
+                )
+            } else {
+                let body = b"not-a-valid-minisign-signature";
+                (
+                    200,
+                    vec![("Content-Length".to_string(), body.len().to_string())],
+                    body.to_vec(),
+                )
+            }
+        });
+
+        let update_opts = UpdateOptions {
+            check: false,
+            yes: true,
+            version: Some("0.2.0".to_string()),
+            allow_downgrade: false,
+            force: false,
+        };
+        let install_opts = InstallOptions {
+            tarkik_home: tmp.path().to_path_buf(),
+            base_url: base_url.clone(),
+            http_policy: HttpPolicy {
+                enforce_https_initial: false,
+                enforce_https_redirects: false,
+                ..HttpPolicy::default()
+            },
+            ..InstallOptions::default()
+        };
+
+        let err = execute_update_with_paths(
+            &update_opts,
+            &install_opts,
+            &format!("{base_url}/releases/latest"),
+            &fake_exe,
+            &Version::new(0, 1, 0),
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("Manifest signature verification failed"),
+            "expected verification failure, got: {msg}"
+        );
+
+        assert_eq!(fs::read(&fake_exe).unwrap(), b"original-exe");
+        assert_eq!(
+            fs::read(existing_manifest_dir.join("SHA256SUMS.txt")).unwrap(),
+            b"old-sums"
+        );
+        assert_eq!(
+            fs::read(existing_manifest_dir.join("SHA256SUMS.txt.sig")).unwrap(),
+            b"old-sig"
+        );
+        assert!(!tmp.path().join("manifests").join("v0.2.0").exists());
         let _ = handle.join();
     }
 }
