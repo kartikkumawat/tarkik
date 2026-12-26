@@ -168,3 +168,19 @@ When writing or changing code for Tarkik Engine:
 3. Check memory safety: all `unsafe` blocks must contain a `// SAFETY:` rationale.
 4. Record non-obvious engineering patterns in `.agent/learnings/LEARNINGS.md`.
 
+---
+
+## 6. Release Integrity, Security & MCP Contract Rules
+
+Always follow [docs/guides/release_and_security_runbook.md](docs/guides/release_and_security_runbook.md) before cutting releases or changing `tarkik-mcp` / `tarkik update`:
+
+- **Secrets hygiene:** Store `TARKIK_MINISIGN_SECRET_KEY` and `TARKIK_MINISIGN_KEY_PASSWORD` strictly in **GitHub Actions Secrets** (never Variables, code, docs, or chat). Always verify with `gh secret list` and `gh variable list` before tagging.
+- **Fail-closed releases & updater:** `release.yml` must fail (`exit 1`) if signing secrets are missing. `tarkik update` must always require valid Ed25519 signatures (`--force` never bypasses verification). Avoid unnecessary key rotations; if rotated, document the one-time manual upgrade for older binaries.
+- **MCP 2025-11-25 contract:**
+  - Strip leading `\u{feff}` UTF-8 BOM only on line 1 of the stdio stream (sync & async).
+  - Return JSON-RPC `-32700` (parse error), `-32600` (invalid request/batch array), `-32601` (unknown method), `-32602` (unknown tool / malformed `tools/call`, preserving `id`).
+  - Return `CallToolResult.isError = true` for input-schema validation failures (via the reusable JSON Schema validator), business-logic errors, and execution errors.
+  - Emit typed `structuredContent` alongside backwards-compatible `content[].text` in `CallToolResult::json`.
+- **Keep E2E tests & docs aligned:** Update `tests/e2e/tests/tier2_boundary_corner_cases.rs`, `README.md` tool counts, and `docs/guides/` in the same change whenever CLI or MCP contracts change.
+
+

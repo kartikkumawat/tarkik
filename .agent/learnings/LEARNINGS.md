@@ -152,6 +152,29 @@ This document serves as the persistent memory and institutional knowledge base f
   4. Implemented edge virtualization by indexing edges by node ID and only rendering edges connected to visible nodes.
 - **Inferred Rule:** Always test interactive visualizations without GPU filters and profile DOM reflow counts.
 
+---
+
+### [2026-12-26] Release Signing Secrets vs. Variables & Mandatory Key Rotation Boundaries
+- **Issue:** Releases `v0.2.0` and `v0.2.1` shipped without `SHA256SUMS.txt.sig`, breaking `tarkik update --yes` with HTTP 404.
+- **Root Cause:** `TARKIK_MINISIGN_SECRET_KEY` and `TARKIK_MINISIGN_KEY_PASSWORD` were stored in GitHub Actions **Variables** (plaintext) instead of **Secrets**. Because `release.yml` reads `secrets.*` and previously warned + exited `0`, signing was silently skipped.
+- **Inferred Rules:**
+  1. Never store private keys or passphrases in GitHub Actions Variables, git repos, docs, or chat logs—always use Actions Secrets and verify via `gh secret list` vs. `gh variable list` before tagging.
+  2. Always **fail closed** (`exit 1`) in `release.yml` when `TARKIK_MINISIGN_SECRET_KEY` is missing on tagged releases.
+  3. Never bypass Ed25519 signature verification in `installer.rs` (even with `--force`). Rotating `RELEASE_PUBKEY` intentionally prevents older binaries from auto-updating across the rotation boundary; document the one-time manual upgrade in release notes.
+
+### [2026-12-26] MCP Stdio BOM, 2025-11-25 Error Split & E2E Contract Alignment
+- **Issues:** First `initialize` request over Windows pipes failed with `-32700`; tool validation was incomplete; `tier2_boundary_corner_cases.rs` broke in CI after tightening MCP error handling.
+- **Root Causes:**
+  1. Rust's `str::trim()` does not strip `\u{feff}` (UTF-8 BOM) prepended on the first line by some Windows/PowerShell pipe encoders.
+  2. Tool errors conflated protocol-level errors (unknown tools, malformed `tools/call`) with tool-level errors (schema validation / execution failures).
+  3. Old E2E tests in `tier2_boundary_corner_cases.rs` asserted the pre-fix lenient behavior.
+- **Inferred Rules:**
+  1. Strip leading `\u{feff}` only on line 1 of the stdio stream (sync and async loops).
+  2. Enforce MCP 2025-11-25 error classification: `-32700` parse error, `-32600` invalid request/batch array, `-32601` unknown method, `-32602` unknown tool or malformed `tools/call` (preserving `id`), and `CallToolResult.isError = true` for input-schema validation, business-logic, and execution failures.
+  3. Drive validation from a reusable JSON Schema validator over each tool's declared `input_schema`, emit typed `structuredContent` alongside `content[].text`, and update `tests/e2e/tests/tier2_boundary_corner_cases.rs` in the same change whenever protocol behavior tightens.
+  4. See full checklist in [docs/guides/release_and_security_runbook.md](../../docs/guides/release_and_security_runbook.md).
+
+
 
 
 
