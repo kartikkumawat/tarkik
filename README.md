@@ -200,7 +200,7 @@ tarkik/
 
 `tarkik-mcp` (and the embedded `tarkik mcp` subcommand) exposes tools over JSON-RPC 2.0 stdio with stderr diagnostic isolation. See the [AI Agent Quickstart](docs/guides/ai_agent_quickstart.md) for setup with Cursor, Claude Code, and Windsurf.
 
-### Standard Toolset (`--toolset legacy`, default): 13 Read-Only Tools
+### Standard Toolset (`--toolset legacy`, default): 15 Read-Only Tools
 
 | MCP Tool Name | Purpose | Progressive Level |
 | :--- | :--- | :---: |
@@ -217,6 +217,8 @@ tarkik/
 | `analyze_change_impact`| Transitive blast radius, risk scoring (0–100), polyglot test linkage, and minimal test suite command | Impact |
 | `verify_diff` | Deterministic `<10ms` pre-commit AST security (`SEC-01..04`), Config/Env parity, 2-hop regression test discovery, and review dossier (`mode='review'`) | Verify |
 | `export_handoff` | Compact (`<= 600` token) session handoff snapshot of hard errors, active `read_set` hashes, and untested modified symbols | Handoff |
+| `explain_symbol` | Deterministic AST/graph explanation separating AST facts from graph facts (no LLM) | Level 3–4 |
+| `summarize_file` | Deterministic file summary listing imports and exported vs. private symbols grouped by kind (no LLM) | Level 2 |
 
 *(Alias note: `get_impact_analysis` is also accepted as an alias for `analyze_change_impact` in legacy mode.)*
 

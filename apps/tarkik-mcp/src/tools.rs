@@ -337,6 +337,40 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
             }),
             annotations: None,
         },
+        ToolDefinition {
+            name: "explain_symbol".to_string(),
+            description: "Return a deterministic, AST- and graph-backed explanation of a symbol separating AST facts (signature, visibility, span, docstring) from graph facts (callers, callees, cycles, linked tests). No LLM is used.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "symbol_name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Unqualified or qualified symbol identifier"
+                    }
+                },
+                "required": ["symbol_name"],
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations(),
+        },
+        ToolDefinition {
+            name: "summarize_file".to_string(),
+            description: "Return a deterministic structural summary of a file listing language, line count, imports, and exported vs. private symbols grouped by kind. No LLM is used.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Relative path to the source file from the repository root"
+                    }
+                },
+                "required": ["file_path"],
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations(),
+        },
     ];
 
     if allow_writes {
@@ -444,7 +478,7 @@ fn list_compact_tools(allow_writes: bool) -> Vec<ToolDefinition> {
                 "properties": {
                     "mode": {
                         "type": "string",
-                        "enum": ["file", "symbol", "call_graph", "source", "context", "grep"],
+                        "enum": ["file", "symbol", "call_graph", "source", "context", "grep", "explain_symbol", "summarize_file"],
                         "description": "Expansion mode"
                     },
                     "target": {
@@ -968,6 +1002,28 @@ fn dispatch_compact_tool(state: &McpState, name: &str, args: &Value) -> Result<C
                     }
                     handle_grep_source(state, &Value::Object(fwd))
                 }
+                "explain_symbol" => {
+                    let Some(sym) = target else {
+                        return Ok(CallToolResult::error_with_guidance(
+                            "mode 'explain_symbol' requires parameter 'target' (symbol name).",
+                            true,
+                            Some("Pass target='<symbol_name>'."),
+                            None,
+                        ));
+                    };
+                    handle_explain_symbol(state, &json!({ "symbol_name": sym }))
+                }
+                "summarize_file" => {
+                    let Some(fp) = target.or(file_path) else {
+                        return Ok(CallToolResult::error_with_guidance(
+                            "mode 'summarize_file' requires parameter 'target' (or 'file_path').",
+                            true,
+                            Some("Pass target='<relative_file_path>'."),
+                            None,
+                        ));
+                    };
+                    handle_summarize_file(state, &json!({ "file_path": fp }))
+                }
                 other => Ok(CallToolResult::error(format!(
                     "Unknown mode '{other}' for 'tarkik_expand'. Expected one of: file, symbol, call_graph, source, context, grep."
                 ))),
@@ -1067,6 +1123,8 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
             }
             "verify_diff" => handle_verify_diff(state, arguments),
             "export_handoff" => handle_export_handoff(state, arguments),
+            "explain_symbol" => handle_explain_symbol(state, arguments),
+            "summarize_file" => handle_summarize_file(state, arguments),
             "edit_lines" => handle_edit_lines(state, arguments),
             other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
         },
@@ -2256,6 +2314,200 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
     }))?)
 }
 
+fn handle_explain_symbol(state: &McpState, args: &Value) -> Result<CallToolResult> {
+    let query = args
+        .get("symbol_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let interner = state.pipeline.interner();
+    let table = state.pipeline.symbol_table();
+
+    let mut matched = None;
+    table.for_each_record(|rec| {
+        if matched.is_some() {
+            return;
+        }
+        let qname = interner.resolve(rec.qualified_name);
+        let name = interner.resolve(rec.name);
+        if qname.as_deref() == Some(query) || name.as_deref() == Some(query) {
+            matched = Some(rec.clone());
+        }
+    });
+
+    let Some(rec) = matched else {
+        return Ok(CallToolResult::error_with_guidance(
+            format!("Symbol '{query}' not found."),
+            true,
+            Some("Use search_symbols to locate the exact symbol identifier."),
+            None,
+        ));
+    };
+
+    let name = interner.resolve(rec.name).unwrap_or_default().to_string();
+    let qname = interner
+        .resolve(rec.qualified_name)
+        .unwrap_or_default()
+        .to_string();
+    let file_path = state
+        .summary
+        .files
+        .iter()
+        .find(|f| f.semantic.file_id == rec.file_id)
+        .map(|f| f.relative_path.clone())
+        .unwrap_or_default();
+
+    let callers: Vec<String> = state
+        .graph
+        .get_callers(rec.id)
+        .iter()
+        .map(|e| {
+            table
+                .get(e.target)
+                .and_then(|r| interner.resolve(r.qualified_name))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "unresolved".to_string())
+        })
+        .collect();
+    let callees: Vec<String> = state
+        .graph
+        .get_callees(rec.id)
+        .iter()
+        .map(|e| {
+            table
+                .get(e.target)
+                .and_then(|r| interner.resolve(r.qualified_name))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "unresolved".to_string())
+        })
+        .collect();
+    let has_cycle = state.cycles.iter().any(|c| c.contains(&rec.id));
+    let line_count = if rec.span.start.line > 0 && rec.span.end.line >= rec.span.start.line {
+        Some(rec.span.end.line - rec.span.start.line + 1)
+    } else {
+        None
+    };
+
+    let summary = format!(
+        "{} `{}` ({}) in `{}` (lines {}..={}): {} caller(s), {} callee(s){}.",
+        rec.kind.as_str(),
+        qname,
+        rec.visibility.as_str(),
+        file_path,
+        rec.span.start.line,
+        rec.span.end.line,
+        callers.len(),
+        callees.len(),
+        if has_cycle { ", in cycle" } else { "" }
+    );
+
+    let payload = json!({
+        "summary": summary,
+        "ast_facts": {
+            "symbol_id": rec.id.as_u64(),
+            "name": name,
+            "qualified_name": qname,
+            "kind": rec.kind.as_str(),
+            "visibility": rec.visibility.as_str(),
+            "file_path": file_path,
+            "start_line": rec.span.start.line,
+            "end_line": rec.span.end.line,
+            "line_count": line_count,
+            "signature": rec.signature.as_deref().map(sanitize_untrusted_text),
+            "docstring": rec.docstring.as_deref().map(sanitize_untrusted_text),
+            "confidence": rec.confidence.to_string().to_uppercase(),
+        },
+        "graph_facts": {
+            "caller_count": callers.len(),
+            "callee_count": callees.len(),
+            "callers": callers,
+            "callees": callees,
+            "has_cycle": has_cycle,
+            "complexity": "unavailable",
+        }
+    });
+
+    Ok(CallToolResult::json(&payload)?)
+}
+
+fn handle_summarize_file(state: &McpState, args: &Value) -> Result<CallToolResult> {
+    let raw_path = args
+        .get("file_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .replace('\\', "/");
+
+    let Some(file) = state
+        .summary
+        .files
+        .iter()
+        .find(|f| f.relative_path.replace('\\', "/") == raw_path)
+    else {
+        return Ok(CallToolResult::error_with_guidance(
+            format!("File '{raw_path}' not found in analyzed repository."),
+            true,
+            Some("Use get_project_overview or search_symbols to check analyzed file paths."),
+            None,
+        ));
+    };
+
+    let interner = state.pipeline.interner();
+    let mut exported: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut private: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+
+    let mut total_symbols = 0usize;
+    state.pipeline.symbol_table().for_each_record(|rec| {
+        if rec.file_id == file.semantic.file_id {
+            total_symbols += 1;
+            let qname = interner
+                .resolve(rec.qualified_name)
+                .unwrap_or_default()
+                .to_string();
+            let bucket = if matches!(rec.visibility, tarkik_core::Visibility::Public) {
+                &mut exported
+            } else {
+                &mut private
+            };
+            bucket
+                .entry(rec.kind.as_str().to_string())
+                .or_default()
+                .push(qname);
+        }
+    });
+    for vals in exported.values_mut().chain(private.values_mut()) {
+        vals.sort();
+    }
+
+    let mut imports: Vec<String> = file.imports.iter().map(|i| i.module_path.clone()).collect();
+    imports.sort();
+    imports.dedup();
+
+    let summary = format!(
+        "`{}` ({:?}, {} lines): {} symbol(s) ({} exported kind(s), {} private kind(s)), {} import(s).",
+        file.relative_path,
+        file.language,
+        file.line_count,
+        total_symbols,
+        exported.len(),
+        private.len(),
+        imports.len()
+    );
+
+    let payload = json!({
+        "summary": summary,
+        "file_path": file.relative_path,
+        "language": format!("{:?}", file.language),
+        "line_count": file.line_count,
+        "total_symbols": total_symbols,
+        "imports": imports,
+        "exported_symbols": exported,
+        "private_symbols": private,
+    });
+
+    Ok(CallToolResult::json(&payload)?)
+}
+
 fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let symbol_name = args.get("symbol_name").and_then(|v| v.as_str());
     let file_path = args.get("file_path").and_then(|v| v.as_str());
@@ -2290,6 +2542,18 @@ fn handle_analyze_change_impact(state: &McpState, args: &Value) -> Result<CallTo
                         })
                         .collect();
                     ImpactAnalyzer::apply_runtime_coverage(&mut report, &links);
+                }
+                for loc in &mut report.suggested_edit_locations {
+                    if let Ok(canonical) =
+                        validate_workspace_path(&state.root_path, &loc.file_path, AccessMode::Read)
+                    {
+                        if let Ok(content) = std::fs::read_to_string(&canonical) {
+                            let line_idx = (loc.start_line as usize).saturating_sub(1);
+                            if let Some(line) = content.lines().nth(line_idx) {
+                                loc.snippet = Some(sanitize_untrusted_text(line.trim()));
+                            }
+                        }
+                    }
                 }
                 Ok(CallToolResult::json(&report)?)
             }
@@ -2671,5 +2935,78 @@ mod tests {
             val["budget"]["estimated_tokens_used"]
         );
         assert!(val["budget"].get("next_cursor").is_some());
+    }
+
+    #[test]
+    fn test_explain_symbol_summarize_file_and_impact_locations() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("lib.rs"),
+            "pub fn helper(x: i32) -> i32 {\n    x + 1\n}\n\nfn internal_caller() -> i32 {\n    helper(1)\n}\n",
+        )
+        .expect("write rs");
+
+        let state = McpState::initialize(tmp.path(), None).expect("init legacy");
+        let exp1 = call_tool(
+            &state,
+            "explain_symbol",
+            &json!({ "symbol_name": "helper" }),
+        )
+        .expect("explain 1");
+        let exp2 = call_tool(
+            &state,
+            "explain_symbol",
+            &json!({ "symbol_name": "helper" }),
+        )
+        .expect("explain 2");
+        assert!(exp1.is_error.is_none());
+        assert_eq!(exp1.structured_content, exp2.structured_content);
+        let ev = exp1.structured_content.unwrap();
+        assert_eq!(ev["ast_facts"]["visibility"], "Public");
+        assert_eq!(ev["graph_facts"]["complexity"], "unavailable");
+
+        let sum = call_tool(&state, "summarize_file", &json!({ "file_path": "lib.rs" }))
+            .expect("summarize");
+        assert!(sum.is_error.is_none());
+        let sv = sum.structured_content.unwrap();
+        assert_eq!(sv["total_symbols"], 2);
+        assert!(sv["exported_symbols"].get("function").is_some());
+        assert!(sv["private_symbols"].get("function").is_some());
+
+        let impact = call_tool(
+            &state,
+            "analyze_change_impact",
+            &json!({ "symbol_name": "helper", "max_depth": 3 }),
+        )
+        .expect("impact");
+        assert!(impact.is_error.is_none());
+        let iv = impact.structured_content.unwrap();
+        let locs = iv["suggested_edit_locations"].as_array().unwrap();
+        assert!(!locs.is_empty());
+        assert_eq!(locs[0]["reason"], "target_definition");
+        assert!(locs[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("pub fn helper"));
+        assert!(iv["safe_edit_pattern"].is_string());
+
+        // Compact toolset exposes both modes through tarkik_expand
+        let compact_state = McpState::initialize(tmp.path(), None)
+            .expect("init compact")
+            .with_toolset(McpToolset::Compact);
+        let cexp = call_tool(
+            &compact_state,
+            "tarkik_expand",
+            &json!({ "mode": "explain_symbol", "target": "helper" }),
+        )
+        .expect("compact explain");
+        assert!(cexp.is_error.is_none());
+        let csum = call_tool(
+            &compact_state,
+            "tarkik_expand",
+            &json!({ "mode": "summarize_file", "target": "lib.rs" }),
+        )
+        .expect("compact summarize");
+        assert!(csum.is_error.is_none());
     }
 }

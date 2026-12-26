@@ -43,5 +43,5 @@ pub use test_linkage::{
 };
 pub use types::{
     AffectedTest, DownstreamFile, FileImpactReport, ImpactReport, ImpactSeverity, ImpactedCaller,
-    RuntimeCoverageLink, TestFramework, TestSliceConfidence,
+    RuntimeCoverageLink, SuggestedEditLocation, TestFramework, TestSliceConfidence,
 };

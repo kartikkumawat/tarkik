@@ -273,6 +273,84 @@ impl<'a> ImpactAnalyzer<'a> {
             test_summary
         );
 
+        let mut suggested_edit_locations: Vec<crate::types::SuggestedEditLocation> = Vec::new();
+        let target_span = self
+            .symbol_table
+            .get(symbol_id)
+            .map(|r| r.span)
+            .filter(|s| s.start.line > 0)
+            .or_else(|| {
+                self.graph
+                    .get_node(symbol_id)
+                    .map(|n| n.span)
+                    .filter(|s| s.start.line > 0)
+            });
+        if let Some(span) = target_span {
+            suggested_edit_locations.push(crate::types::SuggestedEditLocation {
+                file_path: target_file.clone(),
+                start_line: span.start.line,
+                end_line: span.end.line.max(span.start.line),
+                symbol_name: target_qname.clone(),
+                reason: "target_definition".to_string(),
+                confidence: Confidence::Confirmed,
+                snippet: None,
+            });
+        }
+        let mut caller_locs: Vec<crate::types::SuggestedEditLocation> = direct_callers
+            .iter()
+            .filter(|c| c.confidence != Confidence::Unresolved)
+            .filter_map(|c| {
+                let span = self
+                    .symbol_table
+                    .get(c.symbol_id)
+                    .map(|r| r.span)
+                    .filter(|s| s.start.line > 0)
+                    .or_else(|| {
+                        self.graph
+                            .get_node(c.symbol_id)
+                            .map(|n| n.span)
+                            .filter(|s| s.start.line > 0)
+                    })?;
+                Some(crate::types::SuggestedEditLocation {
+                    file_path: c.file_path.clone(),
+                    start_line: span.start.line,
+                    end_line: span.end.line.max(span.start.line),
+                    symbol_name: c.qualified_name.clone(),
+                    reason: "caller_definition".to_string(),
+                    confidence: c.confidence,
+                    snippet: None,
+                })
+            })
+            .collect();
+        caller_locs.sort_by(|a, b| {
+            a.file_path
+                .cmp(&b.file_path)
+                .then(a.start_line.cmp(&b.start_line))
+                .then(a.symbol_name.cmp(&b.symbol_name))
+        });
+        caller_locs.truncate(10usize.saturating_sub(suggested_edit_locations.len()));
+        suggested_edit_locations.extend(caller_locs);
+
+        let safe_edit_pattern = Some(match (severity, has_cycles) {
+            (ImpactSeverity::Breaking, true) => format!(
+                "Breaking API inside a dependency cycle with {} direct caller(s): keep the signature backwards-compatible and break/verify the cycle before changing behavior.",
+                direct_callers.len()
+            ),
+            (ImpactSeverity::Breaking, false) => format!(
+                "Breaking {} API with {} direct caller(s): preserve the existing signature or update all direct callers in lockstep before removing/renaming parameters.",
+                target_visibility.as_str(),
+                direct_callers.len()
+            ),
+            (ImpactSeverity::Subsystem, _) => format!(
+                "Subsystem impact with {} direct caller(s): update callers within the module/crate together and run the recommended tests.",
+                direct_callers.len()
+            ),
+            (ImpactSeverity::Local, _) => {
+                "Local impact confined to this file: modify in place and re-run targeted unit tests."
+                    .to_string()
+            }
+        });
+
         Ok(ImpactReport {
             target_symbol_id: Some(symbol_id),
             target_name,
@@ -291,6 +369,8 @@ impl<'a> ImpactAnalyzer<'a> {
             confidence: overall_confidence,
             test_confidence: TestSliceConfidence::StaticOnlyPartial,
             runtime_trace_links: Vec::new(),
+            suggested_edit_locations,
+            safe_edit_pattern,
             summary,
         })
     }

@@ -158,6 +158,26 @@ pub struct DownstreamFile {
     pub is_test_file: bool,
 }
 
+/// Actionable source location derived from authoritative AST/graph spans for an impacted change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestedEditLocation {
+    /// Repository-relative POSIX file path.
+    pub file_path: String,
+    /// 1-based starting line number.
+    pub start_line: u32,
+    /// 1-based ending line number.
+    pub end_line: u32,
+    /// Symbol name at this location.
+    pub symbol_name: String,
+    /// Location role (`target_definition`, `direct_call_site`, or `caller_definition`).
+    pub reason: String,
+    /// Static analysis confidence (never `Unresolved`).
+    pub confidence: Confidence,
+    /// Exact source snippet from disk if available (never invented).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
 /// Complete Change Impact Analysis and Blast Radius report for a single symbol.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImpactReport {
@@ -195,6 +215,12 @@ pub struct ImpactReport {
     pub test_confidence: TestSliceConfidence,
     /// Runtime trace-observed coverage links attached for this symbol (if imported).
     pub runtime_trace_links: Vec<RuntimeCoverageLink>,
+    /// Up to 10 deterministic edit locations derived from target and confirmed/inferred direct callers.
+    #[serde(default)]
+    pub suggested_edit_locations: Vec<SuggestedEditLocation>,
+    /// Deterministic evidence-based edit guidance (advisory, not a safety guarantee).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_edit_pattern: Option<String>,
     /// Concise human- and AI-readable assessment summary.
     pub summary: String,
 }
