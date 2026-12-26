@@ -123,9 +123,10 @@ fn test_mcp_tools_list() {
     let tools = resp["result"]["tools"]
         .as_array()
         .expect("Tools must be an array");
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 16);
     assert!(tools.iter().any(|t| t["name"] == "explain_symbol"));
     assert!(tools.iter().any(|t| t["name"] == "summarize_file"));
+    assert!(tools.iter().any(|t| t["name"] == "batch_calls"));
 
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(tool_names.contains(&"get_project_overview"));
@@ -560,16 +561,16 @@ fn test_mcp_control_plane_storm_crlf_line_hashes_verify_and_handoff() {
     let list_resp: Value =
         serde_json::from_str(&ro_server.handle_line(&list_req.to_string()).unwrap()).unwrap();
     let ro_tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(ro_tools.len(), 15);
+    assert_eq!(ro_tools.len(), 16);
     assert!(!ro_tools.iter().any(|t| t["name"] == "edit_lines"));
 
-    // 2. Write mode exposes edit_lines (16 tools)
+    // 2. Write mode exposes edit_lines (17 tools)
     let rw_state = Arc::new(McpState::initialize_with_options(root, None, None, true).unwrap());
     let rw_server = McpServer::new(rw_state);
     let rw_list: Value =
         serde_json::from_str(&rw_server.handle_line(&list_req.to_string()).unwrap()).unwrap();
     let rw_tools = rw_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(rw_tools.len(), 16);
+    assert_eq!(rw_tools.len(), 17);
     assert!(rw_tools.iter().any(|t| t["name"] == "edit_lines"));
 
     // 3. Read helper.rs & main.rs via get_source_code + get_function_context -> 3-char hashes + read_set

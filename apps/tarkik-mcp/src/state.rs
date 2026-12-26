@@ -2,10 +2,11 @@
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tarkik_core::SymbolId;
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
@@ -98,6 +99,129 @@ impl ReadSetTracker {
     }
 }
 
+/// Immutable snapshot of a `build_context` result for incremental delta queries.
+#[derive(Debug, Clone)]
+pub struct ContextSnapshot {
+    /// Unique identifier returned to the caller.
+    pub context_id: String,
+    /// Repository revision hash at snapshot creation.
+    pub revision_hash: String,
+    /// Hash of query and ordering/scope parameters.
+    pub query_hash: String,
+    /// Canonical repository root for isolation.
+    pub repo_root: PathBuf,
+    /// Creation timestamp for TTL eviction.
+    pub created_at: Instant,
+    /// Approximate serialized memory footprint in bytes.
+    pub approx_bytes: usize,
+    /// Canonical symbol qualified name -> content/signature hash.
+    pub symbol_hashes: BTreeMap<String, String>,
+    /// Canonical directed edges `(caller, callee, relationship)`.
+    pub edge_set: BTreeSet<(String, String, String)>,
+}
+
+/// Bounded LRU + TTL + byte-budget cache of immutable [`ContextSnapshot`] entries.
+#[derive(Debug)]
+pub struct ContextSnapshotCache {
+    max_entries: usize,
+    max_bytes: usize,
+    ttl: Duration,
+    total_bytes: usize,
+    seq: u64,
+    order: VecDeque<String>,
+    entries: HashMap<String, Arc<ContextSnapshot>>,
+}
+
+impl Default for ContextSnapshotCache {
+    fn default() -> Self {
+        Self {
+            max_entries: 32,
+            max_bytes: 8 * 1024 * 1024,
+            ttl: Duration::from_secs(30 * 60),
+            total_bytes: 0,
+            seq: 0,
+            order: VecDeque::new(),
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl ContextSnapshotCache {
+    /// Generates a monotonic server-local snapshot identifier.
+    pub fn next_id(&mut self, prefix: &str) -> String {
+        self.seq += 1;
+        format!("ctx_{prefix}_{}", self.seq)
+    }
+
+    fn prune_expired(&mut self) {
+        let now = Instant::now();
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, s)| now.saturating_duration_since(s.created_at) >= self.ttl)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in expired {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+            self.order.retain(|k| k != &key);
+        }
+    }
+
+    /// Retrieves an immutable snapshot matching `repo_root` and `query_hash` (no mutation).
+    pub fn get(
+        &mut self,
+        context_id: &str,
+        repo_root: &Path,
+        query_hash: &str,
+    ) -> Option<Arc<ContextSnapshot>> {
+        self.prune_expired();
+        let snap = self.entries.get(context_id)?;
+        if snap.repo_root != repo_root || snap.query_hash != query_hash {
+            return None;
+        }
+        Some(Arc::clone(snap))
+    }
+
+    /// Inserts a new immutable snapshot, enforcing max entries and byte budget.
+    pub fn insert(&mut self, snapshot: ContextSnapshot) -> &'static str {
+        self.prune_expired();
+        if snapshot.approx_bytes > self.max_bytes {
+            return "snapshot_too_large";
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.total_bytes.saturating_add(snapshot.approx_bytes) > self.max_bytes)
+        {
+            if let Some(oldest) = self.order.pop_front() {
+                if let Some(removed) = self.entries.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+                }
+            } else {
+                break;
+            }
+        }
+        let id = snapshot.context_id.clone();
+        self.total_bytes = self.total_bytes.saturating_add(snapshot.approx_bytes);
+        self.entries.insert(id.clone(), Arc::new(snapshot));
+        self.order.push_back(id);
+        "cached"
+    }
+
+    /// Current cached entry count (primarily for tests).
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns true if no snapshots are cached (primarily for tests).
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Active state backing all MCP tools.
 pub struct McpState {
     /// Root path of the analyzed repository.
@@ -132,6 +256,8 @@ pub struct McpState {
     pub audit: crate::security::AuditLogger,
     /// Per-server random secret authenticating `build_context` pagination cursors.
     pub cursor_secret: [u8; 32],
+    /// Bounded LRU+TTL cache of immutable `build_context` snapshots for delta queries.
+    pub context_cache: Mutex<ContextSnapshotCache>,
 }
 
 impl McpState {
@@ -302,6 +428,7 @@ impl McpState {
             config_parity,
             audit,
             cursor_secret,
+            context_cache: Mutex::new(ContextSnapshotCache::default()),
         })
     }
 }

@@ -221,6 +221,15 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                         "type": "string",
                         "minLength": 1,
                         "description": "Optional signed pagination cursor returned as budget.next_cursor on truncated responses"
+                    },
+                    "context_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional prior context_id for incremental delta comparison"
+                    },
+                    "delta_only": {
+                        "type": "boolean",
+                        "description": "When true with context_id, returns only added/modified/removed symbols and edges since that snapshot"
                     }
                 },
                 "required": ["query"],
@@ -367,6 +376,31 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["file_path"],
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations(),
+        },
+        ToolDefinition {
+            name: "batch_calls".to_string(),
+            description: "Execute up to 10 independent read-only tool calls in a single round-trip with bounded concurrency, preserving input order and isolating per-call errors. Nested batch_calls and mutating tools are rejected.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calls": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1 },
+                                "arguments": { "type": "object" }
+                            },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        },
+                        "description": "List of read-only tool invocations (max 10)"
+                    }
+                },
+                "required": ["calls"],
                 "additionalProperties": false
             }),
             annotations: read_only_annotations(),
@@ -1125,6 +1159,7 @@ pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<Call
             "export_handoff" => handle_export_handoff(state, arguments),
             "explain_symbol" => handle_explain_symbol(state, arguments),
             "summarize_file" => handle_summarize_file(state, arguments),
+            "batch_calls" => handle_batch_calls(state, arguments),
             "edit_lines" => handle_edit_lines(state, arguments),
             other => Ok(CallToolResult::error(format!("Unknown tool: '{other}'"))),
         },
@@ -2170,7 +2205,111 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         None
     };
 
+    let req_context_id = args.get("context_id").and_then(|v| v.as_str());
+    let delta_only = args
+        .get("delta_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    // Lock ONLY to grab an immutable prior snapshot, then release before analysis.
+    let prior_snapshot = req_context_id.and_then(|cid| {
+        let mut cache = state.context_cache.lock();
+        cache.get(cid, &state.root_path, &query_hash)
+    });
+
+    let mut symbol_hashes = std::collections::BTreeMap::new();
+    for sym in &bundle.level3_symbols {
+        let sig = sym.signature.as_deref().unwrap_or("");
+        let doc = sym.docstring.as_deref().unwrap_or("");
+        let digest = blake3::hash(format!("{}\0{}\0{}", sym.kind, sig, doc).as_bytes())
+            .to_hex()
+            .to_string();
+        symbol_hashes.insert(sym.qualified_name.clone(), digest[..16].to_string());
+    }
+    let mut edge_set = std::collections::BTreeSet::new();
+    for edge in &bundle.level4_relationships {
+        edge_set.insert((
+            edge.caller_name.clone(),
+            edge.callee_name.clone(),
+            edge.relationship.clone(),
+        ));
+    }
+    let approx_bytes = symbol_hashes
+        .iter()
+        .map(|(k, v)| k.len() + v.len() + 16)
+        .sum::<usize>()
+        + edge_set
+            .iter()
+            .map(|(a, b, c)| a.len() + b.len() + c.len() + 24)
+            .sum::<usize>();
+    let (new_context_id, cache_status) = {
+        let mut cache = state.context_cache.lock();
+        let prefix = &revision_hash[..revision_hash.len().min(8)];
+        let id = cache.next_id(prefix);
+        let status = cache.insert(crate::state::ContextSnapshot {
+            context_id: id.clone(),
+            revision_hash: revision_hash.clone(),
+            query_hash: query_hash.clone(),
+            repo_root: state.root_path.clone(),
+            created_at: std::time::Instant::now(),
+            approx_bytes,
+            symbol_hashes: symbol_hashes.clone(),
+            edge_set: edge_set.clone(),
+        });
+        (id, status)
+    };
+
+    if delta_only {
+        if let Some(prev) = prior_snapshot {
+            let mut added_symbols = Vec::new();
+            let mut modified_symbols = Vec::new();
+            let mut unchanged_count = 0usize;
+            for (k, v) in &symbol_hashes {
+                match prev.symbol_hashes.get(k) {
+                    None => added_symbols.push(k.clone()),
+                    Some(old_v) if old_v != v => modified_symbols.push(k.clone()),
+                    Some(_) => unchanged_count += 1,
+                }
+            }
+            let removed_symbols: Vec<String> = prev
+                .symbol_hashes
+                .keys()
+                .filter(|k| !symbol_hashes.contains_key(*k))
+                .cloned()
+                .collect();
+            let added_edges: Vec<Value> = edge_set
+                .difference(&prev.edge_set)
+                .map(|(a, b, c)| json!({ "caller": a, "callee": b, "relationship": c }))
+                .collect();
+            let removed_edges: Vec<Value> = prev
+                .edge_set
+                .difference(&edge_set)
+                .map(|(a, b, c)| json!({ "caller": a, "callee": b, "relationship": c }))
+                .collect();
+
+            return Ok(CallToolResult::json(&json!({
+                "context_id": new_context_id,
+                "previous_context_id": prev.context_id,
+                "delta_status": "delta",
+                "cache_status": cache_status,
+                "query": bundle.query,
+                "added_symbols": added_symbols,
+                "modified_symbols": modified_symbols,
+                "removed_symbols": removed_symbols,
+                "added_edges": added_edges,
+                "removed_edges": removed_edges,
+                "unchanged_count": unchanged_count,
+            }))?);
+        }
+    }
+
     let mut output = json!({
+        "context_id": new_context_id,
+        "cache_status": cache_status,
+        "delta_status": if delta_only && req_context_id.is_some() {
+            "cache_miss_full_bundle"
+        } else {
+            "full_bundle"
+        },
         "query": bundle.query,
         "budget": {
             "max_tokens": bundle.budget_report.max_tokens,
@@ -2311,6 +2450,144 @@ fn handle_grep_source(state: &McpState, args: &Value) -> Result<CallToolResult> 
         "case_sensitive": case_sensitive,
         "total_matches": matches.len(),
         "matches": matches,
+    }))?)
+}
+
+const BATCH_MAX_CALLS: usize = 10;
+const BATCH_MAX_CONCURRENCY: usize = 4;
+const BATCH_AGGREGATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn is_batch_allowed_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_project_overview"
+            | "search_symbols"
+            | "get_file_context"
+            | "get_function_context"
+            | "get_call_graph"
+            | "get_dependencies"
+            | "get_source_code"
+            | "get_analysis_status"
+            | "build_context"
+            | "grep_source"
+            | "analyze_change_impact"
+            | "get_impact_analysis"
+            | "verify_diff"
+            | "export_handoff"
+            | "explain_symbol"
+            | "summarize_file"
+    )
+}
+
+fn handle_batch_calls(state: &McpState, args: &Value) -> Result<CallToolResult> {
+    let Some(calls) = args.get("calls").and_then(|v| v.as_array()) else {
+        return Ok(CallToolResult::error_with_guidance(
+            "batch_calls requires an array parameter 'calls'.",
+            true,
+            Some("Provide calls: [{ name, arguments }]."),
+            None,
+        ));
+    };
+    if calls.len() > BATCH_MAX_CALLS {
+        return Ok(CallToolResult::error_with_guidance(
+            format!(
+                "batch_calls supports at most {BATCH_MAX_CALLS} calls per request (got {}).",
+                calls.len()
+            ),
+            true,
+            Some("Split the batch into chunks of 10 or fewer read-only calls."),
+            None,
+        ));
+    }
+
+    let deadline = std::time::Instant::now() + BATCH_AGGREGATE_TIMEOUT;
+    let mut results: Vec<Value> = Vec::with_capacity(calls.len());
+
+    // Execute in bounded chunks of BATCH_MAX_CONCURRENCY, preserving input ordering.
+    for chunk in calls.chunks(BATCH_MAX_CONCURRENCY) {
+        if std::time::Instant::now() >= deadline {
+            for item in chunk {
+                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                results.push(json!({
+                    "name": name,
+                    "isError": true,
+                    "error": "Batch aggregate timeout exceeded",
+                    "recoverable": true,
+                    "retry_after_ms": 100
+                }));
+            }
+            continue;
+        }
+        let chunk_results: Vec<Value> = std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|item| {
+                    s.spawn(move || {
+                        let name = item
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if name == "batch_calls" {
+                            return json!({
+                                "name": name,
+                                "isError": true,
+                                "error": "Nested batch_calls are not allowed.",
+                                "recoverable": true,
+                            });
+                        }
+                        if name == "edit_lines" || name == "tarkik_edit" {
+                            return json!({
+                                "name": name,
+                                "isError": true,
+                                "error": format!("Mutating tool '{name}' is not allowed inside batch_calls."),
+                                "recoverable": false,
+                            });
+                        }
+                        if !is_batch_allowed_read_only_tool(&name) {
+                            return json!({
+                                "name": name,
+                                "isError": true,
+                                "error": format!("Tool '{name}' is not in the batch_calls read-only allowlist."),
+                                "recoverable": true,
+                            });
+                        }
+                        let sub_args = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        match call_tool(state, &name, &sub_args) {
+                            Ok(res) => json!({
+                                "name": name,
+                                "isError": res.is_error.unwrap_or(false),
+                                "result": res,
+                            }),
+                            Err(err) => json!({
+                                "name": name,
+                                "isError": true,
+                                "error": err.to_string(),
+                                "recoverable": false,
+                            }),
+                        }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        json!({
+                            "isError": true,
+                            "error": "Batch worker thread panicked",
+                            "recoverable": false,
+                        })
+                    })
+                })
+                .collect()
+        });
+        results.extend(chunk_results);
+    }
+
+    Ok(CallToolResult::json(&json!({
+        "count": results.len(),
+        "results": results,
     }))?)
 }
 
@@ -3008,5 +3285,87 @@ mod tests {
         )
         .expect("compact summarize");
         assert!(csum.is_error.is_none());
+    }
+
+    #[test]
+    fn test_phase3_context_delta_and_batch_calls() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("mod.rs"),
+            "pub fn alpha(x: i32) -> i32 { x + 1 }\npub fn beta(y: i32) -> i32 { alpha(y) }\n",
+        )
+        .expect("write rs");
+        let state = McpState::initialize(tmp.path(), None).expect("init");
+
+        // 1. Initial build_context issues context_id
+        let first = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "alpha", "max_tokens": 1000 }),
+        )
+        .expect("first build_context");
+        let fval = first.structured_content.unwrap();
+        let cid1 = fval["context_id"].as_str().unwrap().to_string();
+        assert_eq!(fval["delta_status"], "full_bundle");
+
+        // 2. Delta query returns delta_status="delta" and a NEW context_id
+        let second = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "alpha", "max_tokens": 1000, "context_id": cid1, "delta_only": true }),
+        )
+        .expect("delta build_context");
+        let sval = second.structured_content.unwrap();
+        assert_eq!(sval["delta_status"], "delta");
+        assert_ne!(sval["context_id"].as_str().unwrap(), cid1);
+        assert!(sval["added_symbols"].as_array().unwrap().is_empty());
+        assert!(sval["modified_symbols"].as_array().unwrap().is_empty());
+
+        // 3. Unknown context_id falls back cleanly to full bundle
+        let miss = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "alpha", "max_tokens": 1000, "context_id": "ctx_missing", "delta_only": true }),
+        )
+        .expect("miss build_context");
+        assert_eq!(
+            miss.structured_content.unwrap()["delta_status"],
+            "cache_miss_full_bundle"
+        );
+
+        // 4. batch_calls preserves input order, isolates errors, rejects nested & mutating
+        let batch = call_tool(
+            &state,
+            "batch_calls",
+            &json!({
+                "calls": [
+                    { "name": "get_project_overview", "arguments": {} },
+                    { "name": "batch_calls", "arguments": { "calls": [] } },
+                    { "name": "edit_lines", "arguments": { "file_path": "mod.rs" } },
+                    { "name": "summarize_file", "arguments": { "file_path": "mod.rs" } }
+                ]
+            }),
+        )
+        .expect("batch");
+        assert!(batch.is_error.is_none());
+        let bval = batch.structured_content.unwrap();
+        let results = bval["results"].as_array().unwrap();
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0]["name"], "get_project_overview");
+        assert_eq!(results[0]["isError"], false);
+        assert_eq!(results[1]["name"], "batch_calls");
+        assert_eq!(results[1]["isError"], true);
+        assert_eq!(results[2]["name"], "edit_lines");
+        assert_eq!(results[2]["isError"], true);
+        assert_eq!(results[3]["name"], "summarize_file");
+        assert_eq!(results[3]["isError"], false);
+
+        // 5. > 10 calls rejected cleanly
+        let too_many: Vec<Value> = (0..11)
+            .map(|_| json!({ "name": "get_project_overview", "arguments": {} }))
+            .collect();
+        let rejected =
+            call_tool(&state, "batch_calls", &json!({ "calls": too_many })).expect("too many");
+        assert_eq!(rejected.is_error, Some(true));
     }
 }
