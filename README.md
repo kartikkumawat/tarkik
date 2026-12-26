@@ -61,6 +61,7 @@ tarkik lang install javascript --yes   # includes .js/.jsx/.mjs/.cjs
 tarkik lang install go --yes
 
 # See all languages and their status (active / deactivated / not-installed)
+# Full language & extension list + request more: docs/guides/supported_languages.md
 tarkik lang list
 
 # Easily activate or deactivate any language without uninstalling it
@@ -161,6 +162,7 @@ Comprehensive documentation is available in [`docs/`](docs/):
 
 | Guide | Target Audience | Key Contents |
 | :--- | :--- | :--- |
+| [**Supported Languages & Extensions**](docs/guides/supported_languages.md) | All Users | Full matrix of bundled & dynamic grammars, supported file extensions, activate/deactivate commands, and link to request more. |
 | [**Capabilities Overview (Plain-Language)**](docs/guides/capabilities.md) | All Users | Plain-language tour of scan/`--persist`, `audit`, `impact`, `flow`, `symbols`, `context-lint`, `review-proof`, `find-reusable`, `mcp`, `ui`, `update`, and `plugin`/`lang`. |
 | [**AI Agent Quickstart**](docs/guides/ai_agent_quickstart.md) | Cursor, Claude Code, Windsurf Users | Step-by-step MCP setup, parameter defaults, 4-step workflow, copy-paste `.cursorrules`/`CLAUDE.md`, worked token-reduction example, and troubleshooting FAQ. |
 | [**Complete Capabilities & Feature Reference**](docs/capabilities_and_reference.md) | All Users & Agents | Complete `v0.2.0` reference: CLI commands, all `OPT`/`SEC`/`SQL` rules, 13+1 MCP tools, `.tarkik/spec.toml`, Explorer, SCIP, and Python SDK. |
