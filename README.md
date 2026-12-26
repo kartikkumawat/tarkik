@@ -2,11 +2,16 @@
 
 **High-Performance Code Intelligence, Knowledge Graph & Change Impact Engine**
 
+[![Latest Release](https://img.shields.io/github/v/release/kartikkumawat/tarkik?color=cyan&label=Release)](https://github.com/kartikkumawat/tarkik/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange.svg)](https://www.rust-lang.org/)
 [![Python](https://img.shields.io/badge/Python-3.10--3.14%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-green.svg)](https://modelcontextprotocol.io/)
 [![Tests](https://img.shields.io/badge/Tests-166%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
+[![GitHub Stars](https://img.shields.io/github/stars/kartikkumawat/tarkik?style=social)](https://github.com/kartikkumawat/tarkik/stargazers)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
+> **Works with:** Cursor · Claude Code · Windsurf · VS Code Copilot · Gemini CLI · Cline / Roo Code · Codex CLI · Zed  
+> **Languages:** Rust, Python, CSS, HTML (bundled offline) · TypeScript/TSX, JavaScript, Go (on-demand signed grammars) — [full matrix](docs/guides/supported_languages.md)
 
 Tarkik (from Sanskrit *Tārkik*, meaning *Logical / Analytical Reasoner*) is an industrial-grade code intelligence and knowledge graph engine designed for large-scale software repositories. Built in high-performance Rust by **Kartik Kumawat** with zero-overhead Python bindings and standard Model Context Protocol (MCP) server support, Tarkik transforms raw source code into an authoritative, queryable, revision-aware knowledge graph.
 
