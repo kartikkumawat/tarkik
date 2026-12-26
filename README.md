@@ -56,11 +56,16 @@ tarkik plugin install ui --yes          # same as: tarkik plugin install explore
 tarkik plugin list
 
 # Install optional dynamic Tree-sitter language grammars
-tarkik lang install typescript --yes
-tarkik lang install tsx --yes
-tarkik lang install javascript --yes
+tarkik lang install typescript --yes   # includes .ts/.d.ts/.mts/.cts and .tsx automatically
+tarkik lang install javascript --yes   # includes .js/.jsx/.mjs/.cjs
 tarkik lang install go --yes
+
+# See all languages and their status (active / deactivated / not-installed)
 tarkik lang list
+
+# Easily activate or deactivate any language without uninstalling it
+tarkik lang deactivate typescript      # alias: disable (also deactivates .tsx)
+tarkik lang activate typescript        # alias: enable (also activates .tsx)
 
 # Launch Explorer UI (both commands work identically)
 tarkik ui . --root-file src/main.rs
@@ -140,10 +145,10 @@ Install native Python bindings directly via `pip` without needing Rust or Maturi
 ```bash
 # Download from GitHub Releases (https://github.com/kartikkumawat/tarkik/releases) or install a local wheel:
 # Linux
-pip install dist/tarkik-0.3.1-cp313-cp313-manylinux_2_34_x86_64.whl
+pip install dist/tarkik-0.3.2-cp313-cp313-manylinux_2_34_x86_64.whl
 
 # Windows
-pip install dist\tarkik-0.3.1-cp313-cp313-win_amd64.whl
+pip install dist\tarkik-0.3.2-cp313-cp313-win_amd64.whl
 ```
 
 For complete standalone deployment options, environment variables, and Docker/CI examples, see the [**Standalone Executable & Zero-Dependency Guide**](docs/guides/standalone_executable_guide.md).

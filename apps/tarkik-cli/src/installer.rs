@@ -954,6 +954,84 @@ pub fn list_installed_grammars(tarkik_home: &Path) -> Result<Vec<(String, String
     Ok(items)
 }
 
+/// Normalizes a user-supplied language name or alias to its canonical identifier.
+pub fn normalize_lang_name(raw: &str) -> Result<String> {
+    if let Some(lang) = tarkik_language::LanguageRegistry::parse_language_name(raw) {
+        return Ok(lang.as_str().to_string());
+    }
+    bail!(
+        "Unknown language '{raw}'. Expected one of: rust, python, css, html, typescript (ts), tsx, javascript (js), go."
+    )
+}
+
+/// Returns the path to the persistent deactivated-languages config file under `tarkik_home`.
+pub fn disabled_langs_path(tarkik_home: &Path) -> PathBuf {
+    tarkik_home.join("disabled_langs.txt")
+}
+
+/// Loads the set of canonical deactivated language names from `<tarkik_home>/disabled_langs.txt`.
+pub fn load_disabled_langs(tarkik_home: &Path) -> std::collections::BTreeSet<String> {
+    let mut disabled = std::collections::BTreeSet::new();
+    let path = disabled_langs_path(tarkik_home);
+    let Ok(contents) = fs::read_to_string(path) else {
+        return disabled;
+    };
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(lang) = tarkik_language::LanguageRegistry::parse_language_name(trimmed) {
+            disabled.insert(lang.as_str().to_string());
+        }
+    }
+    disabled
+}
+
+/// Persists deactivated language names atomically under `<tarkik_home>/disabled_langs.txt`.
+pub fn save_disabled_langs(
+    tarkik_home: &Path,
+    disabled: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    let path = disabled_langs_path(tarkik_home);
+    if disabled.is_empty() {
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        return Ok(());
+    }
+    fs::create_dir_all(tarkik_home)?;
+    let tmp_path = tarkik_home.join(format!("disabled_langs.{}.tmp", std::process::id()));
+    let mut content = String::new();
+    for lang in disabled {
+        content.push_str(lang);
+        content.push('\n');
+    }
+    fs::write(&tmp_path, content)?;
+    if let Err(err) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+/// Activates (`active = true`) or deactivates (`active = false`) a language without deleting it.
+///
+/// Returns `(canonical_lang_name, changed)`.
+pub fn set_lang_active(tarkik_home: &Path, raw_lang: &str, active: bool) -> Result<(String, bool)> {
+    let canonical = normalize_lang_name(raw_lang)?;
+    let mut disabled = load_disabled_langs(tarkik_home);
+    let changed = if active {
+        disabled.remove(&canonical)
+    } else {
+        disabled.insert(canonical.clone())
+    };
+    if changed {
+        save_disabled_langs(tarkik_home, &disabled)?;
+    }
+    Ok((canonical, changed))
+}
+
 /// Rejects self-update if the current binary is managed by a package manager, unless `--force`.
 pub fn check_package_manager_managed(exe_path: &Path, force: bool) -> Result<()> {
     if force {
@@ -1804,5 +1882,27 @@ mod tests {
             plugin_install_path(home, "0.3.0", "ui"),
             plugin_install_path(home, "0.3.0", "explorer")
         );
+    }
+
+    #[test]
+    fn test_lang_activate_deactivate_persistence() {
+        let tmp = tempdir().expect("tempdir");
+        assert!(load_disabled_langs(tmp.path()).is_empty());
+
+        let (name, changed) = set_lang_active(tmp.path(), "ts", false).expect("deactivate ts");
+        assert_eq!(name, "typescript");
+        assert!(changed);
+        assert!(load_disabled_langs(tmp.path()).contains("typescript"));
+
+        let (_, changed_again) = set_lang_active(tmp.path(), "typescript", false).unwrap();
+        assert!(!changed_again);
+
+        let (name, changed) = set_lang_active(tmp.path(), "typescript", true).expect("activate ts");
+        assert_eq!(name, "typescript");
+        assert!(changed);
+        assert!(load_disabled_langs(tmp.path()).is_empty());
+        assert!(!disabled_langs_path(tmp.path()).exists());
+
+        assert!(set_lang_active(tmp.path(), "unknownlang", false).is_err());
     }
 }

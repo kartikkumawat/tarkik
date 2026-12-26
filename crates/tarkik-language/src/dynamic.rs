@@ -52,7 +52,7 @@ impl LoadedGrammar {
 pub fn extension_to_lang_id(ext: &str) -> Option<&'static str> {
     match ext.to_ascii_lowercase().as_str() {
         "go" => Some("go"),
-        "ts" => Some("typescript"),
+        "ts" | "mts" | "cts" => Some("typescript"),
         "tsx" => Some("tsx"),
         "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
         "c" | "h" => Some("c"),

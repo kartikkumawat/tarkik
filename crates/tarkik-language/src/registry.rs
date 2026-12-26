@@ -1,6 +1,6 @@
 //! Language registry managing language adapters and dispatch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -25,6 +25,7 @@ use crate::supported::SupportedLanguage;
 #[derive(Clone)]
 pub struct LanguageRegistry {
     adapters: Arc<RwLock<HashMap<SupportedLanguage, Arc<dyn LanguageAdapter + Send + Sync>>>>,
+    disabled: Arc<RwLock<HashSet<SupportedLanguage>>>,
     #[cfg(feature = "dynamic-grammars")]
     dynamic_loader: Option<Arc<DynamicGrammarLoader>>,
 }
@@ -34,6 +35,7 @@ impl LanguageRegistry {
     pub fn empty() -> Self {
         Self {
             adapters: Arc::new(RwLock::new(HashMap::new())),
+            disabled: Arc::new(RwLock::new(HashSet::new())),
             #[cfg(feature = "dynamic-grammars")]
             dynamic_loader: None,
         }
@@ -83,6 +85,52 @@ impl LanguageRegistry {
         }
     }
 
+    /// Parses a canonical language name or common alias into a [`SupportedLanguage`].
+    pub fn parse_language_name(name: &str) -> Option<SupportedLanguage> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "python" | "py" | "pyi" | "pyw" => Some(SupportedLanguage::Python),
+            "rust" | "rs" => Some(SupportedLanguage::Rust),
+            "go" | "golang" => Some(SupportedLanguage::Go),
+            "typescript" | "ts" | "mts" | "cts" => Some(SupportedLanguage::TypeScript),
+            "tsx" => Some(SupportedLanguage::Tsx),
+            "javascript" | "js" | "mjs" | "cjs" | "jsx" => Some(SupportedLanguage::JavaScript),
+            "css" => Some(SupportedLanguage::Css),
+            "html" | "htm" => Some(SupportedLanguage::Html),
+            _ => None,
+        }
+    }
+
+    /// Deactivates `language` so it is excluded from resolution and dynamic loading.
+    pub fn disable(&self, language: SupportedLanguage) {
+        if let Ok(mut disabled) = self.disabled.write() {
+            disabled.insert(language);
+        }
+        if let Ok(mut map) = self.adapters.write() {
+            map.remove(&language);
+        }
+    }
+
+    /// Returns `true` if `language` has been deactivated on this registry.
+    pub fn is_disabled(&self, language: SupportedLanguage) -> bool {
+        self.disabled
+            .read()
+            .map(|disabled| disabled.contains(&language))
+            .unwrap_or(false)
+    }
+
+    /// Applies a list of deactivated language names/aliases to this registry.
+    pub fn apply_disabled_names<I, S>(&self, names: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for name in names {
+            if let Some(lang) = Self::parse_language_name(name.as_ref()) {
+                self.disable(lang);
+            }
+        }
+    }
+
     /// Lazily loads a verified dynamic Tree-sitter grammar for `path` if its extension
     /// is not already served by a registered adapter.
     #[cfg(feature = "dynamic-grammars")]
@@ -91,7 +139,7 @@ impl LanguageRegistry {
         path: &Path,
     ) -> LanguageResult<Option<tree_sitter::Language>> {
         if let Some(lang) = SupportedLanguage::from_path(path) {
-            if lang.is_core_bundled() || self.get(lang).is_some() {
+            if self.is_disabled(lang) || lang.is_core_bundled() || self.get(lang).is_some() {
                 return Ok(None);
             }
         }
@@ -129,6 +177,9 @@ impl LanguageRegistry {
     /// grammar when `dynamic-grammars` is configured.
     pub fn get_for_path(&self, path: &Path) -> Option<Arc<dyn LanguageAdapter + Send + Sync>> {
         let lang = SupportedLanguage::from_path(path)?;
+        if self.is_disabled(lang) {
+            return None;
+        }
         if let Some(existing) = self.get(lang) {
             return Some(existing);
         }
@@ -218,5 +269,15 @@ mod tests {
             assert!(registry.is_supported_extension("tsx"));
             assert!(registry.is_supported_extension("js"));
         }
+    }
+
+    #[test]
+    fn test_registry_disable_excludes_language() {
+        let registry = LanguageRegistry::new();
+        assert!(registry.get_for_path(Path::new("app.py")).is_some());
+        registry.disable(SupportedLanguage::Python);
+        assert!(registry.is_disabled(SupportedLanguage::Python));
+        assert!(registry.get_for_path(Path::new("app.py")).is_none());
+        assert!(registry.get_for_path(Path::new("lib.rs")).is_some());
     }
 }

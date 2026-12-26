@@ -156,6 +156,10 @@ enum CliAction {
         yes: bool,
     },
     LangList,
+    LangSetActive {
+        lang: String,
+        active: bool,
+    },
     Update(installer::UpdateOptions),
     DiagnoseTrace {
         trace_path: PathBuf,
@@ -411,11 +415,64 @@ where
                 })?;
                 return Ok(CliAction::LangInstall { lang, version, yes });
             }
+            Some("activate" | "enable") => {
+                let mut lang: Option<String> = None;
+                for arg in iter {
+                    match arg.as_str() {
+                        "-h" | "--help" => return Ok(CliAction::Help),
+                        "-V" => return Ok(CliAction::Version),
+                        _ if arg.starts_with('-') => {
+                            bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                        }
+                        _ => {
+                            if lang.is_some() {
+                                bail!(
+                                    "Unexpected argument '{arg}'. Run 'tarkik --help' for usage."
+                                );
+                            }
+                            lang = Some(arg);
+                        }
+                    }
+                }
+                let lang = lang.ok_or_else(|| {
+                    anyhow::anyhow!("Missing language name. Usage: tarkik lang activate <LANG>")
+                })?;
+                return Ok(CliAction::LangSetActive { lang, active: true });
+            }
+            Some("deactivate" | "disable") => {
+                let mut lang: Option<String> = None;
+                for arg in iter {
+                    match arg.as_str() {
+                        "-h" | "--help" => return Ok(CliAction::Help),
+                        "-V" => return Ok(CliAction::Version),
+                        _ if arg.starts_with('-') => {
+                            bail!("Unknown option '{arg}'. Run 'tarkik --help' for usage.");
+                        }
+                        _ => {
+                            if lang.is_some() {
+                                bail!(
+                                    "Unexpected argument '{arg}'. Run 'tarkik --help' for usage."
+                                );
+                            }
+                            lang = Some(arg);
+                        }
+                    }
+                }
+                let lang = lang.ok_or_else(|| {
+                    anyhow::anyhow!("Missing language name. Usage: tarkik lang deactivate <LANG>")
+                })?;
+                return Ok(CliAction::LangSetActive {
+                    lang,
+                    active: false,
+                });
+            }
             Some("-h" | "--help") => return Ok(CliAction::Help),
             Some(other) => {
-                bail!("Unknown lang subcommand '{other}'. Expected 'install' or 'list'.")
+                bail!("Unknown lang subcommand '{other}'. Expected 'install', 'list', 'activate', or 'deactivate'.")
             }
-            None => bail!("Missing lang subcommand. Expected 'install' or 'list'."),
+            None => bail!(
+                "Missing lang subcommand. Expected 'install', 'list', 'activate', or 'deactivate'."
+            ),
         }
     }
 
@@ -3429,30 +3486,114 @@ fn run_lang_install(lang: &str, version_opt: Option<&str>, yes: bool) -> Result<
             return Ok(());
         }
     }
+    let canonical = installer::normalize_lang_name(lang)?;
     let opts = installer::InstallOptions::default();
-    let installed = installer::install_grammar(&opts, lang, version)?;
+    let installed = installer::install_grammar(&opts, &canonical, version)?;
     println!(
         "Installed grammar '{}' v{} at {}",
-        lang,
+        canonical,
         version,
         installed.display()
     );
+    if canonical == "typescript" {
+        let tsx_installed = installer::install_grammar(&opts, "tsx", version)?;
+        println!(
+            "Installed grammar 'tsx' (companion for .tsx files) v{} at {}",
+            version,
+            tsx_installed.display()
+        );
+    }
+    Ok(())
+}
+
+fn build_configured_registry() -> Arc<LanguageRegistry> {
+    let tarkik_home = installer::resolve_tarkik_home();
+    let loader =
+        tarkik_language::DynamicGrammarLoader::new(tarkik_home.clone(), env!("CARGO_PKG_VERSION"));
+    let registry = Arc::new(LanguageRegistry::with_dynamic_loader(loader));
+    registry.apply_disabled_names(installer::load_disabled_langs(&tarkik_home));
+    registry
+}
+
+fn run_lang_set_active(lang: &str, active: bool) -> Result<()> {
+    let tarkik_home = installer::resolve_tarkik_home();
+    let (canonical, changed) = installer::set_lang_active(&tarkik_home, lang, active)?;
+    let state = if active { "active" } else { "deactivated" };
+    if changed {
+        println!("Language '{canonical}' is now {state}.");
+    } else {
+        println!("Language '{canonical}' is already {state}.");
+    }
+    if canonical == "typescript" {
+        let (_, tsx_changed) = installer::set_lang_active(&tarkik_home, "tsx", active)?;
+        if tsx_changed {
+            println!("Language 'tsx' (companion for .tsx files) is now {state}.");
+        }
+    }
     Ok(())
 }
 
 fn run_lang_list() -> Result<()> {
     let tarkik_home = installer::resolve_tarkik_home();
-    let grammars = installer::list_installed_grammars(&tarkik_home)?;
-    if grammars.is_empty() {
-        println!(
-            "No dynamic grammars installed in {}.",
-            tarkik_home.display()
-        );
-    } else {
-        for (ver, lang, path) in grammars {
-            println!("{ver}\t{lang}\t{}", path.display());
+    let disabled = installer::load_disabled_langs(&tarkik_home);
+    let installed = installer::list_installed_grammars(&tarkik_home)?;
+    let version_dir = format!("v{}", env!("CARGO_PKG_VERSION"));
+
+    let mut installed_map: std::collections::HashMap<String, PathBuf> =
+        std::collections::HashMap::new();
+    for (ver, lang, path) in installed {
+        if ver == version_dir || !installed_map.contains_key(&lang) {
+            installed_map.insert(lang, path);
         }
     }
+
+    let bundled = [
+        ("rust", "bundled"),
+        ("python", "bundled"),
+        ("css", "bundled"),
+        ("html", "bundled"),
+    ];
+    let dynamic = ["typescript", "tsx", "javascript", "go"];
+
+    println!(
+        "{:<13} {:<14} {:<10} LOCATION",
+        "LANGUAGE", "STATUS", "SOURCE"
+    );
+    println!("{}", "-".repeat(72));
+
+    for (lang, source) in bundled {
+        let status = if disabled.contains(lang) {
+            "deactivated"
+        } else {
+            "active"
+        };
+        println!("{lang:<13} {status:<14} {source:<10} built-in");
+    }
+
+    for lang in dynamic {
+        let (status, location) = match installed_map.get(lang) {
+            Some(path) => {
+                let st = if disabled.contains(lang) {
+                    "deactivated"
+                } else {
+                    "active"
+                };
+                (st, path.display().to_string())
+            }
+            None => {
+                let st = if disabled.contains(lang) {
+                    "deactivated"
+                } else {
+                    "not-installed"
+                };
+                (st, format!("run: tarkik lang install {lang} --yes"))
+            }
+        };
+        println!("{lang:<13} {status:<14} {:<10} {location}", "dynamic");
+    }
+
+    println!();
+    println!("Tip: tarkik lang activate <lang> | tarkik lang deactivate <lang>");
     Ok(())
 }
 
@@ -3526,6 +3667,7 @@ fn main() -> Result<()> {
             run_lang_install(&lang, version.as_deref(), yes)
         }
         CliAction::LangList => run_lang_list(),
+        CliAction::LangSetActive { lang, active } => run_lang_set_active(&lang, active),
         CliAction::Update(opts) => installer::run_update(opts),
         CliAction::DiagnoseTrace {
             trace_path,
@@ -3750,7 +3892,7 @@ fn run_pipeline(
         println!("============================================================");
     }
 
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let mut pipeline = SemanticPipeline::new(Arc::clone(&registry));
 
     if impact_target.is_none() && persist_flag {
@@ -5550,6 +5692,34 @@ mod tests {
         assert_eq!(
             parse_args(to_args(&["tarkik", "lang", "list"])).unwrap(),
             CliAction::LangList
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "lang", "activate", "typescript"])).unwrap(),
+            CliAction::LangSetActive {
+                lang: "typescript".to_string(),
+                active: true,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "lang", "enable", "go"])).unwrap(),
+            CliAction::LangSetActive {
+                lang: "go".to_string(),
+                active: true,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "lang", "deactivate", "tsx"])).unwrap(),
+            CliAction::LangSetActive {
+                lang: "tsx".to_string(),
+                active: false,
+            }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "lang", "disable", "python"])).unwrap(),
+            CliAction::LangSetActive {
+                lang: "python".to_string(),
+                active: false,
+            }
         );
 
         assert_eq!(

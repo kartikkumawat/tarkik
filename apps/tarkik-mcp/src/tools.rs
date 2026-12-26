@@ -1562,7 +1562,7 @@ fn file_not_indexed_error(state: &McpState, raw_path: &str) -> CallToolResult {
                 .to_ascii_lowercase();
             let extra_lang_hint = matches!(
                 ext.as_str(),
-                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "go"
+                "ts" | "mts" | "cts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "go"
             );
             if extra_lang_hint && state.registry.get_for_path(&canonical).is_none() {
                 return CallToolResult::error_with_guidance(
