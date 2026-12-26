@@ -1,6 +1,6 @@
 # AI Agent Quickstart (Tarkik MCP)
 
-Connect Cursor, Claude Code, or Windsurf to Tarkik's local MCP server so your assistant fetches precise symbol context, call graphs, and blast-radius impact instead of reading entire source files.
+Connect Cursor, Claude Code, Windsurf, VS Code / GitHub Copilot, Gemini CLI, Cline / Roo Code, Codex CLI, Zed, or custom MCP clients to Tarkik's local MCP server so your assistant fetches precise symbol context, call graphs, and blast-radius impact instead of reading entire source files.
 
 ---
 
@@ -79,6 +79,80 @@ Add an entry to `~/.codeium/windsurf/mcp_config.json`:
 
 Reload MCP servers in Windsurf (**Settings → Cascade → MCP**) to confirm `tarkik` is active.
 
+### VS Code / GitHub Copilot
+
+Add an entry to `.vscode/mcp.json` (workspace) or your user MCP config — note VS Code uses **`"servers"`** and `"type": "stdio"`:
+
+```json
+{
+  "servers": {
+    "tarkik": {
+      "type": "stdio",
+      "command": "tarkik-mcp",
+      "args": ["/path/to/your/repo", "--persist"]
+    }
+  }
+}
+```
+
+### Gemini CLI
+
+Add an entry to `~/.gemini/settings.json` (or `.gemini/settings.json` in the repo):
+
+```json
+{
+  "mcpServers": {
+    "tarkik": {
+      "command": "tarkik-mcp",
+      "args": ["/path/to/your/repo", "--persist"]
+    }
+  }
+}
+```
+
+### Cline / Roo Code
+
+Open **MCP Servers → Configure MCP Servers** in Cline or Roo Code and add:
+
+```json
+{
+  "mcpServers": {
+    "tarkik": {
+      "command": "tarkik-mcp",
+      "args": ["/path/to/your/repo", "--persist"],
+      "disabled": false
+    }
+  }
+}
+```
+
+### OpenAI Codex CLI
+
+Add an entry to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tarkik]
+command = "tarkik-mcp"
+args = ["/path/to/your/repo", "--persist"]
+```
+
+### Zed
+
+Add an entry under `context_servers` in Zed's `settings.json`:
+
+```json
+{
+  "context_servers": {
+    "tarkik": {
+      "command": {
+        "path": "tarkik-mcp",
+        "args": ["/path/to/your/repo", "--persist"]
+      }
+    }
+  }
+}
+```
+
 ### Optional Flags
 
 - `--toolset compact` *(standalone `tarkik-mcp`)*: Reduces the advertised catalog from 13 tools to **3 read-only facade tools** (`tarkik_explore`, `tarkik_expand`, `tarkik_verify`) to save system-prompt tokens.
@@ -132,6 +206,26 @@ Paste this snippet into your repository's `.cursorrules` or `CLAUDE.md`:
 - After edits, run the recommended test command from impact analysis (and `verify_diff` if available).
 ```
 
+### Compact Mode Directives (`--toolset compact`)
+
+If you launch `tarkik-mcp <repo> --persist --toolset compact`, use this smaller directive snippet:
+
+```markdown
+# Tarkik MCP Directives (Compact Mode)
+- Do NOT read entire source files blindly when exploring or locating logic.
+- Step 1 (Overview): Call `tarkik_explore(mode="overview")` once at the start of a task.
+- Step 2 (Discovery): Call `tarkik_explore(mode="search", query="...", limit=5)`.
+- Step 3 (Context): Call `tarkik_expand(mode="symbol", symbol_name="...")` or `tarkik_expand(mode="source", file_path="...", start_line=1, end_line=60)`.
+- Step 4 (Pre-Edit Impact): Call `tarkik_verify(mode="impact", symbol_name="...", max_depth=3)` before modifying code.
+- After edits, run `tarkik_verify(mode="verify_diff")` to check AST security rules and regression tests.
+```
+
+### Custom Stdio MCP Clients (`structuredContent`)
+
+Starting in `v0.2.3`, every successful `tools/call` response includes **both**:
+- `result.content[0].text` — compact JSON string (backwards-compatible with older MCP clients), and
+- `result.structuredContent` — native typed JSON object (no double `JSON.parse` needed in custom Python, Node, or Rust clients).
+
 ---
 
 ## 6. Worked Token-Reduction Example
@@ -167,6 +261,7 @@ Tarkik verifies downloaded release manifests (`SHA256SUMS.txt` + `.sig`) offline
 
 - If you are running a **development build** or pointing at an **unsigned/unreleased** build where the release signing key does not match (or `.sig` is missing), verification intentionally fails to protect you from tampered downloads.
 - **Fix:** Use an official signed release binary, or build from source locally with Cargo instead of running `tarkik update` against an unsigned artifact.
+- **Upgrading from `v0.2.0` to `v0.2.3+`:** The Minisign signing keypair was rotated in `v0.2.3`. Older `v0.2.0` binaries embed the previous public key and intentionally refuse `v0.2.3`'s new signature (`"signature was created with a different key than the one provided"`). Perform a **one-time manual download/replace** from [Releases](https://github.com/kartikkumawat/tarkik/releases/tag/v0.2.3); subsequent updates from `v0.2.3+` will verify automatically.
 
 ### Why did a tool error return `isError: true` instead of JSON-RPC `-32602`?
 Tarkik follows the MCP 2025-11-25 error classification:
