@@ -120,6 +120,75 @@ pub struct ContextBundle {
     pub budget_report: BudgetReport,
     /// Follow-up expansion suggestions for truncated or adjacent symbols.
     pub expansion_suggestions: Vec<String>,
+    /// Stable key of the first unreturned Level 3 symbol when pagination is truncated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_item_key: Option<String>,
+}
+
+/// Revision- and query-bound pagination cursor for `build_context`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextCursor {
+    /// Canonical repository identity digest (hex).
+    pub repo_id: String,
+    /// Repository revision digest (hex) at cursor issuance.
+    pub revision_hash: String,
+    /// Digest (hex) of query and all ordering-affecting parameters.
+    pub query_hash: String,
+    /// Context tier where continuation starts (currently `3` for ranked symbols).
+    pub tier: u8,
+    /// Stable key of the first unreturned item (never a raw array offset).
+    pub next_item_key: String,
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    if !hex.len().is_multiple_of(2) {
+        return Err("Malformed cursor: odd hex length".to_string());
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for chunk in hex.as_bytes().as_chunks::<2>().0 {
+        let s = std::str::from_utf8(chunk)
+            .map_err(|_| "Malformed cursor: non-ASCII hex".to_string())?;
+        let byte = u8::from_str_radix(s, 16)
+            .map_err(|_| "Malformed cursor: invalid hex digit".to_string())?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+/// Encodes a [`ContextCursor`] authenticated with a per-server keyed BLAKE3 MAC.
+pub fn encode_signed_cursor(cursor: &ContextCursor, secret: &[u8; 32]) -> String {
+    let payload = serde_json::to_vec(cursor).unwrap_or_default();
+    let tag = blake3::keyed_hash(secret, &payload);
+    format!("{}.{}", bytes_to_hex(&payload), tag.to_hex())
+}
+
+/// Verifies the keyed BLAKE3 MAC in constant time and decodes a [`ContextCursor`].
+pub fn decode_verified_cursor(token: &str, secret: &[u8; 32]) -> Result<ContextCursor, String> {
+    let (payload_hex, tag_hex) = token
+        .split_once('.')
+        .ok_or_else(|| "Malformed cursor: missing signature separator".to_string())?;
+    let payload = hex_to_bytes(payload_hex)?;
+    let tag_bytes = hex_to_bytes(tag_hex)?;
+    if tag_bytes.len() != 32 {
+        return Err("Malformed cursor: invalid signature length".to_string());
+    }
+    let expected = blake3::keyed_hash(secret, &payload);
+    let mut diff = 0u8;
+    for (&a, &b) in expected.as_bytes().iter().zip(tag_bytes.iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err("Invalid or tampered cursor signature".to_string());
+    }
+    serde_json::from_slice(&payload).map_err(|e| format!("Malformed cursor payload: {e}"))
 }
 
 /// Orchestrates progressive 5-tier context assembly within strict token bounds.
@@ -127,6 +196,7 @@ pub struct ContextBundleBuilder {
     query: String,
     max_tokens: usize,
     max_depth: usize,
+    start_at_key: Option<String>,
 }
 
 impl ContextBundleBuilder {
@@ -137,6 +207,7 @@ impl ContextBundleBuilder {
             query: query.to_string(),
             max_tokens,
             max_depth: 2,
+            start_at_key: None,
         }
     }
 
@@ -144,6 +215,13 @@ impl ContextBundleBuilder {
     #[must_use]
     pub fn with_max_depth(mut self, depth: usize) -> Self {
         self.max_depth = depth.clamp(1, 5);
+        self
+    }
+
+    /// Begins Level 3 emission at the first candidate matching `key` (inclusive).
+    #[must_use]
+    pub fn with_start_at_key(mut self, key: Option<String>) -> Self {
+        self.start_at_key = key;
         self
     }
 
@@ -235,8 +313,22 @@ impl ContextBundleBuilder {
         let mut level3_symbols = Vec::new();
         let mut accepted_symbol_ids = Vec::new();
         let mut included_file_paths = HashSet::new();
+        let mut next_item_key: Option<String> = None;
+        let mut cursor_reached = self.start_at_key.is_none();
+        let mut stopped_early = false;
 
         for candidate in &ranked_candidates {
+            if !cursor_reached {
+                if self.start_at_key.as_deref() == Some(candidate.qualified_name.as_str()) {
+                    cursor_reached = true;
+                } else {
+                    continue;
+                }
+            }
+            if stopped_early {
+                expansion_suggestions.push(format!("symbol:{}", candidate.qualified_name));
+                continue;
+            }
             let sig_str = candidate.signature.as_deref().unwrap_or("");
             let doc_str = candidate.docstring.as_deref().unwrap_or("");
             let sym_repr = format!(
@@ -265,6 +357,10 @@ impl ContextBundleBuilder {
                 accepted_symbol_ids.push(candidate.symbol_id);
                 included_file_paths.insert(candidate.file_path.clone());
             } else {
+                if next_item_key.is_none() {
+                    next_item_key = Some(candidate.qualified_name.clone());
+                }
+                stopped_early = true;
                 expansion_suggestions.push(format!("symbol:{}", candidate.qualified_name));
             }
         }
@@ -430,6 +526,45 @@ impl ContextBundleBuilder {
             level5_evidence,
             budget_report: budget.generate_report(),
             expansion_suggestions,
+            next_item_key,
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn test_signed_cursor_roundtrip_and_tamper_rejection() {
+        let secret = [0x42u8; 32];
+        let other_secret = [0x43u8; 32];
+        let cursor = ContextCursor {
+            repo_id: "repo123".to_string(),
+            revision_hash: "rev456".to_string(),
+            query_hash: "q789".to_string(),
+            tier: 3,
+            next_item_key: "mod::target_fn".to_string(),
+        };
+
+        let token = encode_signed_cursor(&cursor, &secret);
+        let decoded = decode_verified_cursor(&token, &secret).expect("valid cursor");
+        assert_eq!(decoded, cursor);
+
+        // Wrong server secret rejected
+        assert!(decode_verified_cursor(&token, &other_secret).is_err());
+
+        // Tampered payload rejected
+        let (payload_hex, tag_hex) = token.split_once('.').unwrap();
+        let mut tampered_bytes = hex_to_bytes(payload_hex).unwrap();
+        if let Some(pos) = tampered_bytes.iter().position(|&b| b == b'3') {
+            tampered_bytes[pos] = b'4';
+        }
+        let tampered_token = format!("{}.{}", bytes_to_hex(&tampered_bytes), tag_hex);
+        assert!(decode_verified_cursor(&tampered_token, &secret).is_err());
+
+        // Malformed tokens rejected
+        assert!(decode_verified_cursor("no-dot", &secret).is_err());
+        assert!(decode_verified_cursor("aa.bb", &secret).is_err());
     }
 }

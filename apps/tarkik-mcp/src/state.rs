@@ -130,6 +130,8 @@ pub struct McpState {
     pub config_parity: Mutex<ConfigParityIndex>,
     /// Mutex-serialized `.tarkik/audit.jsonl` logger with read-only stderr fallback.
     pub audit: crate::security::AuditLogger,
+    /// Per-server random secret authenticating `build_context` pagination cursors.
+    pub cursor_secret: [u8; 32],
 }
 
 impl McpState {
@@ -270,6 +272,18 @@ impl McpState {
         }
 
         let audit = crate::security::AuditLogger::new(&root);
+        let cursor_secret = {
+            use std::collections::hash_map::RandomState;
+            use std::hash::{BuildHasher, Hasher};
+            let mut hasher = blake3::Hasher::new();
+            for _ in 0..4 {
+                let mut rs = RandomState::new().build_hasher();
+                rs.write_u64(std::process::id() as u64);
+                hasher.update(&rs.finish().to_le_bytes());
+            }
+            hasher.update(root.display().to_string().as_bytes());
+            *hasher.finalize().as_bytes()
+        };
 
         Ok(Self {
             root_path: root,
@@ -287,6 +301,7 @@ impl McpState {
             policy,
             config_parity,
             audit,
+            cursor_secret,
         })
     }
 }

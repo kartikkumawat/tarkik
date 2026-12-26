@@ -134,6 +134,28 @@ impl CallToolResult {
             is_error: Some(true),
         }
     }
+
+    /// Creates an error tool result with structured recovery guidance while preserving
+    /// `isError: true` and `content[0].text` for backwards-compatible MCP clients.
+    pub fn error_with_guidance(
+        message: impl Into<String>,
+        recoverable: bool,
+        suggested_fix: Option<&str>,
+        retry_after_ms: Option<u64>,
+    ) -> Self {
+        let msg = message.into();
+        let structured = serde_json::json!({
+            "error": msg,
+            "recoverable": recoverable,
+            "suggested_fix": suggested_fix,
+            "retry_after_ms": retry_after_ms,
+        });
+        Self {
+            content: vec![ContentItem::Text { text: msg }],
+            structured_content: Some(structured),
+            is_error: Some(true),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -197,5 +219,23 @@ mod tests {
         assert_eq!(err_val["isError"], true);
         assert!(err_val.get("structuredContent").is_none());
         assert_eq!(err_val["content"][0]["text"], "boom");
+
+        // Guided error preserves isError: true and content[0].text with structured recovery hints
+        let guided = CallToolResult::error_with_guidance(
+            "lock busy",
+            true,
+            Some("Retry after a short delay"),
+            Some(100),
+        );
+        let gval = serde_json::to_value(&guided).expect("to_value guided");
+        assert_eq!(gval["isError"], true);
+        assert_eq!(gval["content"][0]["text"], "lock busy");
+        assert_eq!(gval["structuredContent"]["error"], "lock busy");
+        assert_eq!(gval["structuredContent"]["recoverable"], true);
+        assert_eq!(
+            gval["structuredContent"]["suggested_fix"],
+            "Retry after a short delay"
+        );
+        assert_eq!(gval["structuredContent"]["retry_after_ms"], 100);
     }
 }

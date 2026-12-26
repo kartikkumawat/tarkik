@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use tarkik_context::{
-    pack_context_ppr, rank_graph_ppr, validate_session_id, CacheMode, CoChangeEdge,
-    ContextBundleBuilder, PprRankConfig,
+    decode_verified_cursor, encode_signed_cursor, pack_context_ppr, rank_graph_ppr,
+    validate_session_id, CacheMode, CoChangeEdge, ContextBundleBuilder, ContextCursor,
+    PprRankConfig,
 };
 use tarkik_graph::TraversalHop;
 use tarkik_impact::ImpactAnalyzer;
@@ -215,6 +216,11 @@ pub fn list_tools_with_options(allow_writes: bool) -> Vec<ToolDefinition> {
                         "minimum": 1,
                         "maximum": 4,
                         "description": "Call graph depth for context retrieval (default: 2, max: 4)"
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional signed pagination cursor returned as budget.next_cursor on truncated responses"
                     }
                 },
                 "required": ["query"],
@@ -1035,7 +1041,12 @@ fn dispatch_compact_tool(state: &McpState, name: &str, args: &Value) -> Result<C
 pub fn call_tool(state: &McpState, name: &str, arguments: &Value) -> Result<CallToolResult> {
     if let Err(msg) = validate_tool_arguments(name, state.allow_writes, state.toolset, arguments) {
         state.audit.log_tool_call(name, false, Some(&msg));
-        return Ok(CallToolResult::error(msg));
+        return Ok(CallToolResult::error_with_guidance(
+            msg,
+            true,
+            Some("Check the tool's inputSchema and retry with valid argument types and bounds."),
+            None,
+        ));
     }
 
     let result = match state.toolset {
@@ -1921,8 +1932,71 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         }
     }
 
+    let cursor_token = args.get("cursor").and_then(|v| v.as_str());
+    let repo_id = blake3::hash(state.root_path.display().to_string().as_bytes())
+        .to_hex()
+        .to_string();
+    let revision_hash = {
+        let mut pairs: Vec<(&str, &str)> = state
+            .summary
+            .files
+            .iter()
+            .map(|f| (f.relative_path.as_str(), f.revision.as_str()))
+            .collect();
+        pairs.sort_unstable();
+        let mut h = blake3::Hasher::new();
+        for (p, r) in pairs {
+            h.update(p.as_bytes());
+            h.update(b"\0");
+            h.update(r.as_bytes());
+            h.update(b"\n");
+        }
+        h.finalize().to_hex().to_string()
+    };
+    let query_hash = {
+        let mut h = blake3::Hasher::new();
+        h.update(query_str.as_bytes());
+        h.update(b"\0");
+        h.update(&max_depth.to_le_bytes());
+        h.finalize().to_hex().to_string()
+    };
+    let start_at_key = if let Some(tok) = cursor_token {
+        let decoded = match decode_verified_cursor(tok, &state.cursor_secret) {
+            Ok(c) => c,
+            Err(err) => {
+                return Ok(CallToolResult::error_with_guidance(
+                    format!("Invalid cursor: {err}"),
+                    true,
+                    Some("Call build_context without cursor to start a fresh pagination sequence."),
+                    None,
+                ));
+            }
+        };
+        if decoded.repo_id != repo_id || decoded.revision_hash != revision_hash {
+            return Ok(CallToolResult::error_with_guidance(
+                "Repository changed since cursor was issued; call build_context without cursor to restart.",
+                true,
+                Some("Call build_context with the same query and no cursor."),
+                None,
+            ));
+        }
+        if decoded.query_hash != query_hash {
+            return Ok(CallToolResult::error_with_guidance(
+                "Cursor does not match the requested query parameters.",
+                true,
+                Some("Pass the same query and max_depth, or omit cursor to restart."),
+                None,
+            ));
+        }
+        Some(decoded.next_item_key)
+    } else {
+        None
+    };
+
     let seed_ids: Vec<tarkik_core::SymbolId> = search_results.iter().map(|r| r.symbol_id).collect();
-    let builder = ContextBundleBuilder::new(query_str, max_tokens).with_max_depth(max_depth);
+    let builder = ContextBundleBuilder::new(query_str, max_tokens)
+        .with_max_depth(max_depth)
+        .with_start_at_key(start_at_key);
     let mut bundle = builder.build_from_hits(
         search_results,
         &state.graph,
@@ -2021,13 +2095,32 @@ fn handle_build_context(state: &McpState, args: &Value) -> Result<CallToolResult
         None
     };
 
+    let next_cursor = if bundle.budget_report.is_truncated {
+        bundle.next_item_key.as_deref().map(|key| {
+            encode_signed_cursor(
+                &ContextCursor {
+                    repo_id: repo_id.clone(),
+                    revision_hash: revision_hash.clone(),
+                    query_hash: query_hash.clone(),
+                    tier: 3,
+                    next_item_key: key.to_string(),
+                },
+                &state.cursor_secret,
+            )
+        })
+    } else {
+        None
+    };
+
     let mut output = json!({
         "query": bundle.query,
         "budget": {
             "max_tokens": bundle.budget_report.max_tokens,
+            "estimated_tokens": bundle.budget_report.tokens_used,
             "estimated_tokens_used": bundle.budget_report.tokens_used,
             "tokens_remaining": bundle.budget_report.tokens_remaining,
             "is_truncated": bundle.budget_report.is_truncated,
+            "next_cursor": next_cursor,
             "tier_breakdown": {
                 "level1": bundle.budget_report.level1_tokens,
                 "level2": bundle.budget_report.level2_tokens,
@@ -2531,5 +2624,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_build_context_cursor_validation_and_error_guidance() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("alpha.py"),
+            "def alpha_one(x: int) -> int:\n    return x + 1\n\ndef alpha_two(x: int) -> int:\n    return x + 2\n",
+        )
+        .expect("write py");
+        let state = McpState::initialize(tmp.path(), None).expect("init state");
+
+        // Invalid schema input returns recoverable guidance metadata
+        let bad = call_tool(&state, "search_symbols", &json!({})).expect("call");
+        assert_eq!(bad.is_error, Some(true));
+        let sc = bad.structured_content.as_ref().expect("guidance");
+        assert_eq!(sc["recoverable"], true);
+        assert!(sc["suggested_fix"].is_string());
+
+        // Tampered cursor rejected cleanly
+        let tampered = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "alpha", "max_tokens": 200, "cursor": "deadbeef.0000" }),
+        )
+        .expect("call tampered");
+        assert_eq!(tampered.is_error, Some(true));
+        assert_eq!(
+            tampered.structured_content.as_ref().unwrap()["recoverable"],
+            true
+        );
+
+        // Fresh build_context exposes estimated_tokens and next_cursor key
+        let ok = call_tool(
+            &state,
+            "build_context",
+            &json!({ "query": "alpha", "max_tokens": 200 }),
+        )
+        .expect("call ok");
+        assert!(ok.is_error.is_none());
+        let val = ok.structured_content.expect("structured");
+        assert!(val["budget"]["estimated_tokens"].is_u64());
+        assert_eq!(
+            val["budget"]["estimated_tokens"],
+            val["budget"]["estimated_tokens_used"]
+        );
+        assert!(val["budget"].get("next_cursor").is_some());
     }
 }

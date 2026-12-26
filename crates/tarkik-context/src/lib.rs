@@ -14,7 +14,10 @@ pub mod schema;
 pub mod search_index;
 pub mod token_budget;
 
-pub use builder::{ContextBundle, ContextBundleBuilder};
+pub use builder::{
+    decode_verified_cursor, encode_signed_cursor, ContextBundle, ContextBundleBuilder,
+    ContextCursor,
+};
 pub use error::{ContextError, ContextResult};
 pub use ppr_pack::{
     load_session_ledger, pack_context_ppr, rank_graph_ppr, rank_subgraph_ppr, short_line_hash,

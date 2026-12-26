@@ -139,6 +139,10 @@ enum CliAction {
         persist: bool,
         storage_quota_mb: Option<u64>,
         allow_writes: bool,
+        emit_cursorrules: bool,
+        emit_claude_md: bool,
+        force: bool,
+        compact: bool,
     },
     PluginInstall {
         name: String,
@@ -228,12 +232,40 @@ where
         let mut persist = false;
         let mut storage_quota_mb: Option<u64> = None;
         let mut allow_writes = false;
+        let mut emit_cursorrules = false;
+        let mut emit_claude_md = false;
+        let mut force = false;
+        let mut compact = false;
         while let Some(arg) = iter.next() {
             match arg.as_str() {
                 "-h" | "--help" => return Ok(CliAction::Help),
                 "-V" | "--version" => return Ok(CliAction::Version),
                 "--persist" => persist = true,
                 "--allow-writes" => allow_writes = true,
+                "--emit-cursorrules" => emit_cursorrules = true,
+                "--emit-claude-md" => emit_claude_md = true,
+                "--force" => force = true,
+                "--toolset" => {
+                    let raw = take_flag_value("--toolset", None, &mut iter)?;
+                    match raw.as_str() {
+                        "compact" => compact = true,
+                        "legacy" => compact = false,
+                        other => {
+                            bail!("Invalid --toolset '{other}'. Expected 'legacy' or 'compact'.")
+                        }
+                    }
+                }
+                _ if arg.starts_with("--toolset=") => {
+                    let val = arg.strip_prefix("--toolset=").unwrap_or("");
+                    let raw = take_flag_value("--toolset", Some(val), &mut iter)?;
+                    match raw.as_str() {
+                        "compact" => compact = true,
+                        "legacy" => compact = false,
+                        other => {
+                            bail!("Invalid --toolset '{other}'. Expected 'legacy' or 'compact'.")
+                        }
+                    }
+                }
                 "--profile" => {}
                 "--storage-quota-mb" => {
                     let raw = take_flag_value("--storage-quota-mb", None, &mut iter)?;
@@ -272,6 +304,10 @@ where
             persist,
             storage_quota_mb,
             allow_writes,
+            emit_cursorrules,
+            emit_claude_md,
+            force,
+            compact,
         });
     }
 
@@ -3199,25 +3235,134 @@ fn dispatch_plugin(plugin: &str, forwarded_args: &[String], auto_yes: bool) -> R
     }
 }
 
-fn run_mcp(
+fn render_agent_directives(compact: bool) -> &'static str {
+    if compact {
+        "# Tarkik MCP Directives (Compact Mode)\n\
+- Do NOT read entire source files blindly when exploring or locating logic.\n\
+- Step 1 (Overview): Call `tarkik_explore(mode=\"overview\")` once at the start of a task.\n\
+- Step 2 (Discovery): Call `tarkik_explore(mode=\"search\", query=\"...\", limit=5)`.\n\
+- Step 3 (Context): Call `tarkik_expand(mode=\"symbol\", symbol_name=\"...\")` or `tarkik_expand(mode=\"source\", file_path=\"...\", start_line=1, end_line=60)`.\n\
+- Step 4 (Pre-Edit Impact): Call `tarkik_verify(mode=\"impact\", symbol_name=\"...\", max_depth=3)` before modifying code.\n\
+- After edits, run `tarkik_verify(mode=\"verify_diff\")` to check AST security rules and regression tests.\n"
+    } else {
+        "# Tarkik MCP Directives\n\
+- Do NOT read entire source files blindly when exploring or locating logic.\n\
+- Step 1 (Overview): Call `get_project_overview` once at the start of a task.\n\
+- Step 2 (Discovery): Call `search_symbols` with `limit: 5` and explicit `kind` when known.\n\
+- Step 3 (Context): Call `get_function_context` for signatures, callers, and callees; use `get_source_code` only with explicit `start_line` and `end_line`.\n\
+- Step 4 (Pre-Edit Impact): ALWAYS call `analyze_change_impact` (with `max_depth: 3`) before modifying a symbol or file.\n\
+- When assembling broader context, use `build_context` with `max_tokens: 2000` and `max_depth: 2`.\n\
+- After edits, run the recommended test command from impact analysis (and `verify_diff` if available).\n"
+    }
+}
+
+fn write_agent_config_atomic(
+    root: &Path,
+    filename: &str,
+    content: &str,
+    force: bool,
+) -> Result<PathBuf> {
+    let canonical_root = root
+        .canonicalize()
+        .context("Failed to canonicalize repository root")?;
+    let dest = canonical_root.join(filename);
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() {
+            bail!(
+                "Refusing to write '{}' because destination is a symlink (possible path escape).",
+                dest.display()
+            );
+        }
+        if !force {
+            bail!(
+                "'{}' already exists. Pass --force to overwrite it.",
+                dest.display()
+            );
+        }
+    }
+    let tmp = canonical_root.join(format!(".{filename}.tarkik.tmp.{}", std::process::id()));
+    let write_res = (|| -> Result<()> {
+        let mut f = fs::File::create(&tmp)
+            .with_context(|| format!("Failed to create temp file '{}'", tmp.display()))?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &dest).with_context(|| {
+            format!(
+                "Failed to atomically replace '{}' from '{}'",
+                dest.display(),
+                tmp.display()
+            )
+        })?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res?;
+    Ok(dest)
+}
+
+fn emit_agent_config_files(
+    target_dir_opt: Option<PathBuf>,
+    emit_cursorrules: bool,
+    emit_claude_md: bool,
+    force: bool,
+    compact: bool,
+) -> Result<()> {
+    let target_dir = resolve_target_dir(target_dir_opt)?;
+    let content = render_agent_directives(compact);
+    if emit_cursorrules {
+        let p = write_agent_config_atomic(&target_dir, ".cursorrules", content, force)?;
+        println!("Emitted {}", p.display());
+    }
+    if emit_claude_md {
+        let p = write_agent_config_atomic(&target_dir, "CLAUDE.md", content, force)?;
+        println!("Emitted {}", p.display());
+    }
+    Ok(())
+}
+
+struct McpCommandOptions {
     target_dir_opt: Option<PathBuf>,
     persist_flag: bool,
     storage_quota_mb: Option<u64>,
     allow_writes: bool,
-) -> Result<()> {
-    let target_dir = resolve_target_dir(target_dir_opt)?;
-    let persist_path = if persist_flag {
+    emit_cursorrules: bool,
+    emit_claude_md: bool,
+    force: bool,
+    compact: bool,
+}
+
+fn run_mcp(opts: McpCommandOptions) -> Result<()> {
+    if opts.emit_cursorrules || opts.emit_claude_md {
+        return emit_agent_config_files(
+            opts.target_dir_opt,
+            opts.emit_cursorrules,
+            opts.emit_claude_md,
+            opts.force,
+            opts.compact,
+        );
+    }
+    let target_dir = resolve_target_dir(opts.target_dir_opt)?;
+    let persist_path = if opts.persist_flag {
         Some(target_dir.join(".tarkik").join("tarkik.db"))
     } else {
         None
     };
+    let toolset = if opts.compact {
+        tarkik_mcp::McpToolset::Compact
+    } else {
+        tarkik_mcp::McpToolset::Legacy
+    };
     let state = tarkik_mcp::McpState::initialize_with_options(
         &target_dir,
         persist_path.as_deref(),
-        storage_quota_mb,
-        allow_writes,
+        opts.storage_quota_mb,
+        opts.allow_writes,
     )
-    .context("Failed to initialize Tarkik MCP state")?;
+    .context("Failed to initialize Tarkik MCP state")?
+    .with_toolset(toolset);
     reclaim_mimalloc_pages();
 
     let server = tarkik_mcp::McpServer::new(Arc::new(state));
@@ -3348,7 +3493,20 @@ fn main() -> Result<()> {
             persist,
             storage_quota_mb,
             allow_writes,
-        } => run_mcp(target_dir, persist, storage_quota_mb, allow_writes),
+            emit_cursorrules,
+            emit_claude_md,
+            force,
+            compact,
+        } => run_mcp(McpCommandOptions {
+            target_dir_opt: target_dir,
+            persist_flag: persist,
+            storage_quota_mb,
+            allow_writes,
+            emit_cursorrules,
+            emit_claude_md,
+            force,
+            compact,
+        }),
         CliAction::PluginInstall { name, version, yes } => {
             run_plugin_install(&name, version.as_deref(), yes)
         }
@@ -5290,8 +5448,29 @@ mod tests {
                 persist: true,
                 storage_quota_mb: Some(128),
                 allow_writes: true,
+                emit_cursorrules: false,
+                emit_claude_md: false,
+                force: false,
+                compact: false,
             }
         );
+
+        let dir = tempfile::tempdir().unwrap();
+        emit_agent_config_files(Some(dir.path().to_path_buf()), true, true, false, false)
+            .expect("emit both files");
+        assert!(dir.path().join(".cursorrules").exists());
+        assert!(dir.path().join("CLAUDE.md").exists());
+        // No-clobber without --force
+        assert!(
+            emit_agent_config_files(Some(dir.path().to_path_buf()), true, false, false, true)
+                .is_err()
+        );
+        // Overwrite with --force succeeds atomically and switches to compact template
+        emit_agent_config_files(Some(dir.path().to_path_buf()), true, false, true, true)
+            .expect("overwrite with --force");
+        let updated = std::fs::read_to_string(dir.path().join(".cursorrules")).unwrap();
+        assert!(updated.contains("tarkik_explore"));
+        assert!(!updated.contains("get_project_overview"));
 
         assert_eq!(
             parse_args(to_args(&["tarkik", "scip", "--yes", "--out", "index.scip"])).unwrap(),
