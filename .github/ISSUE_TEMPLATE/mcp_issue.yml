@@ -1,0 +1,68 @@
+name: MCP Protocol / Tool Issue
+description: Report a bug with tarkik-mcp stdio transport, JSON-RPC errors, schema validation, or tool output.
+title: "[MCP]: "
+labels: ["bug", "mcp"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [AI Agent Quick-Start FAQ](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/ai_agent_quickstart.md) first.
+        Note per **MCP 2025-11-25**: unknown tools and malformed `tools/call` envelopes return JSON-RPC `-32602`, while input-schema validation and execution failures return `CallToolResult.isError = true`.
+
+  - type: input
+    id: version
+    attributes:
+      label: tarkik-mcp Version
+      placeholder: "tarkik-mcp 0.2.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: MCP Client / Transport
+      options:
+        - Cursor
+        - Claude Code
+        - Windsurf
+        - Custom stdio client (Python / Node / Rust)
+        - Windows PowerShell pipe
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: toolset
+    attributes:
+      label: Active Toolset & Mode
+      options:
+        - Legacy read-only (default, 13 tools)
+        - Legacy with writes (--allow-writes, 14 tools)
+        - Compact read-only (--toolset compact, 3 tools)
+        - Compact with writes (--toolset compact --allow-writes, 4 tools)
+    validations:
+      required: true
+
+  - type: input
+    id: tool_name
+    attributes:
+      label: Tool Name / JSON-RPC Method
+      placeholder: "e.g. initialize, search_symbols, tarkik_expand"
+    validations:
+      required: true
+
+  - type: textarea
+    id: request_response
+    attributes:
+      label: JSON-RPC Request & Response
+      description: Paste the exact request sent and response received (plus any stderr output).
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true

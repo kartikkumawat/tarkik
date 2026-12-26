@@ -1,0 +1,90 @@
+name: Bug Report
+description: Report a crash, incorrect result, or broken CLI/updater/explorer behavior.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in **Tarkik Engine**!
+        Please include `tarkik --version` (or `tarkik --build-info`) so we can reproduce accurately.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of Tarkik is affected?
+      options:
+        - CLI (`tarkik`)
+        - Self-updater / installer (`tarkik update`)
+        - Persistence / SQLite WAL (`--persist`)
+        - Impact / Audit / Flow / Guardrails
+        - Explorer Web UI (`tarkik ui`)
+        - Python SDK (`tarkik`)
+        - Extra language adapter / plugin (SCIP, Go, TS/JS, etc.)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Tarkik Version / Build Info
+      description: Output of `tarkik --version` or `tarkik --build-info`
+      placeholder: "v0.2.3 (git_sha: ...)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows (x86_64)
+        - Linux (x86_64)
+        - macOS (arm64 / Apple Silicon)
+        - macOS (x86_64 / Intel)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands and minimal fixture/repo details to reproduce the issue.
+      placeholder: |
+        1. Run `tarkik ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      placeholder: |
+        **Expected:**
+        ...
+
+        **Actual:**
+        ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Output
+      description: Paste relevant terminal output or stderr logs (redact any secrets or private paths).
+      render: text
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I tested with the latest release or checked existing issues.
+          required: true
+        - label: I removed any tokens, passwords, or sensitive data from the logs.
+          required: true

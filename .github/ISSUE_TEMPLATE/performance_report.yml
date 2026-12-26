@@ -1,0 +1,52 @@
+name: Performance / Throughput Report
+description: Report slow scanning, high memory/RSS usage, or WAL persistence latency.
+title: "[Perf]: "
+labels: ["performance"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Tarkik Version
+      placeholder: "v0.2.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run Mode
+      options:
+        - First scan with --persist (cold WAL)
+        - Repeat scan with --persist (incremental)
+        - In-memory scan (no --persist)
+        - MCP server startup / tool call
+        - Release binary vs debug binary
+    validations:
+      required: true
+
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment & Repo Size
+      placeholder: |
+        - OS / CPU / RAM:
+        - Disk type (NVMe / SSD / HDD):
+        - Files / source files / LOC:
+        - Languages:
+    validations:
+      required: true
+
+  - type: textarea
+    id: measurements
+    attributes:
+      label: Observed Measurements
+      description: Include elapsed time, lines/sec, or peak RSS from `tarkik` output.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Context
+      description: Any command flags used (e.g., `--storage-quota-mb`, `--profile`) or comparison numbers.

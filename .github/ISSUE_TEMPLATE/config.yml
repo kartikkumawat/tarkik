@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Capabilities Overview
+    url: https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/capabilities.md
+    about: Plain-language guide to Tarkik CLI, MCP, Explorer UI, audit, impact, and plugins.
+  - name: AI Agent Quick-Start Guide
+    url: https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/ai_agent_quickstart.md
+    about: Setup instructions for Cursor, Claude Code, and Windsurf, plus MCP troubleshooting FAQ.
+  - name: Releases & Downloads
+    url: https://github.com/kartikkumawat/tarkik/releases
+    about: Download the latest signed release binaries before filing a bug report.
