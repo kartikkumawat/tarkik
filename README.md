@@ -471,6 +471,32 @@ RECOMMENDED TEST COMMAND:
 
 ---
 
+## Frequently Asked Questions (FAQ)
+
+### What is Tarkik?
+Tarkik is a fast, local-first Rust code intelligence engine, knowledge graph, and **Model Context Protocol (MCP)** server built for AI coding agents and engineering teams. It parses source code with Tree-sitter into a revision-aware call graph with BM25 search, change impact analysis, static audit rules, and an interactive browser explorer.
+
+### How does Tarkik reduce LLM token usage?
+Instead of reading whole files into an AI agent's context window, Tarkik serves **5-tier progressive context** (Project → Module → Symbol → Relationships → Evidence). Typical agent context drops from **75,000+ tokens to under 1,200 tokens** (up to **98.5% token reduction**).
+
+### Do I need Rust or Cargo to install Tarkik?
+**No.** Standalone pre-built binaries (`tarkik` / `tarkik.exe` and `tarkik-mcp` / `tarkik-mcp.exe`) and Python wheels are published on [GitHub Releases](https://github.com/kartikkumawat/tarkik/releases/latest) with Ed25519 Minisign signatures. Windows binaries are CRT-static with no external DLL dependencies.
+
+### Which languages and file extensions are supported?
+**Bundled offline:** Python (`.py`, `.pyi`, `.pyw`), Rust (`.rs`), CSS (`.css`), and HTML (`.html`, `.htm`).  
+**Optional signed dynamic grammars (loaded by both CLI and MCP):** TypeScript (`.ts`, `.d.ts`, `.mts`, `.d.mts`, `.cts`, `.d.cts`, `.tsx`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), and Go (`.go`). Run `tarkik lang install typescript --yes` to install both TypeScript and companion TSX automatically. See the full [Supported Languages & Extensions guide](docs/guides/supported_languages.md).
+
+### How do I connect Tarkik to Cursor, Claude Code, Windsurf, or VS Code Copilot?
+Point your MCP client at `tarkik mcp . --persist` (or standalone `tarkik-mcp . --persist`). Copy-paste configs for Cursor, Claude Code, Windsurf, VS Code Copilot, Gemini CLI, Cline/Roo Code, Codex CLI, and Zed are in the [AI Agent Quickstart](docs/guides/ai_agent_quickstart.md).
+
+### Is Tarkik offline and private? Does it read `.env` or `node_modules`?
+**Yes — 100% local and offline** with zero telemetry. Tarkik automatically skips `.env`, `.env.*`, private keys (`*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`), `node_modules`, `.venv`, `target`, `dist`, `build`, and `.gitignore` entries.
+
+### Machine-Readable Summary for AI Engines (`llms.txt`)
+AI search engines, answer engines, and autonomous agents can consume the structured overview at [`llms.txt`](llms.txt).
+
+---
+
 ## License
 
 Licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE) or http://www.apache.org/licenses/LICENSE-2.0).

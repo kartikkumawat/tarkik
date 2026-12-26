@@ -1,0 +1,55 @@
+# Tarkik (तार्किक)
+
+> Fast, offline-first Rust code intelligence, knowledge graph, and Model Context Protocol (MCP) server for AI coding agents (Cursor, Claude Code, Windsurf, VS Code Copilot, Gemini CLI, Cline/Roo Code, Codex CLI, Zed).
+
+Tarkik parses repositories into an authoritative, revision-aware, incremental knowledge graph using Tree-sitter, BLAKE3, Tantivy BM25 search, SQLite WAL + Zstandard snapshots, and static control/data-flow analysis (CFG/DFG). It replaces brute-force full-file reading with 5-tier progressive context retrieval, reducing LLM token consumption by up to 98.5% (75,000+ tokens down to under 1,200 tokens).
+
+## Key Facts
+- **License:** Apache-2.0
+- **Repository:** https://github.com/kartikkumawat/tarkik
+- **Releases:** https://github.com/kartikkumawat/tarkik/releases/latest
+- **Author:** Kartik Kumawat
+- **Prerequisites:** None for standalone binaries (Rust/Cargo is not required). Windows binaries are CRT-static.
+- **Privacy / Offline:** 100% local and offline. Zero telemetry, zero cloud uploads. Secrets (`.env`, `.env.*`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `id_rsa*`, `id_ed25519*`) are excluded by default.
+- **Supply-Chain Security:** Optional plugins and language grammars are verified with Ed25519 Minisign signatures and SHA-256 checksums before installation or dynamic loading.
+- **Performance:** 214,709 lines/sec PGO release throughput; < 1 ms Tantivy BM25 symbol search; 7.5 ms transitive change impact across 20k+ LOC; < 0.5 ms incremental dirty-subtree updates.
+
+## Supported Languages & Extensions
+- **Bundled (offline, always available):**
+  - Python (`.py`, `.pyi`, `.pyw`)
+  - Rust (`.rs`)
+  - CSS (`.css`)
+  - HTML (`.html`, `.htm`)
+- **Optional Dynamic Grammars (Minisign-verified, lazy-loaded by both CLI and MCP server):**
+  - TypeScript (`.ts`, `.d.ts`, `.mts`, `.d.mts`, `.cts`, `.d.cts`, `.tsx`) — `tarkik lang install typescript --yes` auto-installs companion `tsx`
+  - JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) — `tarkik lang install javascript --yes`
+  - Go (`.go`) — `tarkik lang install go --yes`
+- **Language Activation:** `tarkik lang list`, `tarkik lang activate <lang>`, `tarkik lang deactivate <lang>` (aliases: `enable` / `disable`). Deactivation persists across updates in `<tarkik_home>/disabled_langs.txt` without deleting grammar files.
+
+## Quick Commands
+- Scan repository: `tarkik .` (or `tarkik . --persist` for SQLite WAL + Zstandard history)
+- Static audit (12 optimization rules): `tarkik audit .`
+- Change impact & test slice: `tarkik impact <symbol> .`
+- Interactive Explorer UI: `tarkik ui .` (interchangeable alias: `tarkik explorer .`)
+- Install Explorer UI: `tarkik plugin install ui --yes` (or `explorer`)
+- Embedded MCP server (stdio): `tarkik mcp . --persist`
+- Self-update (core + installed add-ons): `tarkik update --yes`
+
+## MCP Integration (AI Coding Agents)
+Tarkik exposes a standard JSON-RPC 2.0 MCP server via `tarkik mcp . --persist` or standalone `tarkik-mcp . --persist`.
+- Recommended workflow for agents:
+  1. Overview: `get_project_overview` (compact: `tarkik_explore(mode="overview")`)
+  2. Search: `search_symbols` with `limit: 5` (compact: `tarkik_explore(mode="search")`)
+  3. Context: `get_function_context` / `get_file_context` / ranged `get_source_code` (compact: `tarkik_expand`)
+  4. Pre-edit safety: `analyze_change_impact` before edits; `verify_diff` after edits (compact: `tarkik_verify`)
+
+## Documentation
+- [README](https://github.com/kartikkumawat/tarkik/blob/main/README.md): Overview, install, add-ons, and uninstall instructions.
+- [Supported Languages & Extensions](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/supported_languages.md): Full language/extension matrix, default exclusions (`node_modules`, `.venv`, secrets), and issue link to request more.
+- [AI Agent Quickstart](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/ai_agent_quickstart.md): Copy-paste MCP setup for Cursor, Claude Code, Windsurf, VS Code Copilot, Gemini CLI, Cline/Roo Code, Codex CLI, and Zed.
+- [Capabilities Overview](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/capabilities.md): Plain-language tour of every CLI command.
+- [Standalone Executable Guide](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/standalone_executable_guide.md): Zero-Cargo installation, air-gapped usage, and uninstall steps.
+- [CLI Usage Guide](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/cli_usage_guide.md): Full CLI flags and workflows.
+- [Explorer UI Guide](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/explorer_ui_guide.md): Interactive workflow and schema explorer.
+- [Python SDK Guide](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/python_integration_guide.md): Python 3.10–3.14 free-threaded (PEP 703) bindings.
+- [Request a Language or Feature](https://github.com/kartikkumawat/tarkik/issues/new?template=feature_request.yml): GitHub feature request form.
