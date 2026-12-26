@@ -77,7 +77,7 @@ Confirm:
 ## 4. Pre-Release & CI Checklist
 
 1. **Sync with `origin/main`:** Never force-reset local `main` or overwrite uncommitted work; create a dedicated branch when local and remote diverge.
-2. **Version bump:** Update both `Cargo.toml` (`[workspace.package].version`) and `crates/tarkik-python/pyproject.toml` (`[project].version`) together (and keep `Cargo.lock` consistent).
+2. **Version bump:** Update **all three** version files together: `Cargo.toml` (`[workspace.package].version` — covers all Rust crates and plugins), root `pyproject.toml` (`[project].version` — used by `maturin` for wheels/sdist), and `crates/tarkik-python/pyproject.toml` (`[project].version`), keeping `Cargo.lock` consistent.
 3. **Run matching tests (including E2E):** When changing MCP error codes or validation behavior, update `tests/e2e/tests/tier2_boundary_corner_cases.rs` in the **same PR**—do not ship only unit tests.
 4. **Local gates:**
    ```powershell
