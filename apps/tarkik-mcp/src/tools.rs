@@ -1638,10 +1638,14 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
                     .get_node(c.target)
                     .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
                     .unwrap_or_else(|| format!("sym#{}", c.target.as_u64()));
+                let (fp, line, loc) = symbol_declaration_location(state, c.target);
                 json!({
                     "symbol_id": c.target.as_u64(),
                     "name": callee_name,
                     "relationship": c.relationship.as_str(),
+                    "file_path": fp,
+                    "line": line,
+                    "location": loc,
                 })
             })
             .collect();
@@ -1746,6 +1750,45 @@ fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolRes
     }
 }
 
+fn symbol_declaration_location(
+    state: &McpState,
+    symbol_id: tarkik_core::SymbolId,
+) -> (Option<String>, Option<u32>, Option<String>) {
+    let file_id = state
+        .pipeline
+        .symbol_table()
+        .get(symbol_id)
+        .map(|r| r.file_id)
+        .or_else(|| state.graph.get_node(symbol_id).map(|n| n.file_id));
+    let line = state
+        .pipeline
+        .symbol_table()
+        .get(symbol_id)
+        .map(|r| r.span.start.line)
+        .filter(|&l| l > 0)
+        .or_else(|| {
+            state
+                .graph
+                .get_node(symbol_id)
+                .map(|n| n.span.start.line)
+                .filter(|&l| l > 0)
+        });
+    let file_path = file_id.and_then(|fid| {
+        state
+            .summary
+            .files
+            .iter()
+            .find(|f| f.semantic.file_id == fid)
+            .map(|f| f.relative_path.clone())
+    });
+    let location = match (&file_path, line) {
+        (Some(p), Some(l)) => Some(format!("{p}:{l}")),
+        (Some(p), None) => Some(p.clone()),
+        _ => None,
+    };
+    (file_path, line, location)
+}
+
 fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
     let symbol_name = args
         .get("symbol_name")
@@ -1783,6 +1826,7 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
                 .get_node(hop.symbol_id)
                 .and_then(|n| interner.resolve(n.name).map(|s| s.to_string()))
                 .unwrap_or_else(|| format!("sym#{}", hop.symbol_id.as_u64()));
+            let (fp, line, loc) = symbol_declaration_location(state, hop.symbol_id);
             hops_data.push(json!({
                 "direction": dir_label,
                 "symbol_id": hop.symbol_id.as_u64(),
@@ -1790,6 +1834,9 @@ fn handle_call_graph(state: &McpState, args: &Value) -> Result<CallToolResult> {
                 "depth": hop.depth,
                 "relationship": hop.relationship.as_str(),
                 "confidence": hop.confidence.as_str(),
+                "file_path": fp,
+                "line": line,
+                "location": loc,
             }));
         }
     };

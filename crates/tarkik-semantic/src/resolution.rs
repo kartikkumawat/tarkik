@@ -154,7 +154,13 @@ impl<'a> ReferenceResolver<'a> {
     ) {
         let candidates = index.candidates_for_name(reference.name);
         if candidates.is_empty() {
-            reference.confidence = Confidence::Unresolved;
+            if let Some((sym_id, conf)) =
+                resolve_qualified_name(reference.name, index, imports, interner)
+            {
+                reference.resolve(sym_id, conf);
+            } else {
+                reference.confidence = Confidence::Unresolved;
+            }
             return;
         }
 
@@ -326,6 +332,76 @@ where
     None
 }
 
+/// Precision-first qualified-name resolution (`Type::method`, `mod.fn`, `alias.fn`).
+///
+/// Follows Principle 5 strictly: promotes ONLY when a single unambiguous in-repo
+/// target matches; ambiguous or external targets stay `Unresolved`.
+fn resolve_qualified_name(
+    ref_name_id: StringId,
+    index: &SymbolNameIndex,
+    imports: &[ImportInfo],
+    interner: &tarkik_core::StringInterner,
+) -> Option<(SymbolId, Confidence)> {
+    let raw = interner.resolve_cow(ref_name_id)?;
+    if !raw.contains("::") && !raw.contains('.') {
+        return None;
+    }
+    let normalized = raw.replace('.', "::");
+    let segments: Vec<&str> = normalized.split("::").filter(|s| !s.is_empty()).collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let tail = *segments.last()?;
+    let tail_id = interner.lookup(tail)?;
+    let candidates = index.candidates_for_name(tail_id);
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // Build alias-expanded candidate suffix if the leading segment matches an explicit import alias.
+    let head = segments[0];
+    let rest = segments[1..].join("::");
+    let mut alias_normalized: Option<String> = None;
+    for imp in imports {
+        if imp.alias.as_deref() == Some(head) {
+            let expanded_mod = imp.module_path.replace('.', "::");
+            alias_normalized = Some(format!("{expanded_mod}::{rest}"));
+            break;
+        }
+    }
+
+    let suffix_with_sep = format!("::{normalized}");
+    let mut alias_matches: SmallVec<[SymbolId; 2]> = SmallVec::new();
+    let mut exact_matches: SmallVec<[SymbolId; 2]> = SmallVec::new();
+
+    for c in candidates {
+        let Some(qname) = interner.resolve_cow(c.qualified_name) else {
+            continue;
+        };
+        let qnorm = qname.replace('.', "::");
+        if let Some(ref aliased) = alias_normalized {
+            let alias_suffix = format!("::{aliased}");
+            if qnorm == *aliased || qnorm.ends_with(&alias_suffix) {
+                alias_matches.push(c.symbol_id);
+            }
+        }
+        if qnorm == normalized || qnorm.ends_with(&suffix_with_sep) {
+            exact_matches.push(c.symbol_id);
+        }
+    }
+
+    if alias_matches.len() == 1 {
+        return Some((alias_matches[0], Confidence::Confirmed));
+    }
+    if alias_matches.len() > 1 {
+        return None;
+    }
+    if exact_matches.len() == 1 {
+        return Some((exact_matches[0], Confidence::Confirmed));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +485,134 @@ mod tests {
 
         assert!(!reference.is_resolved());
         assert_eq!(reference.confidence, Confidence::Unresolved);
+    }
+
+    #[test]
+    fn test_qualified_name_alias_and_ambiguity_safeguards() {
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let root_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 1000));
+        let scope_tree = ScopeTree::new(root_span);
+
+        let fn_name = interner.intern("save_snapshot");
+        let q_storage = interner.intern("StorageEngine::save_snapshot");
+        let q_mod_a = interner.intern("pkg::mod_a::save_snapshot");
+        let q_dup_1 = interner.intern("dup::run");
+        let q_dup_2 = interner.intern("dup::run");
+        let run_name = interner.intern("run");
+
+        let s_storage = table.next_symbol_id();
+        table.insert(SymbolRecord {
+            id: s_storage,
+            name: fn_name,
+            qualified_name: q_storage,
+            kind: SymbolKind::Method,
+            visibility: Visibility::Public,
+            file_id: FileId::new(2),
+            scope_id: scope_tree.root(),
+            span: root_span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        let s_mod_a = table.next_symbol_id();
+        table.insert(SymbolRecord {
+            id: s_mod_a,
+            name: fn_name,
+            qualified_name: q_mod_a,
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            file_id: FileId::new(3),
+            scope_id: scope_tree.root(),
+            span: root_span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        for (fid, qid) in [(4u32, q_dup_1), (5u32, q_dup_2)] {
+            let sid = table.next_symbol_id();
+            table.insert(SymbolRecord {
+                id: sid,
+                name: run_name,
+                qualified_name: qid,
+                kind: SymbolKind::Function,
+                visibility: Visibility::Public,
+                file_id: FileId::new(fid),
+                scope_id: scope_tree.root(),
+                span: root_span,
+                confidence: Confidence::Confirmed,
+                is_async: false,
+                signature: None,
+                docstring: None,
+            });
+        }
+
+        let name_index = table.build_name_index();
+        let resolver = ReferenceResolver::with_index(&table, &name_index);
+
+        // 1. Rust qualified path resolves unambiguously -> Confirmed
+        let ref_qname = interner.intern("StorageEngine::save_snapshot");
+        let mut r1 = Reference::unresolved(
+            1,
+            ref_qname,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        resolver.resolve_reference(&mut r1, &scope_tree, &[], &interner);
+        assert_eq!(r1.resolved_symbol, Some(s_storage));
+        assert_eq!(r1.confidence, Confidence::Confirmed);
+
+        // 2. Python import alias resolves unambiguously -> Confirmed
+        let alias_ref = interner.intern("ma.save_snapshot");
+        let imports = vec![ImportInfo {
+            module_path: "pkg.mod_a".to_string(),
+            alias: Some("ma".to_string()),
+            imported_symbols: SmallVec::new(),
+            is_glob: false,
+        }];
+        let mut r2 = Reference::unresolved(
+            2,
+            alias_ref,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        resolver.resolve_reference(&mut r2, &scope_tree, &imports, &interner);
+        assert_eq!(r2.resolved_symbol, Some(s_mod_a));
+        assert_eq!(r2.confidence, Confidence::Confirmed);
+
+        // 3. Ambiguous qualified name stays Unresolved (Principle 5)
+        let dup_ref = interner.intern("dup::run");
+        let mut r3 = Reference::unresolved(
+            3,
+            dup_ref,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        resolver.resolve_reference(&mut r3, &scope_tree, &[], &interner);
+        assert!(!r3.is_resolved());
+        assert_eq!(r3.confidence, Confidence::Unresolved);
+
+        // 4. External stdlib qualified path stays Unresolved
+        let ext_ref = interner.intern("std::fs::read");
+        let mut r4 = Reference::unresolved(
+            4,
+            ext_ref,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        resolver.resolve_reference(&mut r4, &scope_tree, &[], &interner);
+        assert!(!r4.is_resolved());
+        assert_eq!(r4.confidence, Confidence::Unresolved);
     }
 
     #[test]
