@@ -308,8 +308,8 @@ fn test_mcp_t1_05_tool_catalog_discovery() {
     let tools = resp["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        13,
-        "Must expose 13 read-only/control-plane tools by default"
+        16,
+        "Must expose 16 read-only/control-plane tools by default"
     );
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(tool_names.contains(&"get_project_overview"));
