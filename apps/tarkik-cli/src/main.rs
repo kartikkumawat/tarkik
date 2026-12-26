@@ -455,7 +455,7 @@ where
         }));
     }
 
-    if iter.peek().map(String::as_str) == Some("ui") {
+    if matches!(iter.peek().map(String::as_str), Some("ui" | "explorer")) {
         let _ = iter.next();
         let mut target_dir: Option<PathBuf> = None;
         let mut root_file: Option<String> = None;
@@ -3384,12 +3384,23 @@ fn run_plugin_install(name: &str, version_opt: Option<&str>, yes: bool) -> Resul
     }
     let opts = installer::InstallOptions::default();
     let installed = installer::install_plugin(&opts, name, version)?;
-    println!(
-        "Installed plugin '{}' v{} at {}",
-        name,
-        version,
-        installed.display()
-    );
+    let canonical = installer::normalize_plugin_name(name);
+    if canonical != name {
+        println!(
+            "Installed plugin '{}' (alias for '{}') v{} at {}",
+            name,
+            canonical,
+            version,
+            installed.display()
+        );
+    } else {
+        println!(
+            "Installed plugin '{}' v{} at {}",
+            name,
+            version,
+            installed.display()
+        );
+    }
     Ok(())
 }
 
@@ -5123,6 +5134,10 @@ mod tests {
                 export_md: None,
                 full_project: false,
             }
+        );
+        assert_eq!(
+            parse_args(to_args(&["tarkik", "explorer"])).unwrap(),
+            parse_args(to_args(&["tarkik", "ui"])).unwrap()
         );
 
         assert_eq!(

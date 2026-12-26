@@ -3085,7 +3085,7 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "tarkik-analyzer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3113,7 +3113,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3150,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-context"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3172,7 +3172,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "crossbeam-utils",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-explorer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-filesystem"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "bumpalo",
@@ -3263,8 +3263,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "tarkik-grammar-go"
+version = "0.3.1"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-go",
+]
+
+[[package]]
+name = "tarkik-grammar-javascript"
+version = "0.3.1"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-javascript",
+]
+
+[[package]]
+name = "tarkik-grammar-tsx"
+version = "0.3.1"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "tarkik-grammar-typescript"
+version = "0.3.1"
+dependencies = [
+ "tree-sitter",
+ "tree-sitter-typescript",
+]
+
+[[package]]
 name = "tarkik-graph"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytemuck",
  "foldhash 0.1.5",
@@ -3285,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-impact"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "parking_lot",
@@ -3307,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-incremental"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3335,7 +3367,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-language"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libloading",
  "smallvec",
@@ -3355,7 +3387,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3390,7 +3422,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-parser"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bumpalo",
  "crossbeam-channel",
@@ -3410,7 +3442,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-python"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3435,7 +3467,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-scip"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3451,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-semantic"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bumpalo",
  "crossbeam-channel",
@@ -3474,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "tarkik-storage"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "bytemuck",

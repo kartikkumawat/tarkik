@@ -1,0 +1,17 @@
+[package]
+name = "tarkik-grammar-javascript"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dynamic Tree-sitter JavaScript grammar plugin (cdylib) for Tarkik Engine"
+
+[lib]
+name = "tree_sitter_javascript"
+crate-type = ["cdylib"]
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-javascript.workspace = true

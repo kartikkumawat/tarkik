@@ -215,9 +215,24 @@ pub fn resolve_latest_release_url() -> String {
     DEFAULT_LATEST_RELEASE_URL.to_string()
 }
 
-/// Returns the platform-specific plugin binary filename (e.g. `tarkik-ui.exe` on Windows).
+/// Maps user-facing plugin aliases to their canonical release artifact name.
+///
+/// Release archives are published as `tarkik-explorer-v{version}-{target}.{zip,tar.gz}`,
+/// so `"ui"` resolves to `"explorer"`.
+pub fn normalize_plugin_name(plugin: &str) -> &str {
+    match plugin {
+        "ui" => "explorer",
+        other => other,
+    }
+}
+
+/// Returns the platform-specific plugin binary filename (e.g. `tarkik-explorer.exe` on Windows).
 pub fn plugin_binary_filename(plugin: &str) -> String {
-    format!("tarkik-{plugin}{}", std::env::consts::EXE_SUFFIX)
+    format!(
+        "tarkik-{}{}",
+        normalize_plugin_name(plugin),
+        std::env::consts::EXE_SUFFIX
+    )
 }
 
 /// Returns the platform-specific dynamic grammar filename (e.g. `tree_sitter_go.dll`).
@@ -869,12 +884,13 @@ pub fn download_and_install_artifact(
     Ok(final_dest.to_path_buf())
 }
 
-/// Installs a plugin (`ui`, `scip`, `trace`) for the specified version.
+/// Installs a plugin (`explorer` / alias `ui`, `scip`, `trace`) for the specified version.
 pub fn install_plugin(opts: &InstallOptions, plugin: &str, version: &str) -> Result<PathBuf> {
-    let stem = format!("tarkik-{plugin}");
+    let canonical = normalize_plugin_name(plugin);
+    let stem = format!("tarkik-{canonical}");
     let archive_name = archive_filename(&stem, version);
-    let inner_filename = plugin_binary_filename(plugin);
-    let dest = plugin_install_path(&opts.tarkik_home, version, plugin);
+    let inner_filename = plugin_binary_filename(canonical);
+    let dest = plugin_install_path(&opts.tarkik_home, version, canonical);
     download_and_install_artifact(opts, version, &archive_name, &inner_filename, &dest, true)
 }
 
@@ -1586,7 +1602,7 @@ mod tests {
             &Version::new(0, 1, 0),
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("pre-stage plugin 'ui'"));
+        assert!(format!("{err:#}").contains("pre-stage plugin 'explorer'"));
         assert_eq!(fs::read(&fake_exe).unwrap(), b"original-exe");
         let _ = fail_handle.join();
     }
@@ -1771,5 +1787,22 @@ mod tests {
         );
         assert!(!tmp.path().join("manifests").join("v0.2.0").exists());
         let _ = handle.join();
+    }
+
+    #[test]
+    fn test_ui_plugin_alias_resolves_to_explorer() {
+        assert_eq!(normalize_plugin_name("ui"), "explorer");
+        assert_eq!(normalize_plugin_name("explorer"), "explorer");
+        assert_eq!(normalize_plugin_name("scip"), "scip");
+
+        let expected_bin = format!("tarkik-explorer{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(plugin_binary_filename("ui"), expected_bin);
+        assert_eq!(plugin_binary_filename("explorer"), expected_bin);
+
+        let home = Path::new("home");
+        assert_eq!(
+            plugin_install_path(home, "0.3.0", "ui"),
+            plugin_install_path(home, "0.3.0", "explorer")
+        );
     }
 }

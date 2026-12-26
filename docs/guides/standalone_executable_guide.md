@@ -1,7 +1,7 @@
 # Tarkik Standalone Executable & Zero-Dependency Guide
 
 **Standalone Core Binary:** `tarkik` (CLI, embedded sync `tarkik mcp`, offline analysis engine)  
-**Optional On-Demand Add-Ons:** `tarkik-explorer` (`tarkik ui`), `scip`, `trace`, and dynamic Tree-sitter grammars (`go`, `java`, `typescript`, `javascript`, `cpp`, `csharp`)  
+**Optional On-Demand Add-Ons:** `tarkik-explorer` (`tarkik ui` / `tarkik explorer`), `tarkik-scip`, and dynamic Tree-sitter grammars (`typescript`, `tsx`, `javascript`, `go`)  
 **Supported Platforms:** Linux (`x86_64`, `aarch64`), macOS (`Apple Silicon`, `Intel`), Windows (`x86_64` CRT-static)  
 **Prerequisites:** **NONE** (No Cargo, No Rust toolchain, No Python, No Node.js, No external C/C++ runtimes)
 
@@ -17,8 +17,8 @@
   - **Embedded MCP Server (`tarkik mcp`):** Synchronous stdio JSON-RPC server (zero Tokio/HTTP runtime overhead).
   - **Cryptographic Hashing & Search:** BLAKE3 hasher, Tantivy BM25 search, SQLite WAL + Zstandard L7 snapshots, and 12 static audit rules.
 - **Optional Add-Ons (Downloaded On-Demand, Ed25519-Verified):**
-  - **Explorer Web UI (`tarkik-explorer` via `tarkik ui` or `tarkik plugin install ui`):** Opens existing `.tarkik/tarkik.db` read-only (`PRAGMA query_only = ON`) by default or in-memory on unscanned repos (`--persist` opts into SQLite writes).
-  - **Extra Grammars (`tarkik lang install <lang>`):** Lazy-loaded per extension only when needed, and SHA-256 verified against locally cached Minisign-signed manifests (`manifests/v{ver}/`).
+  - **Explorer Web UI (`tarkik-explorer` via `tarkik ui`, `tarkik explorer`, `tarkik plugin install ui --yes`, or `tarkik plugin install explorer --yes`):** Opens existing `.tarkik/tarkik.db` read-only (`PRAGMA query_only = ON`) by default or in-memory on unscanned repos (`--persist` opts into SQLite writes). `"ui"` and `"explorer"` are interchangeable aliases.
+  - **Extra Grammars (`tarkik lang install <lang> --yes` for `typescript`, `tsx`, `javascript`, `go`):** Lazy-loaded per extension only when needed, and SHA-256 verified against locally cached Minisign-signed manifests (`manifests/v{ver}/`).
 
 ```
                       +------------------------------------------+
@@ -89,7 +89,7 @@ Run the automated installer in PowerShell:
 This script copies `tarkik.exe` and `tarkik-mcp.exe` to `%LOCALAPPDATA%\Programs\tarkik\bin` and automatically adds the directory to your User `PATH`.
 
 #### Manual Placement
-1. Download `tarkik-v0.1.0-x86_64-pc-windows-msvc.zip` from GitHub Releases.
+1. Download `tarkik-v0.3.1-x86_64-pc-windows-msvc.zip` from GitHub Releases.
 2. Extract the archive. The executables are statically linked against the MSVC C Runtime (`+crt-static`), meaning no `VCRUNTIME140.dll` or Visual C++ Redistributable installation is required.
 3. Move `tarkik.exe` and `tarkik-mcp.exe` to any folder on your `PATH` (e.g. `C:\Windows\System32` or `C:\tools\tarkik`).
 4. Verify in Command Prompt or PowerShell:
@@ -354,7 +354,40 @@ Tarkik requires **no internet access** to operate:
 
 ---
 
-## 8. Related Resources & Build Documentation
+## 8. Uninstalling Tarkik
+
+### Windows (PowerShell)
+```powershell
+# 1. Remove installed binaries (if installed via install_local.ps1)
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\tarkik"
+
+# 2. Remove downloaded plugins, dynamic grammars, and signed manifests (optional)
+Remove-Item -Recurse -Force "$env:USERPROFILE\.tarkik"
+
+# 3. Remove a repository's local index database (optional, run inside the repo)
+Remove-Item -Recurse -Force ".tarkik"
+```
+
+### Linux & macOS
+```bash
+# 1. Remove installed binaries
+rm -f ~/.local/bin/tarkik ~/.local/bin/tarkik-mcp
+
+# 2. Remove downloaded plugins, dynamic grammars, and signed manifests (optional)
+rm -rf ~/.tarkik
+
+# 3. Remove a repository's local index database (optional, run inside the repo)
+rm -rf .tarkik
+```
+
+### Python Wheel
+```bash
+pip uninstall tarkik
+```
+
+---
+
+## 9. Related Resources & Build Documentation
 
 - [**Build, Cross-Platform & CI/CD Pipeline Guide**](build_and_cross_platform_guide.md): In-depth guide on compiling for Windows, Linux, and macOS, building Python wheels (`.whl`), and understanding GitHub Actions CI/CD workflows.
 - [**CLI Developer & Operator Guide**](cli_usage_guide.md): Command flags, persistent WAL database operations, and live terminal usage.

@@ -39,9 +39,9 @@ End users, QA engineers, and AI coding assistants run **Tarkik** directly via st
 
 | Component | Delivery | What Is Included / Required |
 | :--- | :--- | :--- |
-| **Core Binary (`tarkik` / `tarkik.exe`)** | **Required (Always Bundled, Offline)** | Repository scan (`tarkik .`), `audit`, `impact`, `tarkik mcp` (sync stdio MCP server), SQLite WAL + Zstandard, Tantivy BM25 search, and bundled **Rust & Python** grammars. |
-| **Optional Plugins (`ui`, `scip`, `trace`)** | **Optional (On-Demand, Minisign-Verified)** | `tarkik-explorer` browser UI (`tarkik ui` or `tarkik plugin install ui --yes`), `scip`, and `trace`. Downloaded only when invoked and verified against Ed25519-signed `SHA256SUMS.txt`. |
-| **Extra Language Grammars** | **Optional (On-Demand, Lazy-Loaded)** | Dynamic Tree-sitter grammars (`go`, `java`, `typescript`, `javascript`, `cpp`, `csharp`) via `tarkik lang install <lang>`. Never loaded until a matching file extension is scanned. |
+| **Core Binary (`tarkik` / `tarkik.exe`)** | **Required (Always Bundled, Offline)** | Repository scan (`tarkik .`), `audit`, `impact`, `tarkik mcp` (sync stdio MCP server), SQLite WAL + Zstandard, Tantivy BM25 search, and bundled **Rust, Python, CSS & HTML** grammars. |
+| **Explorer UI Plugin (`explorer` / alias `ui`)** | **Optional (On-Demand, Minisign-Verified)** | Interactive browser UI (`tarkik ui` or `tarkik explorer`; `tarkik plugin install ui --yes` or `tarkik plugin install explorer --yes` both install the same `tarkik-explorer` binary). |
+| **Extra Language Grammars** | **Optional (On-Demand, Lazy-Loaded)** | Dynamic Tree-sitter grammars (**`typescript`**, **`tsx`**, **`javascript`**, **`go`**) via `tarkik lang install <lang> --yes`. Verified with Ed25519 + SHA-256 and never loaded until a matching file extension is scanned. |
 
 #### Managing Add-Ons & Self-Updating (`tarkik update`)
 ```bash
@@ -51,15 +51,48 @@ tarkik update --check
 # Upgrade core binary and any installed plugins/grammars atomically
 tarkik update --yes
 
-# Install optional explorer UI or extra language grammars explicitly
-tarkik plugin install ui --yes
+# Install optional explorer UI ('ui' and 'explorer' are interchangeable aliases)
+tarkik plugin install ui --yes          # same as: tarkik plugin install explorer --yes
 tarkik plugin list
+
+# Install optional dynamic Tree-sitter language grammars
+tarkik lang install typescript --yes
+tarkik lang install tsx --yes
+tarkik lang install javascript --yes
 tarkik lang install go --yes
 tarkik lang list
+
+# Launch Explorer UI (both commands work identically)
+tarkik ui . --root-file src/main.rs
+tarkik explorer . --root-file src/main.rs
 
 # Start the embedded synchronous MCP server directly from the core binary
 tarkik mcp . --persist
 ```
+
+#### Uninstall Tarkik
+- **Windows (PowerShell):**
+  ```powershell
+  # Remove installed binaries (if installed via install_local.ps1)
+  Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\tarkik"
+  # Remove cached plugins, grammars, and signed manifests (optional)
+  Remove-Item -Recurse -Force "$env:USERPROFILE\.tarkik"
+  # Remove a repository's local index (optional, run inside the repo)
+  Remove-Item -Recurse -Force ".tarkik"
+  ```
+- **Linux & macOS:**
+  ```bash
+  # Remove installed binaries
+  rm -f ~/.local/bin/tarkik ~/.local/bin/tarkik-mcp
+  # Remove cached plugins, grammars, and signed manifests (optional)
+  rm -rf ~/.tarkik
+  # Remove a repository's local index (optional, run inside the repo)
+  rm -rf .tarkik
+  ```
+- **Python SDK:**
+  ```bash
+  pip uninstall tarkik
+  ```
 
 ### 1. Linux & macOS (`x86_64`, `aarch64` / Apple Silicon)
 
@@ -105,11 +138,12 @@ Windows binaries embed the C runtime (`+crt-static`) with zero external DLL depe
 
 Install native Python bindings directly via `pip` without needing Rust or Maturin:
 ```bash
+# Download from GitHub Releases (https://github.com/kartikkumawat/tarkik/releases) or install a local wheel:
 # Linux
-pip install dist/tarkik-0.1.0-cp313-cp313-manylinux_2_34_x86_64.whl
+pip install dist/tarkik-0.3.1-cp313-cp313-manylinux_2_34_x86_64.whl
 
 # Windows
-pip install dist\tarkik-0.1.0-cp313-cp313-win_amd64.whl
+pip install dist\tarkik-0.3.1-cp313-cp313-win_amd64.whl
 ```
 
 For complete standalone deployment options, environment variables, and Docker/CI examples, see the [**Standalone Executable & Zero-Dependency Guide**](docs/guides/standalone_executable_guide.md).
