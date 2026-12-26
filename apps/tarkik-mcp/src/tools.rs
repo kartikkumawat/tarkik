@@ -1423,14 +1423,12 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
 
     match found {
         Some(f) => {
-            let canonical = match validate_workspace_path(
-                &state.root_path,
-                &f.relative_path,
-                AccessMode::Read,
-            ) {
-                Ok(p) => p,
-                Err(e) => return Ok(CallToolResult::error(format!("Invalid path: {e}"))),
-            };
+            let canonical =
+                match validate_workspace_path(&state.root_path, &f.relative_path, AccessMode::Read)
+                {
+                    Ok(p) => p,
+                    Err(e) => return Ok(CallToolResult::error(format!("Invalid path: {e}"))),
+                };
             let interner = state.pipeline.interner();
             let symbols: Vec<Value> = f.semantic.symbols.iter().filter_map(|s| {
                 state.pipeline.symbol_table().get(s.id).map(|rec| {
@@ -1550,11 +1548,50 @@ fn handle_file_context(state: &McpState, args: &Value) -> Result<CallToolResult>
                 "untrusted_source": untrusted_source,
             }))?)
         }
-        None => Ok(CallToolResult::error(format!(
-            "File '{}' not found in analyzed repository. Use search_symbols or get_project_overview to check analyzed paths.",
-            file_path
-        ))),
+        None => Ok(file_not_indexed_error(state, file_path)),
     }
+}
+
+fn file_not_indexed_error(state: &McpState, raw_path: &str) -> CallToolResult {
+    if let Ok(canonical) = validate_workspace_path(&state.root_path, raw_path, AccessMode::Read) {
+        if canonical.is_file() {
+            let ext = canonical
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
+            let extra_lang_hint = matches!(
+                ext.as_str(),
+                "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "go"
+            );
+            if extra_lang_hint && state.registry.get_for_path(&canonical).is_none() {
+                return CallToolResult::error_with_guidance(
+                    format!(
+                        "File '{raw_path}' exists on disk, but no AST grammar is loaded for '.{ext}'. Build with --features bundled-extra-langs or install the grammar plugin; use get_source_code or grep_source to inspect it directly."
+                    ),
+                    true,
+                    Some("Use get_source_code or grep_source to inspect this file, or rebuild/install with the matching language grammar."),
+                    None,
+                );
+            }
+            return CallToolResult::error_with_guidance(
+                format!(
+                    "File '{raw_path}' exists on disk but is not in the AST-indexed repository (unsupported or skipped file type '.{ext}'). Use get_source_code or grep_source to inspect it directly."
+                ),
+                true,
+                Some("Use get_source_code or grep_source for raw text inspection."),
+                None,
+            );
+        }
+    }
+    CallToolResult::error_with_guidance(
+        format!(
+            "File '{raw_path}' not found in analyzed repository. Use search_symbols or get_project_overview to check analyzed paths."
+        ),
+        true,
+        Some("Use search_symbols or get_project_overview to check analyzed paths."),
+        None,
+    )
 }
 
 fn handle_function_context(state: &McpState, args: &Value) -> Result<CallToolResult> {
@@ -2766,12 +2803,7 @@ fn handle_summarize_file(state: &McpState, args: &Value) -> Result<CallToolResul
         .iter()
         .find(|f| f.relative_path.replace('\\', "/") == raw_path)
     else {
-        return Ok(CallToolResult::error_with_guidance(
-            format!("File '{raw_path}' not found in analyzed repository."),
-            true,
-            Some("Use get_project_overview or search_symbols to check analyzed file paths."),
-            None,
-        ));
+        return Ok(file_not_indexed_error(state, &raw_path));
     };
 
     let interner = state.pipeline.interner();
@@ -3414,5 +3446,48 @@ mod tests {
         let rejected =
             call_tool(&state, "batch_calls", &json!({ "calls": too_many })).expect("too many");
         assert_eq!(rejected.is_error, Some(true));
+    }
+
+    #[test]
+    fn test_file_not_indexed_distinguishes_missing_grammar_from_missing_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            tmp.path().join("Component.tsx"),
+            "export function App() { return <div>नमस्ते</div>; }\n",
+        )
+        .expect("write tsx");
+        let state = McpState::initialize(tmp.path(), None).expect("init");
+
+        // Truly missing file
+        let missing = call_tool(
+            &state,
+            "get_file_context",
+            &json!({ "file_path": "does_not_exist.py" }),
+        )
+        .expect("missing");
+        assert_eq!(missing.is_error, Some(true));
+        let missing_txt = missing.structured_content.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(missing_txt.contains("not found in analyzed repository"));
+
+        // Existing .tsx file (when bundled-extra-langs is disabled, explains missing grammar clearly)
+        #[cfg(not(feature = "bundled-extra-langs"))]
+        {
+            let tsx_res = call_tool(
+                &state,
+                "get_file_context",
+                &json!({ "file_path": "Component.tsx" }),
+            )
+            .expect("tsx file_context");
+            assert_eq!(tsx_res.is_error, Some(true));
+            let txt = tsx_res.structured_content.unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(txt.contains("exists on disk"));
+            assert!(txt.contains("bundled-extra-langs"));
+        }
     }
 }
