@@ -11,7 +11,73 @@ use std::time::{Duration, Instant};
 use tarkik_core::SymbolId;
 use tarkik_graph::{detect_cycles, GraphBuilder, TarkikGraph};
 use tarkik_impact::ControlPlanePolicy;
-use tarkik_language::LanguageRegistry;
+use tarkik_language::{DynamicGrammarLoader, LanguageRegistry};
+
+fn resolve_tarkik_home() -> PathBuf {
+    if let Ok(custom) = std::env::var("TARKIK_HOME") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("tarkik");
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join("AppData")
+                    .join("Local")
+                    .join("tarkik");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            let trimmed = xdg.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("tarkik");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join(".local")
+                    .join("share")
+                    .join("tarkik");
+            }
+        }
+    }
+    PathBuf::from(".tarkik-home")
+}
+
+fn load_disabled_langs(tarkik_home: &Path) -> Vec<String> {
+    let Ok(contents) = std::fs::read_to_string(tarkik_home.join("disabled_langs.txt")) else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+fn build_configured_registry() -> Arc<LanguageRegistry> {
+    let tarkik_home = resolve_tarkik_home();
+    let loader = DynamicGrammarLoader::new(tarkik_home.clone(), env!("CARGO_PKG_VERSION"));
+    let registry = Arc::new(LanguageRegistry::with_dynamic_loader(loader));
+    registry.apply_disabled_names(load_disabled_langs(&tarkik_home));
+    registry
+}
 use tarkik_semantic::{
     is_config_manifest_path, ConfigParityIndex, SemanticIngestionSummary, SemanticPipeline,
 };
@@ -292,7 +358,7 @@ impl McpState {
             .as_ref()
             .canonicalize()
             .context("Failed to canonicalize repository root")?;
-        let registry = Arc::new(LanguageRegistry::new());
+        let registry = build_configured_registry();
         let mut pipeline = SemanticPipeline::new(Arc::clone(&registry));
 
         // Phases 1-3: Streaming Ingestion, Parsing & Semantic Resolution

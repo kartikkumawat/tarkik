@@ -1145,6 +1145,10 @@ fn discover_installed_addon_names(
         }
     }
 
+    if grammars.contains("typescript") {
+        grammars.insert("tsx".to_string());
+    }
+
     let mut p_vec: Vec<String> = plugins.into_iter().collect();
     let mut g_vec: Vec<String> = grammars.into_iter().collect();
     p_vec.sort();
@@ -1904,5 +1908,18 @@ mod tests {
         assert!(!disabled_langs_path(tmp.path()).exists());
 
         assert!(set_lang_active(tmp.path(), "unknownlang", false).is_err());
+    }
+
+    #[test]
+    fn test_discover_addons_includes_tsx_companion_for_typescript() {
+        let tmp = tempdir().expect("tempdir");
+        let ts_dir = tmp
+            .path()
+            .join("grammars")
+            .join("v0.3.1")
+            .join("typescript");
+        fs::create_dir_all(&ts_dir).unwrap();
+        let (_plugins, grammars) = discover_installed_addon_names(tmp.path(), "0.3.1").unwrap();
+        assert_eq!(grammars, vec!["tsx".to_string(), "typescript".to_string()]);
     }
 }

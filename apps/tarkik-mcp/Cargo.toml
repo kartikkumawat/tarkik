@@ -11,7 +11,7 @@ description = "Model Context Protocol (MCP) server for Tarkik Engine AI pair-pro
 [dependencies]
 tarkik-core.workspace = true
 tarkik-filesystem.workspace = true
-tarkik-language.workspace = true
+tarkik-language = { workspace = true, features = ["dynamic-grammars"] }
 tarkik-parser.workspace = true
 tarkik-semantic.workspace = true
 tarkik-graph.workspace = true

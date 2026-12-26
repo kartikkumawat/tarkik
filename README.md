@@ -146,10 +146,10 @@ Install native Python bindings directly via `pip` without needing Rust or Maturi
 ```bash
 # Download from GitHub Releases (https://github.com/kartikkumawat/tarkik/releases) or install a local wheel:
 # Linux
-pip install dist/tarkik-0.3.2-cp313-cp313-manylinux_2_34_x86_64.whl
+pip install dist/tarkik-0.3.3-cp313-cp313-manylinux_2_34_x86_64.whl
 
 # Windows
-pip install dist\tarkik-0.3.2-cp313-cp313-win_amd64.whl
+pip install dist\tarkik-0.3.3-cp313-cp313-win_amd64.whl
 ```
 
 For complete standalone deployment options, environment variables, and Docker/CI examples, see the [**Standalone Executable & Zero-Dependency Guide**](docs/guides/standalone_executable_guide.md).

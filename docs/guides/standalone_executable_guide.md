@@ -89,7 +89,7 @@ Run the automated installer in PowerShell:
 This script copies `tarkik.exe` and `tarkik-mcp.exe` to `%LOCALAPPDATA%\Programs\tarkik\bin` and automatically adds the directory to your User `PATH`.
 
 #### Manual Placement
-1. Download `tarkik-v0.3.2-x86_64-pc-windows-msvc.zip` from GitHub Releases.
+1. Download `tarkik-v0.3.3-x86_64-pc-windows-msvc.zip` from GitHub Releases.
 2. Extract the archive. The executables are statically linked against the MSVC C Runtime (`+crt-static`), meaning no `VCRUNTIME140.dll` or Visual C++ Redistributable installation is required.
 3. Move `tarkik.exe` and `tarkik-mcp.exe` to any folder on your `PATH` (e.g. `C:\Windows\System32` or `C:\tools\tarkik`).
 4. Verify in Command Prompt or PowerShell:

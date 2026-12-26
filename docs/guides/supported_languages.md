@@ -67,7 +67,7 @@ tarkik lang activate go
 tarkik lang enable python
 ```
 
-Deactivation state is stored in `<tarkik_home>/disabled_langs.txt` (`~/.tarkik/disabled_langs.txt` on Linux/macOS, `%USERPROFILE%\.tarkik\disabled_langs.txt` on Windows) and persists across `tarkik update`.
+Deactivation state is stored in `<tarkik_home>/disabled_langs.txt` (`$XDG_DATA_HOME/tarkik/disabled_langs.txt` or `~/.local/share/tarkik/disabled_langs.txt` on Linux/macOS, `%LOCALAPPDATA%\tarkik\disabled_langs.txt` on Windows) and persists across `tarkik update`.
 
 ---
 
