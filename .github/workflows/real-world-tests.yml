@@ -30,12 +30,12 @@ jobs:
   build-binaries:
     name: Build Release Binaries (${{ matrix.os }})
     timeout-minutes: 45
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'full-real-world' }}
+    if: ${{ true }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-real-world')) && fromJSON('["ubuntu-24.04","windows-latest"]') || fromJSON('["ubuntu-24.04"]') }}
+        os: ["ubuntu-24.04", "windows-latest"]
 
     steps:
       - uses: actions/checkout@v6
@@ -87,12 +87,12 @@ jobs:
     name: Real-World Suite (${{ matrix.os }} / ${{ matrix.repo }})
     needs: build-binaries
     timeout-minutes: 60
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'full-real-world' }}
+    if: ${{ true }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-real-world')) && fromJSON('["ubuntu-24.04","windows-latest"]') || fromJSON('["ubuntu-24.04"]') }}
+        os: ["ubuntu-24.04", "windows-latest"]
         repo: [fastapi, tokio, vite, django, ruff, trpc, chi]
 
     steps:
@@ -694,21 +694,16 @@ jobs:
               capture_output=True,
               text=True,
           )
-          if lang in ("python", "rust"):
+          if lang in ("python", "rust", "go", "typescript"):
               assert flow_proc.returncode == 0, (
-                  f"Expected exit 0 from flow for {lang} ({func_file}), got {flow_proc.returncode}: {flow_proc.stderr}"
+                  f"Expected exit 0 from flow for {lang} ({func_file}), got {flow_proc.returncode}: "
+                  f"stdout={flow_proc.stdout} stderr={flow_proc.stderr}"
               )
               flow_data = json.loads(flow_proc.stdout)
               assert len(flow_data.get("cfgs", [])) > 0, f"Expected non-empty cfgs for {func_file}: {flow_data}"
-          elif lang in ("go", "typescript"):
-              assert flow_proc.returncode == 2, (
-                  f"Expected exit 2 from flow for {lang} ({func_file}), got {flow_proc.returncode}: "
-                  f"stdout={flow_proc.stdout} stderr={flow_proc.stderr}"
-              )
-              err_data = json.loads(flow_proc.stdout)
-              assert err_data.get("error") == "UnsupportedLanguage", (
-                  f"Expected UnsupportedLanguage JSON error for {lang}, got {err_data}"
-              )
+              flow_status = "PASS"
+          else:
+              flow_status = "SKIPPED"
 
           # 4. pack + find-reusable lazy clones sidecar verification
           if lang in ("python", "rust"):
@@ -717,14 +712,61 @@ jobs:
 
               fr_proc = subprocess.run([tarkik, "find-reusable", func_file, str(s5), "--json"], capture_output=True, text=True, check=True)
               json.loads(fr_proc.stdout)
+              find_reusable_status = "PASS"
           else:
               fr_kw = subprocess.run([tarkik, "find-reusable", impact_target, str(s5), "--json"], capture_output=True, text=True, check=True)
               json.loads(fr_kw.stdout)
 
               fr_snip = subprocess.run([tarkik, "find-reusable", "fn probe_clone(x: i32) -> i32 { x + 1 }", str(s5), "--json"], capture_output=True, text=True, check=True)
               json.loads(fr_snip.stdout)
+              find_reusable_status = "PARTIAL"
 
           assert clones_bin.is_file(), f"Expected .tarkik/clones.cache.bin after S8 find-reusable: {clones_bin}"
 
+          report = {
+              "repo": os.environ["REPO_KEY"],
+              "upstream_url": entry["url"],
+              "sha_a": entry["sha_a"],
+              "sha_b": entry["sha_b"],
+              "tarkik_sha": os.environ.get("GITHUB_SHA", ""),
+              "language": lang,
+              "build_features": ["bundled-explorer", "bundled-extra-langs"],
+              "features": {
+                  "symbols": {"status": "PASS", "count": len(syms)},
+                  "flow_cfg_dfg": {"status": flow_status, "file": func_file},
+                  "context_lint": {"status": "PASS"},
+                  "review_proof": {"status": "PASS", "test_confidence": rp.get("test_confidence")},
+                  "find_reusable": {"status": find_reusable_status, "clones_cache_created": clones_bin.is_file()},
+              },
+          }
+          report_dir = work_root / "reports"
+          report_dir.mkdir(parents=True, exist_ok=True)
+          (report_dir / "real-world-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          md_lines = [
+              f"# Real-World Report: {report['repo']} ({lang})",
+              f"- Upstream: {report['upstream_url']}",
+              f"- Pinned SHAs: `{report['sha_a']}` -> `{report['sha_b']}`",
+              f"- Tarkik SHA: `{report['tarkik_sha']}`",
+              f"- Features: `{','.join(report['build_features'])}`",
+              "",
+              "| Feature | Status | Detail |",
+              "| :--- | :--- | :--- |",
+              f"| symbols | PASS | {len(syms)} sampled |",
+              f"| flow_cfg_dfg | {flow_status} | `{func_file}` |",
+              "| context_lint | PASS | JSON valid |",
+              f"| review_proof | PASS | `{rp.get('test_confidence')}` |",
+              f"| find_reusable | {find_reusable_status} | `clones.cache.bin` created |",
+          ]
+          (report_dir / "real-world-report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
           print("S8 PASS: context-lint, review-proof, flow, pack, find-reusable smoke succeeded")
           PY
+
+      - name: Upload feature-level real-world report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-world-report-${{ matrix.os }}-${{ matrix.repo }}
+          path: ${{ runner.temp }}/work/${{ matrix.repo }}/reports/*
+          retention-days: 14
+          if-no-files-found: warn

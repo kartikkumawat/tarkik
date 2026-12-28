@@ -996,14 +996,17 @@ fn test_e2e_extra_langs_cli_parse_and_impact() {
         .iter()
         .any(|c| c["name"] == "runService"));
 
-    // Flow on unsupported Go/TS/TSX/JS exits code 2 with UnsupportedLanguage JSON on stdout
+    // Flow on Go/TS/TSX/JS now extracts CFGs/DFGs and exits code 0 under bundled-extra-langs
     for file in ["main.go", "service.ts", "widget.tsx", "helper.js"] {
-        let flow = runner.run(["flow", file, repo_str, "--json"]);
-        flow.assert_exit_code(2);
-        let err_json: Value = flow.raw_json();
-        assert_eq!(err_json["error"], "UnsupportedLanguage");
-        assert!(err_json["language"].is_string());
-        assert!(err_json["message"].is_string());
+        let flow = runner.run(["flow", file, repo_str, "--dfg", "--json"]);
+        flow.assert_success();
+        let flow_json: Value = flow.raw_json();
+        assert!(
+            flow_json["cfgs"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty()),
+            "Expected non-empty cfgs for {file}: {flow_json}"
+        );
     }
 }
 

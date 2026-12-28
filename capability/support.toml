@@ -32,11 +32,11 @@ feature = "ast"
 language = "javascript"
 extensions = [".js", ".mjs", ".cjs", ".jsx"]
 implementation = "partial"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
-test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["11 syntax errors reported on a React 19 / Vite 6 repo (Issue #9); dynamic E2E pending Step 3"]
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript", "test_e2e_live_signed_dynamic_grammar_cli_and_mcp"]
+last_verified_commit = "6bd2e3aa59d6ef693f1fbfe95f05140f148e0c08"
+limitations = ["11 syntax errors reported on a React 19 / Vite 6 repo (Issue #9); dynamic JS E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "ast"
@@ -121,11 +121,11 @@ feature = "cfg"
 language = "javascript"
 extensions = [".js", ".mjs", ".cjs", ".jsx"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cfg.rs"
-test_ids = ["cfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic grammar E2E pending Step 3"]
+test_ids = ["cfg::tests::extra_langs", "test_e2e_live_signed_dynamic_grammar_cli_and_mcp"]
+last_verified_commit = "6bd2e3aa59d6ef693f1fbfe95f05140f148e0c08"
+limitations = ["Dynamic JS E2E verified on Windows via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "cfg"
@@ -208,11 +208,11 @@ feature = "dfg"
 language = "javascript"
 extensions = [".js", ".mjs", ".cjs", ".jsx"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/dfg.rs"
-test_ids = ["dfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic grammar E2E pending Step 3"]
+test_ids = ["dfg::tests::extra_langs", "test_e2e_live_signed_dynamic_grammar_cli_and_mcp"]
+last_verified_commit = "6bd2e3aa59d6ef693f1fbfe95f05140f148e0c08"
+limitations = ["Dynamic JS E2E verified on Windows via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "dfg"
