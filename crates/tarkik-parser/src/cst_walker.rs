@@ -535,7 +535,72 @@ pub fn walk_cst_cursor(
                     scope_stack.push((depth, Arc::from(impl_target)));
                 }
             }
-            KindTag::Comment | KindTag::Ignore => {}
+            KindTag::Comment | KindTag::Ignore => {
+                if current_scope.is_none()
+                    && matches!(
+                        kind_table.language,
+                        SupportedLanguage::TypeScript
+                            | SupportedLanguage::Tsx
+                            | SupportedLanguage::JavaScript
+                    )
+                    && node.kind() == "variable_declarator"
+                {
+                    if let Some(decl_node) = node.parent() {
+                        let parent_kind = decl_node.parent().map(|p| p.kind());
+                        let is_top_level =
+                            matches!(parent_kind, Some("program") | Some("export_statement"));
+                        if is_top_level {
+                            if let (Some(name_node), Some(val_node)) = (
+                                node.child_by_field_name("name"),
+                                node.child_by_field_name("value"),
+                            ) {
+                                if name_node.kind() == "identifier"
+                                    && matches!(
+                                        val_node.kind(),
+                                        "arrow_function"
+                                            | "function_expression"
+                                            | "generator_function"
+                                    )
+                                {
+                                    if let Ok(name) = name_node.utf8_text(source) {
+                                        let name = name.trim();
+                                        if !name.is_empty() {
+                                            let visibility =
+                                                if parent_kind == Some("export_statement") {
+                                                    tarkik_core::Visibility::Public
+                                                } else {
+                                                    tarkik_core::Visibility::Private
+                                                };
+                                            let is_async = val_node
+                                                .child(0)
+                                                .is_some_and(|c| c.kind() == "async");
+                                            let parameters =
+                                                adapter.extract_parameters(&val_node, source);
+                                            let return_type =
+                                                adapter.extract_return_type(&val_node, source);
+                                            let docstring =
+                                                adapter.extract_doc_comment(&decl_node, source);
+                                            declarations.push(
+                                                ParsedDeclaration::new(
+                                                    SymbolKind::Function,
+                                                    name,
+                                                    name,
+                                                    node_to_span(&node),
+                                                    visibility,
+                                                    parameters,
+                                                    return_type,
+                                                    docstring,
+                                                )
+                                                .with_async(is_async),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if cursor.goto_first_child() {

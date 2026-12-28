@@ -422,7 +422,7 @@ fn test_e2e_live_signed_typescript_and_tsx_dynamic_grammar() {
     .unwrap();
     fs::write(
         dir.path().join("Widget.tsx"),
-        "type Props = { title: string };\nexport function Widget({ title }: Props) { return <h1>{title}</h1>; }\n",
+        "type Props = { title: string };\nexport function Widget({ title }: Props) { return <h1>{title}</h1>; }\nexport const ArrowWidget = ({ title }: Props) => <span>{title}</span>;\n",
     )
     .unwrap();
     let repo_str = dir.path().to_str().unwrap();

@@ -245,18 +245,33 @@ export class App {
         let tsx = pool
             .parse_source(
                 SupportedLanguage::Tsx,
-                "export function Banner() { return <div>ok</div>; }",
+                "export function Banner() { const inner = () => 1; return <div>{inner()}</div>; }\n\
+                 export const ArrowCard = ({ title }: { title: string }) => <h1>{title}</h1>;\n\
+                 const FetchItems = async () => [];\n",
             )
             .unwrap();
         assert!(tsx.declarations.iter().any(|d| d.name == "Banner"));
+        assert!(tsx.declarations.iter().any(|d| {
+            d.name == "ArrowCard"
+                && d.kind == tarkik_core::SymbolKind::Function
+                && d.visibility == tarkik_core::Visibility::Public
+        }));
+        assert!(tsx.declarations.iter().any(|d| {
+            d.name == "FetchItems" && d.is_async && d.visibility == tarkik_core::Visibility::Private
+        }));
+        assert!(!tsx.declarations.iter().any(|d| d.name == "inner"));
 
         let js = pool
             .parse_source(
                 SupportedLanguage::JavaScript,
-                "export function greet(name) { return name; }",
+                "export function greet(name) { return name; }\n\
+                 export const Card = () => null;\n\
+                 export const OldFn = function(x) { return x; };\n",
             )
             .unwrap();
         assert!(js.declarations.iter().any(|d| d.name == "greet"));
+        assert!(js.declarations.iter().any(|d| d.name == "Card"));
+        assert!(js.declarations.iter().any(|d| d.name == "OldFn"));
     }
 
     #[test]

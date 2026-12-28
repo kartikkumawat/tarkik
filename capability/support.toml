@@ -53,12 +53,12 @@ limitations = ["Dynamic TS E2E verified via v0.3.4 signed DLL"]
 feature = "ast"
 language = "tsx"
 extensions = [".tsx"]
-implementation = "partial"
+implementation = "supported"
 verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
 test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
-last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
-limitations = ["Dynamic TSX E2E verified via v0.3.4 signed DLL; arrow-function component bindings (const Widget = () => ...) are not yet indexed as function symbols in cst_walker.rs"]
+last_verified_commit = "451adddb7658297701296f2fa0aa8e36e947993b"
+limitations = ["Dynamic TSX E2E verified via v0.3.4 signed DLL; top-level/exported arrow-function components indexed in cst_walker.rs (React.memo/forwardRef wrapped arrows and anonymous default exports not yet covered)"]
 
 [[support]]
 feature = "ast"
