@@ -43,33 +43,33 @@ feature = "ast"
 language = "typescript"
 extensions = [".ts", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
-test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic E2E pending Step 3"]
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic TS E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "ast"
 language = "tsx"
 extensions = [".tsx"]
-implementation = "supported"
-verification = "unit_verified"
+implementation = "partial"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
-test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic E2E pending Step 3"]
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic TSX E2E verified via v0.3.4 signed DLL; arrow-function component bindings (const Widget = () => ...) are not yet indexed as function symbols in cst_walker.rs"]
 
 [[support]]
 feature = "ast"
 language = "go"
 extensions = [".go"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
-test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic E2E pending Step 3"]
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript", "test_e2e_live_signed_go_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic Go E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "ast"
@@ -132,33 +132,33 @@ feature = "cfg"
 language = "typescript"
 extensions = [".ts", ".mts", ".cts"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cfg.rs"
-test_ids = ["cfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = [".d.ts/.d.mts/.d.cts skipped as declaration-only; dynamic grammar E2E pending Step 3"]
+test_ids = ["cfg::tests::extra_langs", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = [".d.ts/.d.mts/.d.cts skipped as declaration-only; dynamic TS E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "cfg"
 language = "tsx"
 extensions = [".tsx"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cfg.rs"
-test_ids = ["cfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic grammar E2E pending Step 3"]
+test_ids = ["cfg::tests::extra_langs", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic TSX E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "cfg"
 language = "go"
 extensions = [".go"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/cfg.rs"
-test_ids = ["cfg::tests::extra_langs::test_go_methods_defer_switch_select_goto_and_closures"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic grammar E2E pending Step 3"]
+test_ids = ["cfg::tests::extra_langs::test_go_methods_defer_switch_select_goto_and_closures", "test_e2e_live_signed_go_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic Go E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "cfg"
@@ -219,33 +219,33 @@ feature = "dfg"
 language = "typescript"
 extensions = [".ts", ".mts", ".cts"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/dfg.rs"
-test_ids = ["dfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = [".d.ts/.d.mts/.d.cts skipped as declaration-only; dynamic grammar E2E pending Step 3"]
+test_ids = ["dfg::tests::extra_langs", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = [".d.ts/.d.mts/.d.cts skipped as declaration-only; dynamic TS E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "dfg"
 language = "tsx"
 extensions = [".tsx"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/dfg.rs"
-test_ids = ["dfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic grammar E2E pending Step 3"]
+test_ids = ["dfg::tests::extra_langs", "test_e2e_live_signed_typescript_and_tsx_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic TSX E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "dfg"
 language = "go"
 extensions = [".go"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "e2e_verified"
 implementation_module = "crates/tarkik-parser/src/dfg.rs"
-test_ids = ["dfg::tests::extra_langs"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Dynamic grammar E2E pending Step 3"]
+test_ids = ["dfg::tests::extra_langs", "test_e2e_live_signed_go_dynamic_grammar"]
+last_verified_commit = "a79c58363e2ccb400603363ef3143058f3b973fd"
+limitations = ["Dynamic Go E2E verified via v0.3.4 signed DLL"]
 
 [[support]]
 feature = "dfg"

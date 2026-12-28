@@ -151,6 +151,44 @@
       "impact_target": "Mux",
       "pin_command": "git clone --filter=blob:none --no-checkout --depth=400 https://github.com/go-chi/chi.git /tmp/chi.git && git -C /tmp/chi.git log --first-parent --format=%H -n 300 master",
       "changed_files_actual": 51
+    },
+    {
+      "name": "vite-plugin-react",
+      "repo": "vitejs/vite-plugin-react",
+      "url": "https://github.com/vitejs/vite-plugin-react.git",
+      "default_branch": "main",
+      "language": "typescript",
+      "sha_a": "fa7bc3d28360059e5aa123c6c553f2b5b29bd7ec",
+      "sha_b": "5e9b8743c4ca9c5a027c13e2f1acf4024c2fed83",
+      "changed_files_target_range": [
+        10,
+        200
+      ],
+      "known_symbols": [
+        "viteReact"
+      ],
+      "impact_target": "viteReact",
+      "pin_command": "gh api repos/vitejs/vite-plugin-react/commits?per_page=100"
+    },
+    {
+      "name": "nextjs-commerce",
+      "repo": "vercel/commerce",
+      "url": "https://github.com/vercel/commerce.git",
+      "default_branch": "main",
+      "language": "typescript",
+      "sha_a": "37d7522d87ff75f3bc612be01ddc655a802bb9cf",
+      "sha_b": "f7521d57d29f0eb3d23c1399cf9bb299d61fcd21",
+      "changed_files_target_range": [
+        10,
+        200
+      ],
+      "known_symbols": [
+        "Price",
+        "Label",
+        "Carousel"
+      ],
+      "impact_target": "Price",
+      "pin_command": "gh api repos/vercel/commerce/commits?per_page=100"
     }
   ]
 }

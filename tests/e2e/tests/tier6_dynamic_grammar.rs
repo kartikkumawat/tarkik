@@ -409,3 +409,134 @@ fn test_e2e_live_signed_dynamic_grammar_cli_and_mcp() {
     assert_ne!(flow_tampered.status.code(), Some(101));
     assert_eq!(flow_tampered.status.code(), Some(2));
 }
+
+#[test]
+#[ignore = "Requires network access to download real Minisign-signed TypeScript & TSX grammar archives"]
+fn test_e2e_live_signed_typescript_and_tsx_dynamic_grammar() {
+    let home = tempfile::tempdir().expect("isolated TARKIK_HOME");
+    let dir = tempfile::tempdir().expect("fixture");
+    fs::write(
+        dir.path().join("service.ts"),
+        "export function doubleValue(n: number): number { return n * 2; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("Widget.tsx"),
+        "type Props = { title: string };\nexport function Widget({ title }: Props) { return <h1>{title}</h1>; }\n",
+    )
+    .unwrap();
+    let repo_str = dir.path().to_str().unwrap();
+
+    assert_default_build_without_extra_langs(home.path());
+
+    // Installing `typescript` must auto-install companion `tsx`.
+    let install = run_tarkik(home.path(), &["lang", "install", "typescript", "--yes"]);
+    assert!(
+        install.status.success(),
+        "lang install typescript failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+
+    let list = run_tarkik(home.path(), &["lang", "list"]);
+    let list_txt = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        list_txt
+            .lines()
+            .any(|l| l.starts_with("typescript") && l.contains("active")),
+        "Expected typescript active:\n{list_txt}"
+    );
+    assert!(
+        list_txt
+            .lines()
+            .any(|l| l.starts_with("tsx") && l.contains("active")),
+        "Expected companion tsx active:\n{list_txt}"
+    );
+
+    for file in ["service.ts", "Widget.tsx"] {
+        let flow = run_tarkik(home.path(), &["flow", file, repo_str, "--dfg", "--json"]);
+        assert!(
+            flow.status.success(),
+            "flow --dfg failed on {file}:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&flow.stdout),
+            String::from_utf8_lossy(&flow.stderr)
+        );
+        let data: Value = serde_json::from_slice(&flow.stdout).expect("flow JSON");
+        assert!(!data["cfgs"].as_array().unwrap().is_empty());
+    }
+
+    let mcp_ts = mcp_search_symbol(dir.path(), home.path(), "doubleValue");
+    assert!(
+        mcp_ts["result"]["structuredContent"]["total_matches"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+    let mcp_tsx = mcp_search_symbol(dir.path(), home.path(), "Widget");
+    assert!(
+        mcp_tsx["result"]["structuredContent"]["total_matches"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+
+    // Deactivating `typescript` must also deactivate companion `tsx`.
+    assert!(
+        run_tarkik(home.path(), &["lang", "deactivate", "typescript"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        run_tarkik(
+            home.path(),
+            &["flow", "Widget.tsx", repo_str, "--dfg", "--json"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+}
+
+#[test]
+#[ignore = "Requires network access to download real Minisign-signed Go grammar archive"]
+fn test_e2e_live_signed_go_dynamic_grammar() {
+    let home = tempfile::tempdir().expect("isolated TARKIK_HOME");
+    let dir = tempfile::tempdir().expect("fixture");
+    fs::write(
+        dir.path().join("main.go"),
+        "package main\nfunc SumPositive(items []int) int {\n  total := 0\n  for _, v := range items {\n    if v > 0 {\n      total += v\n    }\n  }\n  return total\n}\n",
+    )
+    .unwrap();
+    let repo_str = dir.path().to_str().unwrap();
+
+    assert_default_build_without_extra_langs(home.path());
+
+    let install = run_tarkik(home.path(), &["lang", "install", "go", "--yes"]);
+    assert!(
+        install.status.success(),
+        "lang install go failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+
+    let flow = run_tarkik(
+        home.path(),
+        &["flow", "main.go", repo_str, "--dfg", "--json"],
+    );
+    assert!(
+        flow.status.success(),
+        "flow --dfg failed on main.go:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&flow.stdout),
+        String::from_utf8_lossy(&flow.stderr)
+    );
+    let data: Value = serde_json::from_slice(&flow.stdout).expect("flow JSON");
+    assert!(!data["cfgs"].as_array().unwrap().is_empty());
+
+    let mcp_go = mcp_search_symbol(dir.path(), home.path(), "SumPositive");
+    assert!(
+        mcp_go["result"]["structuredContent"]["total_matches"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+}

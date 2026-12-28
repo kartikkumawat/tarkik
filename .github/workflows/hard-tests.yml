@@ -159,7 +159,7 @@ jobs:
 
       - name: Upload suite logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hard-suite-logs-${{ matrix.os }}
           path: ci-logs/
@@ -243,7 +243,7 @@ jobs:
 
       - name: Upload release stress logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-stress-logs-${{ matrix.os }}
           path: ci-logs/
@@ -475,7 +475,7 @@ jobs:
 
       - name: Upload torture logs and telemetry artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: torture-logs-${{ matrix.os }}
           path: ci-logs/

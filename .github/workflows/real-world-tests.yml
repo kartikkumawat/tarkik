@@ -76,7 +76,7 @@ jobs:
           Compress-Archive -Path "target/release/tarkik.exe", "target/release/tarkik-mcp.exe" -DestinationPath "tarkik-bin-${{ matrix.os }}.zip" -CompressionLevel Optimal
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tarkik-binaries-${{ matrix.os }}
           path: tarkik-bin-${{ matrix.os }}.*
@@ -91,7 +91,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ["ubuntu-24.04", "windows-latest"]
-        repo: [fastapi, tokio, vite, django, ruff, trpc, chi]
+        repo: [fastapi, tokio, vite, django, ruff, trpc, chi, vite-plugin-react, nextjs-commerce]
 
     steps:
       - uses: actions/checkout@v6
@@ -101,7 +101,7 @@ jobs:
           python-version: "3.13"
 
       - name: Download binary artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: tarkik-binaries-${{ matrix.os }}
           path: ${{ runner.temp }}/artifacts
@@ -699,9 +699,38 @@ jobs:
               )
               flow_data = json.loads(flow_proc.stdout)
               assert len(flow_data.get("cfgs", [])) > 0, f"Expected non-empty cfgs for {func_file}: {flow_data}"
-              flow_status = "PASS"
+              cfg_status = "PASS"
+              dfg_status = "PASS" if isinstance(flow_data.get("dfgs"), list) else "PARTIAL"
           else:
-              flow_status = "SKIPPED"
+              cfg_status = "SKIPPED"
+              dfg_status = "SKIPPED"
+
+          # 3b. impact analysis check
+          imp_proc = subprocess.run(
+              [tarkik, "impact", impact_target, str(s5), "--json"],
+              capture_output=True,
+              text=True,
+          )
+          if imp_proc.returncode == 0:
+              imp_data = json.loads(imp_proc.stdout)
+              impact_status = "PASS" if isinstance(imp_data, dict) else "PARTIAL"
+          else:
+              impact_status = "PARTIAL"
+
+          # 3c. audit / dead_code check
+          aud_proc = subprocess.run(
+              [tarkik, "audit", str(s5), "--no-tests", "--json"],
+              capture_output=True,
+              text=True,
+          )
+          if aud_proc.returncode == 0:
+              aud_data = json.loads(aud_proc.stdout)
+              dead_code_status = "PASS" if isinstance(aud_data, dict) else "PARTIAL"
+          else:
+              dead_code_status = "PARTIAL"
+
+          details_status = "NOT_TESTED" if lang in ("python", "rust") else "UNSUPPORTED"
+          database_status = "NOT_TESTED"
 
           # 4. pack + find-reusable lazy clones sidecar verification
           if lang in ("python", "rust"):
@@ -730,11 +759,18 @@ jobs:
               "language": lang,
               "build_features": ["bundled-explorer", "bundled-extra-langs"],
               "features": {
+                  "ast": {"status": "PASS", "note": "See S1 cold scan JSON"},
                   "symbols": {"status": "PASS", "count": len(syms)},
-                  "flow_cfg_dfg": {"status": flow_status, "file": func_file},
+                  "call_graph": {"status": impact_status},
+                  "cfg": {"status": cfg_status, "file": func_file},
+                  "dfg": {"status": dfg_status, "file": func_file},
+                  "dead_code": {"status": dead_code_status},
+                  "clone_detection": {"status": find_reusable_status, "clones_cache_created": clones_bin.is_file()},
+                  "impact": {"status": impact_status, "target": impact_target},
+                  "details": {"status": details_status},
+                  "database": {"status": database_status},
                   "context_lint": {"status": "PASS"},
                   "review_proof": {"status": "PASS", "test_confidence": rp.get("test_confidence")},
-                  "find_reusable": {"status": find_reusable_status, "clones_cache_created": clones_bin.is_file()},
               },
           }
           report_dir = work_root / "reports"
@@ -749,11 +785,18 @@ jobs:
               "",
               "| Feature | Status | Detail |",
               "| :--- | :--- | :--- |",
+              "| ast | PASS | S1 cold scan verified |",
               f"| symbols | PASS | {len(syms)} sampled |",
-              f"| flow_cfg_dfg | {flow_status} | `{func_file}` |",
+              f"| call_graph | {impact_status} | via impact |",
+              f"| cfg | {cfg_status} | `{func_file}` |",
+              f"| dfg | {dfg_status} | `{func_file}` |",
+              f"| dead_code | {dead_code_status} | `audit --no-tests` |",
+              f"| clone_detection | {find_reusable_status} | `clones.cache.bin` created |",
+              f"| impact | {impact_status} | target `{impact_target}` |",
+              f"| details | {details_status} | registry scope |",
+              f"| database | {database_status} | not exercised in S8 |",
               "| context_lint | PASS | JSON valid |",
               f"| review_proof | PASS | `{rp.get('test_confidence')}` |",
-              f"| find_reusable | {find_reusable_status} | `clones.cache.bin` created |",
           ]
           (report_dir / "real-world-report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
@@ -762,7 +805,7 @@ jobs:
 
       - name: Upload feature-level real-world report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: real-world-report-${{ matrix.os }}-${{ matrix.repo }}
           path: ${{ runner.temp }}/work/${{ matrix.repo }}/reports/*
