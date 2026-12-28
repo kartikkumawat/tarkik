@@ -1,30 +1,69 @@
 # Supported Languages & File Extensions
 
-Tarkik splits language grammars into two tiers so the core binary stays small, fast, and 100% offline:
+This document is the **single source of truth** for Tarkik's language grammar delivery and feature support.
+
+Tarkik splits language grammars into two delivery tiers so the core binary stays small, fast, and 100% offline:
 
 - **Bundled (Always Available, Offline):** Compiled directly into `tarkik` — zero download needed.
 - **Dynamic (On-Demand, Minisign-Verified):** Downloaded only when you run `tarkik lang install <lang> --yes`, verified with Ed25519 + SHA-256, and lazy-loaded only when a matching file extension is scanned.
 
+> **Grammar Delivery vs. Feature Support:** Delivery (`Bundled` vs `Dynamic`) describes how a grammar reaches the binary. Feature Support below describes what each Tarkik subsystem does once that grammar is installed and active.
+
 ---
 
-## 1. Full Language & Extension Matrix
+## 1. Grammar Delivery & Extensions
 
-| Language | ID / Aliases | Delivery | Supported Extensions | Install Command | Notes |
+| Language | ID / Aliases | Grammar Delivery | Supported Extensions | Install Command | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Python** | `python`, `py`, `pyi`, `pyw` | Bundled | `.py`, `.pyi`, `.pyw` | Built-in | Always active unless deactivated. |
 | **Rust** | `rust`, `rs` | Bundled | `.rs` | Built-in | Always active unless deactivated. |
-| **CSS** | `css` | Bundled | `.css` | Built-in | Always active unless deactivated. |
-| **HTML** | `html`, `htm` | Bundled | `.html`, `.htm` | Built-in | Always active unless deactivated. |
-| **TypeScript** | `typescript`, `ts`, `mts`, `cts` | Dynamic | `.ts`, `.d.ts`, `.mts`, `.d.mts`, `.cts`, `.d.cts`, `.tsx` | `tarkik lang install typescript --yes` | Automatically installs and toggles companion `tsx` grammar. |
-| **TSX** *(companion)* | `tsx` | Dynamic | `.tsx` | Included with `typescript` *(or `tarkik lang install tsx --yes`)* | Separate Tree-sitter parser table for JSX syntax; managed automatically with `typescript`. |
+| **TypeScript** | `typescript`, `ts`, `mts`, `cts` | Dynamic | `.ts`, `.d.ts`, `.mts`, `.d.mts`, `.cts`, `.d.cts`, `.tsx` | `tarkik lang install typescript --yes` | Auto-installs and toggles companion `tsx` grammar. |
+| **TSX** *(companion)* | `tsx` | Dynamic | `.tsx` | Included with `typescript` *(or `tarkik lang install tsx --yes`)* | Separate Tree-sitter parser table for JSX syntax. |
 | **JavaScript** | `javascript`, `js`, `mjs`, `cjs`, `jsx` | Dynamic | `.js`, `.jsx`, `.mjs`, `.cjs` | `tarkik lang install javascript --yes` | Covers CommonJS, ES Modules, and JSX. |
-| **Go** | `go`, `golang` | Dynamic | `.go` | `tarkik lang install go --yes` | Full Go AST symbol and call-graph indexing. |
-
-> **Why `.d.ts`, `.d.mts`, and `.d.cts` work automatically:** Tarkik matches the final file extension (`.ts`, `.mts`, `.cts`), so declaration files are parsed with the `typescript` grammar.
+| **Go** | `go`, `golang` | Dynamic | `.go` | `tarkik lang install go --yes` | Dynamic Go Tree-sitter grammar. |
+| **CSS** | `css` | Bundled | `.css` | Built-in | Stylesheet grammar (no executable CFG/DFG). |
+| **HTML** | `html`, `htm` | Bundled | `.html`, `.htm` | Built-in | Markup grammar (no executable CFG/DFG). |
 
 ---
 
-## 2. Non-Code, Config & Generated Files
+## 2. Feature × Language Support Matrix
+
+Allowed status labels: `Supported` | `Partial` | `Planned` | `Unsupported` | `N/A`
+
+| Feature | Python | Rust | TypeScript | TSX | JavaScript | Go | CSS | HTML |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Grammar Delivery** | Bundled | Bundled | Dynamic | Dynamic | Dynamic | Dynamic | Bundled | Bundled |
+| **AST / Symbols** | Supported | Supported | Supported¹ | Supported¹ | Supported¹ | Supported¹ | Supported | Supported |
+| **Text Search** (`grep_source` / Tantivy) | Supported | Supported | Supported | Supported | Supported | Supported | Supported | Supported |
+| **Change Impact** (`impact`) | Supported | Supported | Supported¹ | Supported¹ | Supported¹ | Supported¹ | N/A | N/A |
+| **Rich Param Defaults / Call-Sites** (`details.rs`) | Supported | Supported | Planned | Planned | Planned | Planned | N/A | N/A |
+| **DB / ORM Schemas** (`database.rs`) | Supported | Supported | Partial² | Partial² | Partial² | Partial² | N/A | N/A |
+| **Dead-Code SCC** (`dead_code.rs`) | Supported | Supported | Partial³ | Partial³ | Partial³ | Partial³ | N/A | N/A |
+| **Symbol OCC** (`symbol_occ.rs`) | Supported | Supported | Supported⁴ | Supported⁴ | Supported⁴ | Supported⁴ | Supported | Supported |
+| **Clone Detection** (`clone_gate.rs`) | Supported | Supported | Planned | Planned | Planned | Planned | N/A | N/A |
+| **CFG** (`flow`) | Supported | Supported | Supported¹⁵ | Supported¹ | Supported¹ | Supported¹ | Unsupported⁶ | Unsupported⁶ |
+| **DFG** (`flow --dfg`) | Supported | Supported | Supported¹⁵ | Supported¹ | Supported¹ | Supported¹ | Unsupported⁶ | Unsupported⁶ |
+| **Static Audit Rules** (`audit`) | Supported | Supported | Partial⁷ | Partial⁷ | Partial⁷ | Partial⁷ | N/A | N/A |
+
+### Matrix Notes
+1. **Dynamic grammar requirement:** Requires the grammar to be installed (`tarkik lang install <lang> --yes`) and active (`tarkik lang activate <lang>`). When missing or deactivated, `tarkik flow` exits with code `2` (`UnsupportedLanguage`) and prints the exact install/activate command.
+2. **DB / ORM Schemas (`database.rs`):** Python supports SQLAlchemy, Django ORM, Pydantic, SQLModel, and raw SQL; Rust supports SQL DDL, `rusqlite`/`sqlx`, and typed DB structs. TypeScript, TSX, JavaScript, and Go currently inspect embedded SQL strings only (no ORM model extraction yet).
+3. **Dead-Code SCC (`dead_code.rs`):** Python and Rust have full AST exemption rules (dunders, decorators, attributes, trait impls, test modules, `pub use`). Go applies exported-identifier exemptions when active; TS/TSX/JS use basic AST or export-line fallback heuristics.
+4. **Symbol OCC (`symbol_occ.rs`):** Uses Tree-sitter AST digests whenever the grammar is active; TS/TSX/JS also fall back to comment-stripped line-based digests if the dynamic grammar is not installed.
+5. **TypeScript declaration files (`.d.ts`, `.d.mts`, `.d.cts`):** Parsed for AST symbols and searchable by text, but contain type declarations only. `tarkik flow` intentionally skips executable CFG/DFG extraction on declaration files with an explicit diagnostic rather than emitting empty graphs.
+6. **CSS & HTML flow exclusion:** Stylesheet and markup files do not have executable control flow or data flow. `tarkik flow` returns `UnsupportedLanguage` (exit code `2`) for CSS/HTML targets.
+7. **Static Audit Rules (`audit`):** All 12 performance/safety detectors, embedded SQL N+1 checks, and `SEC-01..04` security rules target Python and Rust first; TS/TSX/JS/Go receive partial structural coverage.
+
+### Issue #9 Follow-Ups
+Tracked separately outside the multi-language CFG/DFG rollout:
+- Expand `details.rs` rich parameter defaults, call-site bindings, and route detection to TypeScript/TSX/JavaScript and Go.
+- Extend `database.rs` beyond embedded SQL strings for TS/JS ORMs (e.g., Prisma, Drizzle, TypeORM) and Go ORMs (e.g., GORM, sqlc).
+- Add TypeScript/TSX/JavaScript and Go support to `clone_gate.rs`.
+- Tighten language-specific exemption rules in `dead_code.rs` for TS/TSX/JS (replacing the shared Rust-style helper) and expand `audit` / `SEC-01..04` rule coverage beyond Python and Rust.
+
+---
+
+## 3. Non-Code, Config & Generated Files
 
 Files without an AST code grammar are handled as follows:
 
@@ -36,7 +75,7 @@ Files without an AST code grammar are handled as follows:
 
 ---
 
-## 3. Managing Languages (Install, Status, Activate & Deactivate)
+## 4. Managing Languages (Install, Status, Activate & Deactivate)
 
 ### Check all languages and their status
 ```bash
@@ -71,7 +110,7 @@ Deactivation state is stored in `<tarkik_home>/disabled_langs.txt` (`$XDG_DATA_H
 
 ---
 
-## 4. What Tarkik Skips by Default (Environments, `node_modules`, Secrets)
+## 5. What Tarkik Skips by Default (Environments, `node_modules`, Secrets)
 
 To keep scans fast, token-efficient, and safe, Tarkik automatically skips the following (in addition to everything in your `.gitignore`):
 
@@ -97,7 +136,7 @@ To keep scans fast, token-efficient, and safe, Tarkik automatically skips the fo
 
 ---
 
-## 5. Request a New Language or Missing Extension
+## 6. Request a New Language or Missing Extension
 
 Need support for **more file extensions** for an existing language (or want to request a **new language** grammar such as Java, C/C++, C#, Ruby, PHP, etc.)?
 

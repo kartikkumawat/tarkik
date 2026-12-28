@@ -25,6 +25,8 @@ Tarkik parses repositories into an authoritative, revision-aware, incremental kn
   - JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) — `tarkik lang install javascript --yes`
   - Go (`.go`) — `tarkik lang install go --yes`
 - **Language Activation:** `tarkik lang list`, `tarkik lang activate <lang>`, `tarkik lang deactivate <lang>` (aliases: `enable` / `disable`). Deactivation persists across updates in `<tarkik_home>/disabled_langs.txt` without deleting grammar files.
+- **Feature × Language Support Matrix:** Single source of truth in [`docs/guides/supported_languages.md`](https://github.com/kartikkumawat/tarkik/blob/main/docs/guides/supported_languages.md) covering grammar delivery vs. feature support (`Supported`, `Partial`, `Planned`, `Unsupported`, `N/A`) across Python, Rust, TypeScript, TSX, JavaScript, Go, CSS, and HTML.
+  - CFG/DFG (`tarkik flow` / `flow --dfg`) supports Python, Rust, TypeScript, TSX, JavaScript, and Go when installed and active; `.d.ts`/`.d.mts`/`.d.cts` declarations are skipped with a diagnostic, and CSS/HTML exit `2` (`UnsupportedLanguage`).
 
 ## Quick Commands
 - Scan repository: `tarkik .` (or `tarkik . --persist` for SQLite WAL + Zstandard history)

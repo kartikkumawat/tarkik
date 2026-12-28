@@ -2285,21 +2285,81 @@ fn run_symbols(
     Ok(())
 }
 
-fn flow_unsupported_language_json(lang: SupportedLanguage) -> serde_json::Value {
-    let msg = format!(
-        "CFG/DFG flow extraction is not supported for {} ({})",
-        lang.display_name(),
-        lang.as_str()
-    );
-    serde_json::json!({
+fn is_ts_declaration_file(path: &Path) -> bool {
+    let lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts")
+}
+
+fn flow_unsupported_language_payload(
+    lang: SupportedLanguage,
+    registry: Option<&LanguageRegistry>,
+) -> serde_json::Value {
+    let (msg, hint) = match lang {
+        SupportedLanguage::Css | SupportedLanguage::Html => (
+            format!(
+                "CFG/DFG flow extraction is not supported for {} ({}); stylesheet/markup files do not contain executable control flow",
+                lang.display_name(),
+                lang.as_str()
+            ),
+            None,
+        ),
+        _ if registry.is_some_and(|r| r.is_disabled(lang)) => {
+            let h = format!("tarkik lang activate {}", lang.as_str());
+            (
+                format!(
+                    "CFG/DFG flow extraction is unavailable for {} ({}) because the grammar is deactivated. Run: {h}",
+                    lang.display_name(),
+                    lang.as_str()
+                ),
+                Some(h),
+            )
+        }
+        _ if !lang.is_core_bundled() => {
+            let h = format!("tarkik lang install {} --yes", lang.as_str());
+            (
+                format!(
+                    "CFG/DFG flow extraction is unavailable for {} ({}) because the grammar is not installed. Run: {h}",
+                    lang.display_name(),
+                    lang.as_str()
+                ),
+                Some(h),
+            )
+        }
+        _ => (
+            format!(
+                "CFG/DFG flow extraction is not supported for {} ({})",
+                lang.display_name(),
+                lang.as_str()
+            ),
+            None,
+        ),
+    };
+    let mut payload = serde_json::json!({
         "error": "UnsupportedLanguage",
         "language": lang.as_str(),
         "message": msg,
-    })
+    });
+    if let (Some(h), Some(obj)) = (hint, payload.as_object_mut()) {
+        obj.insert("hint".to_string(), serde_json::Value::String(h));
+    }
+    payload
 }
 
-fn exit_flow_unsupported_language(lang: SupportedLanguage, json_mode: bool) -> ! {
-    let payload = flow_unsupported_language_json(lang);
+#[cfg(test)]
+fn flow_unsupported_language_json(lang: SupportedLanguage) -> serde_json::Value {
+    flow_unsupported_language_payload(lang, None)
+}
+
+fn exit_flow_unsupported_language(
+    lang: SupportedLanguage,
+    registry: &LanguageRegistry,
+    json_mode: bool,
+) -> ! {
+    let payload = flow_unsupported_language_payload(lang, Some(registry));
     if json_mode {
         println!("{}", payload);
     } else if let Some(msg) = payload.get("message").and_then(|v| v.as_str()) {
@@ -2330,12 +2390,27 @@ fn contains_identifier(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn find_unsupported_flow_target_language(
+fn find_unsupported_flow_target_language_with_registry(
     entries: &[(PathBuf, SupportedLanguage)],
     target: &str,
+    registry: &LanguageRegistry,
 ) -> Option<SupportedLanguage> {
-    let registry = build_configured_registry();
     for (path, lang) in entries {
+        if is_ts_declaration_file(path) {
+            continue;
+        }
+        if matches!(
+            lang,
+            SupportedLanguage::Python
+                | SupportedLanguage::Rust
+                | SupportedLanguage::TypeScript
+                | SupportedLanguage::Tsx
+                | SupportedLanguage::JavaScript
+                | SupportedLanguage::Go
+        ) && registry.get_for_path(path).is_some()
+        {
+            continue;
+        }
         let Ok(bytes) = fs::read(path) else {
             continue;
         };
@@ -2362,6 +2437,15 @@ fn find_unsupported_flow_target_language(
     None
 }
 
+#[cfg(test)]
+fn find_unsupported_flow_target_language(
+    entries: &[(PathBuf, SupportedLanguage)],
+    target: &str,
+) -> Option<SupportedLanguage> {
+    let registry = build_configured_registry();
+    find_unsupported_flow_target_language_with_registry(entries, target, &registry)
+}
+
 fn run_flow(
     target: &str,
     target_dir_opt: Option<PathBuf>,
@@ -2374,25 +2458,63 @@ fn run_flow(
     } else {
         target_dir.join(target)
     };
+    let registry = build_configured_registry();
 
     let mut matched_cfgs = Vec::new();
     let mut matched_dfgs = Vec::new();
     if direct_path.is_file() {
+        if is_ts_declaration_file(&direct_path) {
+            let msg = format!(
+                "Skipped {}: TypeScript declaration files (.d.ts, .d.mts, .d.cts) contain type declarations only and no executable control flow.",
+                direct_path.display()
+            );
+            if json_mode {
+                let mut payload = serde_json::json!({
+                    "skipped": true,
+                    "reason": "TypeScriptDeclarationFile",
+                    "path": direct_path.display().to_string(),
+                    "message": msg,
+                    "cfgs": [],
+                });
+                if dfg_mode {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("dfgs".to_string(), serde_json::json!([]));
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("{msg}");
+            }
+            return Ok(());
+        }
         let lang = tarkik_language::SupportedLanguage::from_path(&direct_path)
             .ok_or_else(|| anyhow::anyhow!("Unsupported file type for CFG flow: {target}"))?;
+        if matches!(lang, SupportedLanguage::Css | SupportedLanguage::Html) {
+            exit_flow_unsupported_language(lang, &registry, json_mode);
+        }
+        let Some(adapter) = registry.get_for_path(&direct_path) else {
+            exit_flow_unsupported_language(lang, &registry, json_mode);
+        };
+        let ts_lang = adapter.tree_sitter_language();
         let bytes = fs::read(&direct_path)?;
-        matched_cfgs = match tarkik_parser::extract_function_cfgs(lang, &bytes) {
+        matched_cfgs = match tarkik_parser::cfg::extract_function_cfgs_with_language(
+            lang,
+            ts_lang.clone(),
+            &bytes,
+        ) {
             Ok(cfgs) => cfgs,
             Err(tarkik_parser::ParserError::UnsupportedLanguage(_)) => {
-                exit_flow_unsupported_language(lang, json_mode);
+                exit_flow_unsupported_language(lang, &registry, json_mode);
             }
             Err(e) => return Err(e.into()),
         };
         if dfg_mode {
-            matched_dfgs = match tarkik_parser::extract_function_dfgs(lang, &bytes) {
+            matched_dfgs = match tarkik_parser::dfg::extract_function_dfgs_with_language(
+                lang, ts_lang, &bytes,
+            ) {
                 Ok(dfgs) => dfgs,
                 Err(tarkik_parser::ParserError::UnsupportedLanguage(_)) => {
-                    exit_flow_unsupported_language(lang, json_mode);
+                    exit_flow_unsupported_language(lang, &registry, json_mode);
                 }
                 Err(e) => return Err(e.into()),
             };
@@ -2402,16 +2524,28 @@ fn run_flow(
             tarkik_filesystem::RepositoryScanner::new().scan_metadata_only(&target_dir)?;
         let mut unsupported_entries: Vec<(PathBuf, SupportedLanguage)> = Vec::new();
         for entry in entries {
+            if is_ts_declaration_file(&entry.absolute_path) {
+                continue;
+            }
             let Some(lang) = tarkik_language::SupportedLanguage::from_path(&entry.absolute_path)
             else {
                 continue;
             };
-            if !matches!(lang, SupportedLanguage::Python | SupportedLanguage::Rust) {
+            if matches!(lang, SupportedLanguage::Css | SupportedLanguage::Html) {
                 unsupported_entries.push((entry.absolute_path, lang));
                 continue;
             }
+            let Some(adapter) = registry.get_for_path(&entry.absolute_path) else {
+                unsupported_entries.push((entry.absolute_path, lang));
+                continue;
+            };
+            let ts_lang = adapter.tree_sitter_language();
             if let Ok(bytes) = fs::read(&entry.absolute_path) {
-                if let Ok(cfgs) = tarkik_parser::extract_function_cfgs(lang, &bytes) {
+                if let Ok(cfgs) = tarkik_parser::cfg::extract_function_cfgs_with_language(
+                    lang,
+                    ts_lang.clone(),
+                    &bytes,
+                ) {
                     for cfg in cfgs {
                         let q = match &cfg.key.enclosing_type {
                             Some(t) => format!("{t}::{}", cfg.key.fn_name),
@@ -2423,7 +2557,9 @@ fn run_flow(
                     }
                 }
                 if dfg_mode {
-                    if let Ok(dfgs) = tarkik_parser::extract_function_dfgs(lang, &bytes) {
+                    if let Ok(dfgs) = tarkik_parser::dfg::extract_function_dfgs_with_language(
+                        lang, ts_lang, &bytes,
+                    ) {
                         for d in dfgs {
                             let q = match &d.key.enclosing_type {
                                 Some(t) => format!("{t}::{}", d.key.fn_name),
@@ -2438,9 +2574,12 @@ fn run_flow(
             }
         }
         if matched_cfgs.is_empty() && !unsupported_entries.is_empty() {
-            if let Some(lang) = find_unsupported_flow_target_language(&unsupported_entries, target)
-            {
-                exit_flow_unsupported_language(lang, json_mode);
+            if let Some(lang) = find_unsupported_flow_target_language_with_registry(
+                &unsupported_entries,
+                target,
+                &registry,
+            ) {
+                exit_flow_unsupported_language(lang, &registry, json_mode);
             }
         }
     }
@@ -5994,5 +6133,32 @@ mod tests {
             ),
             None
         );
+
+        assert!(is_ts_declaration_file(Path::new("types.d.ts")));
+        assert!(is_ts_declaration_file(Path::new("pkg/index.d.mts")));
+        assert!(is_ts_declaration_file(Path::new("cjs/mod.d.cts")));
+        assert!(is_ts_declaration_file(Path::new("GLOBAL.D.TS")));
+        assert!(!is_ts_declaration_file(Path::new("app.ts")));
+        assert!(!is_ts_declaration_file(Path::new("view.tsx")));
+
+        let empty_reg = LanguageRegistry::empty();
+        let install_payload =
+            flow_unsupported_language_payload(SupportedLanguage::TypeScript, Some(&empty_reg));
+        assert_eq!(
+            install_payload.get("hint").and_then(|v| v.as_str()),
+            Some("tarkik lang install typescript --yes")
+        );
+
+        empty_reg.disable(SupportedLanguage::TypeScript);
+        let activate_payload =
+            flow_unsupported_language_payload(SupportedLanguage::TypeScript, Some(&empty_reg));
+        assert_eq!(
+            activate_payload.get("hint").and_then(|v| v.as_str()),
+            Some("tarkik lang activate typescript")
+        );
+
+        let css_payload =
+            flow_unsupported_language_payload(SupportedLanguage::Css, Some(&empty_reg));
+        assert!(css_payload.get("hint").is_none());
     }
 }
