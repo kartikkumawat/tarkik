@@ -239,6 +239,7 @@ jobs:
                   "--test", "tier2_boundary_corner_cases",
                   "--test", "tier3_cross_feature_combinations",
                   "--test", "tier4_real_world_scenarios",
+                  "--test", "tier6_dynamic_grammar",
               ],
               env=env,
               check=True,
