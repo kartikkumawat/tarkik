@@ -1479,7 +1479,7 @@ fn run_review_pack(target_dir: Option<PathBuf>, diff_range: String, json: bool) 
     modified_files.sort();
     modified_files.dedup();
 
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(registry);
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -1568,7 +1568,7 @@ fn assemble_review_proof_bundle(root: &Path, diff_range: &str) -> Result<ReviewP
     modified_files.sort();
     modified_files.dedup();
 
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(Arc::clone(&registry));
     let summary = pipeline.ingest_repository(root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -1913,7 +1913,7 @@ fn run_audit(
     println!("------------------------------------------------------------");
 
     if report.suggestions.is_empty() {
-        println!("No optimization issues detected. Code adheres to C/C++ zero-cost standards!");
+        println!("No optimization issues detected for the analyzed rules.");
     } else {
         let display_count = report.suggestions.len().min(15);
         println!("Optimization & Diagnostic Suggestions (Top {display_count}):");
@@ -2004,7 +2004,7 @@ fn compute_audit_dead_code_and_guardrails(
     let Ok(root) = target_dir.canonicalize() else {
         return (DeadCodeReport::default(), Vec::new());
     };
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(Arc::clone(&registry));
     let Ok(summary) = pipeline.ingest_repository(&root) else {
         return (DeadCodeReport::default(), Vec::new());
@@ -2211,7 +2211,7 @@ fn collect_symbols(
     }
 
     if !loaded_from_db {
-        let registry = Arc::new(LanguageRegistry::new());
+        let registry = build_configured_registry();
         let pipeline = SemanticPipeline::new(registry);
         let summary = pipeline.ingest_repository(root)?;
         let symbol_table = pipeline.symbol_table();
@@ -2334,7 +2334,7 @@ fn find_unsupported_flow_target_language(
     entries: &[(PathBuf, SupportedLanguage)],
     target: &str,
 ) -> Option<SupportedLanguage> {
-    let registry = LanguageRegistry::new();
+    let registry = build_configured_registry();
     for (path, lang) in entries {
         let Ok(bytes) = fs::read(path) else {
             continue;
@@ -2530,7 +2530,7 @@ fn run_pack(
         );
     }
 
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(registry);
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -2625,7 +2625,7 @@ fn run_pack(
 
     // Populate symbol_occ_hash lazily strictly for Hop 0 target anchors
     if ranked.iter().any(|n| n.hop == 0) {
-        let occ_reg = LanguageRegistry::new();
+        let occ_reg = build_configured_registry();
         let mut digest_cache: HashMap<String, Vec<tarkik_analyzer::SymbolOccDigest>> =
             HashMap::new();
         for node in ranked.iter_mut().filter(|n| n.hop == 0) {
@@ -2680,7 +2680,7 @@ fn run_pack(
 
 fn run_find_reusable(query: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
     let root = resolve_target_dir(target_dir_opt)?;
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(registry);
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -2736,7 +2736,7 @@ fn run_find_reusable(query: &str, target_dir_opt: Option<PathBuf>, json_mode: bo
 
 fn run_context_lint(target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
     let root = resolve_target_dir(target_dir_opt)?;
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(registry);
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -2775,7 +2775,7 @@ fn run_trace_import(
     let lcov_text = fs::read_to_string(&lcov_abs)
         .with_context(|| format!("Failed to read LCOV file '{}'", lcov_abs.display()))?;
 
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(registry);
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -2848,7 +2848,7 @@ fn run_impact_tests(
     json_mode: bool,
 ) -> Result<()> {
     let root = resolve_target_dir(target_dir_opt)?;
-    let registry = Arc::new(LanguageRegistry::new());
+    let registry = build_configured_registry();
     let pipeline = SemanticPipeline::new(registry);
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
@@ -5933,7 +5933,7 @@ mod tests {
         assert_eq!(limited[0].name, "a_func");
 
         // 3. With populated .tarkik/tarkik.db -> queries SQLite symbols + files directly
-        let registry = Arc::new(LanguageRegistry::new());
+        let registry = build_configured_registry();
         let pipeline = SemanticPipeline::new(registry);
         let summary = pipeline.ingest_repository(dir.path()).unwrap();
         let tarkik_dir = dir.path().join(".tarkik");

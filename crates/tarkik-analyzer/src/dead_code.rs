@@ -172,6 +172,13 @@ fn is_phase1_static_root(
     if !matches!(kind, SymbolKind::Function | SymbolKind::Method) {
         return true;
     }
+    let lower_ext_path = rel_path.to_ascii_lowercase();
+    if lower_ext_path.ends_with(".css")
+        || lower_ext_path.ends_with(".html")
+        || lower_ext_path.ends_with(".htm")
+    {
+        return true;
+    }
     if runtime_covered.contains(name) || runtime_covered.contains(qualified_name) {
         return true;
     }
@@ -786,5 +793,26 @@ pub fn main() {
         assert_eq!(islands[0].reason, DeadCodeReason::IsolatedSccIsland);
         assert_eq!(islands[0].confidence, Confidence::Confirmed);
         assert!(islands[0].symbols.iter().any(|s| s.contains("dead_b")));
+    }
+
+    #[test]
+    fn test_css_keyframes_not_flagged_as_dead_code_root() {
+        let covered = HashSet::new();
+        assert!(is_phase1_static_root(
+            "fadeIn",
+            "fadeIn",
+            SymbolKind::Function,
+            Visibility::Public,
+            "src/styles/app.css",
+            &covered,
+        ));
+        assert!(is_phase1_static_root(
+            "div",
+            "div",
+            SymbolKind::Function,
+            Visibility::Public,
+            "index.html",
+            &covered,
+        ));
     }
 }

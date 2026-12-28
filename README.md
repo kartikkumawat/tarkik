@@ -4,7 +4,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/kartikkumawat/tarkik?color=cyan&label=Release)](https://github.com/kartikkumawat/tarkik/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange.svg)](https://www.rust-lang.org/)
-[![Python](https://img.shields.io/badge/Python-3.10--3.14%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
+[![Python](https://img.shields.io/badge/Python-3.10--3.13%20Free--Threaded%20(PEP%20703)-blue.svg)](https://peps.python.org/pep-0703/)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-green.svg)](https://modelcontextprotocol.io/)
 [![Tests](https://img.shields.io/badge/Tests-166%20Passing%20(0%20Failed)-brightgreen.svg)](docs/testing/task_and_test_matrix.md)
 [![GitHub Stars](https://img.shields.io/github/stars/kartikkumawat/tarkik?style=social)](https://github.com/kartikkumawat/tarkik/stargazers)
@@ -151,10 +151,10 @@ Install native Python bindings directly via `pip` without needing Rust or Maturi
 ```bash
 # Download from GitHub Releases (https://github.com/kartikkumawat/tarkik/releases) or install a local wheel:
 # Linux
-pip install dist/tarkik-0.3.3-cp313-cp313-manylinux_2_34_x86_64.whl
+pip install dist/tarkik-0.3.4-cp313-cp313-manylinux_2_34_x86_64.whl
 
 # Windows
-pip install dist\tarkik-0.3.3-cp313-cp313-win_amd64.whl
+pip install dist\tarkik-0.3.4-cp313-cp313-win_amd64.whl
 ```
 
 For complete standalone deployment options, environment variables, and Docker/CI examples, see the [**Standalone Executable & Zero-Dependency Guide**](docs/guides/standalone_executable_guide.md).
@@ -170,7 +170,7 @@ Comprehensive documentation is available in [`docs/`](docs/):
 | [**Supported Languages & Extensions**](docs/guides/supported_languages.md) | All Users | Full matrix of bundled & dynamic grammars, supported file extensions, activate/deactivate commands, and link to request more. |
 | [**Capabilities Overview (Plain-Language)**](docs/guides/capabilities.md) | All Users | Plain-language tour of scan/`--persist`, `audit`, `impact`, `flow`, `symbols`, `context-lint`, `review-proof`, `find-reusable`, `mcp`, `ui`, `update`, and `plugin`/`lang`. |
 | [**AI Agent Quickstart**](docs/guides/ai_agent_quickstart.md) | Cursor, Claude Code, Windsurf Users | Step-by-step MCP setup, parameter defaults, 4-step workflow, copy-paste `.cursorrules`/`CLAUDE.md`, worked token-reduction example, and troubleshooting FAQ. |
-| [**Complete Capabilities & Feature Reference**](docs/capabilities_and_reference.md) | All Users & Agents | Complete `v0.2.0` reference: CLI commands, all `OPT`/`SEC`/`SQL` rules, 13+1 MCP tools, `.tarkik/spec.toml`, Explorer, SCIP, and Python SDK. |
+| [**Complete Capabilities & Feature Reference**](docs/capabilities_and_reference.md) | All Users & Agents | Complete `v0.3.x` reference: CLI commands, all `OPT`/`SEC`/`SQL` rules, 16+1 MCP tools, `.tarkik/spec.toml`, Explorer, SCIP, and Python SDK. |
 | [**Standalone Executable Guide**](docs/guides/standalone_executable_guide.md) | End Users & DevOps | Running Tarkik completely standalone on Linux, macOS, and Windows with zero Cargo/Rust. |
 | [**Build, Cross-Platform & CI/CD Guide**](docs/guides/build_and_cross_platform_guide.md) | Developers & DevOps | Compiling for Windows, Linux, and macOS, Python wheel assembly (`.whl`), and GitHub Actions CI/CD workflows. |
 | [**Releasing & Changelog Guide**](docs/releasing.md) | Maintainers | Conventional Commits, `CHANGELOG.md` workflow, version bumping, tagging, and Minisign release signing. |
@@ -178,7 +178,7 @@ Comprehensive documentation is available in [`docs/`](docs/):
 | [**Salon Backend Production Audit Report**](docs/testing/production_audit/salon_backend_production_audit_report.md) | QA & Platform Engineers | Live validation across 26,131 LOC, 123 files, auth flow tracing, and E.164 phone normalization audit. |
 | [**CLI Developer & Operator Guide**](docs/guides/cli_usage_guide.md) | CLI Users & DevOps | CLI arguments, `--persist` WAL mode, `audit`, `impact`, `ui`, and terminal workflows. |
 | [**Workflow & Schema Explorer Guide (`tarkik ui`)**](docs/guides/explorer_ui_guide.md) | Human Developers & Architects | Interactive DAG navigation, function defaults/args/conditions inspector, DB schema view, HTTP/SSE API, and HTML export. |
-| [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | 13 read-only tools + `edit_lines` (`--allow-writes`), zero-trust defenses, `verify_diff`, and token budgets. |
+| [**MCP Server & AI Agent Integration Guide**](docs/guides/mcp_usage_guide.md) | AI Agents, Cursor, Windsurf, Claude | 16 read-only tools + `edit_lines` (`--allow-writes`), zero-trust defenses, `verify_diff`, and token budgets. |
 | [**Python SDK & PEP 703 Guide**](docs/guides/python_integration_guide.md) | Python Developers & AI Pipelines | Maturin wheel building, Python API, LangChain tools, and multi-core parallelism. |
 | [**Master Task Status & Test Matrix**](docs/testing/task_and_test_matrix.md) | Engineering Team | Master verification matrix tracking all 166 passing unit and integration tests. |
 
@@ -221,7 +221,7 @@ tarkik/
 ├── Cargo.toml
 ├── apps/
 │   ├── tarkik-cli/         # Developer CLI interface (scanning, impact analysis, code audit, browser UI)
-│   └── tarkik-mcp/         # Model Context Protocol (MCP) server (13 read-only + edit_lines + compact mode)
+│   └── tarkik-mcp/         # Model Context Protocol (MCP) server (16 read-only + edit_lines + compact mode)
 ├── crates/
 │   ├── tarkik-core/        # Fundamental domain types (SymbolId, Span, Confidence, StringInterner)
 │   ├── tarkik-filesystem/  # Multi-threaded filesystem scanner (ignore), streaming BLAKE3 hasher
@@ -438,7 +438,7 @@ RECOMMENDED TEST COMMAND:
 ### Comprehensive Architecture & Integration Guides
 - **Capabilities Overview (Plain-Language):** [docs/guides/capabilities.md](docs/guides/capabilities.md)
 - **AI Agent Quickstart (Cursor, Claude Code, Windsurf):** [docs/guides/ai_agent_quickstart.md](docs/guides/ai_agent_quickstart.md)
-- **Complete Capabilities & Feature Reference (`v0.2.0`):** [docs/capabilities_and_reference.md](docs/capabilities_and_reference.md)
+- **Complete Capabilities & Feature Reference (`v0.3.x`):** [docs/capabilities_and_reference.md](docs/capabilities_and_reference.md)
 - **Future Advancement & Smartness Roadmap:** [docs/future_roadmap_and_smartness.md](docs/future_roadmap_and_smartness.md)
 - **Releasing & Changelog Guide:** [docs/releasing.md](docs/releasing.md)
 - **Standalone Executable & Zero-Dependency Guide:** [docs/guides/standalone_executable_guide.md](docs/guides/standalone_executable_guide.md)
