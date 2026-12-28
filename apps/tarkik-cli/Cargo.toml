@@ -28,6 +28,7 @@ tarkik-mcp = { workspace = true, default-features = false }
 tarkik-explorer = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 quick-xml = { workspace = true }
 anyhow.workspace = true
 tracing.workspace = true

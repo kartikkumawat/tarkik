@@ -199,6 +199,12 @@ jobs:
           )
           PY
 
+      - name: Capability Registry Validation & Strict Audit
+        shell: bash
+        run: |
+          "$TARKIK_E2E_DEFAULT_BIN" capability validate
+          "$TARKIK_E2E_DEFAULT_BIN" capability audit --strict
+
       - name: Run Default E2E Tests (tier5_v05_verification + tier1..tier4)
         shell: bash
         env:

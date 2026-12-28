@@ -1,0 +1,61 @@
+# Canonical Tarkik Language Inventory
+# References crates/tarkik-language/src/supported.rs (authoritative runtime registry)
+# Baseline commit: 64ecd37863b380f53198f9354cff793bf50b4bcf
+schema_version = 1
+
+[[languages]]
+id = "rust"
+name = "Rust"
+grammar_crate = "tree-sitter-rust"
+delivery = "bundled"
+companion_variants = []
+
+[[languages]]
+id = "python"
+name = "Python"
+grammar_crate = "tree-sitter-python"
+delivery = "bundled"
+companion_variants = []
+
+[[languages]]
+id = "javascript"
+name = "JavaScript"
+grammar_crate = "tree-sitter-javascript"
+delivery = "dynamic"
+companion_variants = ["jsx"]
+
+[[languages]]
+id = "typescript"
+name = "TypeScript"
+grammar_crate = "tree-sitter-typescript"
+delivery = "dynamic"
+companion_variants = ["tsx"]
+
+[[languages]]
+id = "tsx"
+name = "TSX"
+grammar_crate = "tree-sitter-typescript"
+delivery = "dynamic"
+companion_variants = []
+parent_language = "typescript"
+
+[[languages]]
+id = "go"
+name = "Go"
+grammar_crate = "tree-sitter-go"
+delivery = "dynamic"
+companion_variants = []
+
+[[languages]]
+id = "css"
+name = "CSS"
+grammar_crate = "tree-sitter-css"
+delivery = "bundled"
+companion_variants = []
+
+[[languages]]
+id = "html"
+name = "HTML"
+grammar_crate = "tree-sitter-html"
+delivery = "bundled"
+companion_variants = []

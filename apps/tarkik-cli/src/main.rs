@@ -1,3 +1,4 @@
+mod capability;
 mod diagnose;
 mod installer;
 mod spec_check;
@@ -159,6 +160,12 @@ enum CliAction {
     LangSetActive {
         lang: String,
         active: bool,
+    },
+    Capability {
+        subcommand: String,
+        target_dir: Option<PathBuf>,
+        strict: bool,
+        json: bool,
     },
     Update(installer::UpdateOptions),
     DiagnoseTrace {
@@ -474,6 +481,47 @@ where
                 "Missing lang subcommand. Expected 'install', 'list', 'activate', or 'deactivate'."
             ),
         }
+    }
+
+    if iter.peek().map(String::as_str) == Some("capability") {
+        let _ = iter.next();
+        let subcommand = match iter.next().as_deref() {
+            Some("-h" | "--help") => return Ok(CliAction::Help),
+            Some(sub @ ("audit" | "validate" | "matrix" | "languages" | "extensions")) => {
+                sub.to_string()
+            }
+            Some(other) => {
+                bail!("Unknown capability subcommand '{other}'. Expected 'audit', 'validate', 'matrix', 'languages', or 'extensions'.")
+            }
+            None => {
+                bail!("Missing capability subcommand. Expected 'audit', 'validate', 'matrix', 'languages', or 'extensions'.")
+            }
+        };
+        let mut target_dir: Option<PathBuf> = None;
+        let mut strict = false;
+        let mut json = false;
+        for arg in iter {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(CliAction::Help),
+                "--strict" => strict = true,
+                "--json" => json = true,
+                _ if arg.starts_with('-') => {
+                    bail!("Unknown option '{arg}' for 'tarkik capability {subcommand}'.");
+                }
+                _ => {
+                    if target_dir.is_some() {
+                        bail!("Unexpected argument '{arg}' for 'tarkik capability {subcommand}'.");
+                    }
+                    target_dir = Some(PathBuf::from(arg));
+                }
+            }
+        }
+        return Ok(CliAction::Capability {
+            subcommand,
+            target_dir,
+            strict,
+            json,
+        });
     }
 
     if iter.peek().map(String::as_str) == Some("update") {
@@ -3807,6 +3855,15 @@ fn main() -> Result<()> {
         }
         CliAction::LangList => run_lang_list(),
         CliAction::LangSetActive { lang, active } => run_lang_set_active(&lang, active),
+        CliAction::Capability {
+            subcommand,
+            target_dir,
+            strict,
+            json,
+        } => {
+            let root = resolve_target_dir(target_dir)?;
+            capability::run_capability_command(&subcommand, &root, strict, json)
+        }
         CliAction::Update(opts) => installer::run_update(opts),
         CliAction::DiagnoseTrace {
             trace_path,

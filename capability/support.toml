@@ -1,0 +1,417 @@
+# Feature x Language x Extension Support & Verification Evidence Matrix
+# Implementation status: supported | partial | planned | unsupported | not_applicable
+# Verification status:   not_tested | unit_verified | integration_verified | e2e_verified | real_project_verified | failed | stale
+# Baseline commit: 64ecd37863b380f53198f9354cff793bf50b4bcf
+schema_version = 1
+
+# --- AST & Symbols ---
+[[support]]
+feature = "ast"
+language = "rust"
+extensions = [".rs"]
+implementation = "supported"
+verification = "integration_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_rust_function_and_struct_extraction", "differential_parity"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "ast"
+language = "python"
+extensions = [".py", ".pyi", ".pyw"]
+implementation = "supported"
+verification = "integration_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_python_function_and_class_extraction", "differential_parity"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "ast"
+language = "javascript"
+extensions = [".js", ".mjs", ".cjs", ".jsx"]
+implementation = "partial"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["11 syntax errors reported on a React 19 / Vite 6 repo (Issue #9); dynamic E2E pending Step 3"]
+
+[[support]]
+feature = "ast"
+language = "typescript"
+extensions = [".ts", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic E2E pending Step 3"]
+
+[[support]]
+feature = "ast"
+language = "tsx"
+extensions = [".tsx"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic E2E pending Step 3"]
+
+[[support]]
+feature = "ast"
+language = "go"
+extensions = [".go"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_parser_pool_go_typescript_tsx_and_javascript"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic E2E pending Step 3"]
+
+[[support]]
+feature = "ast"
+language = "css"
+extensions = [".css"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_css_adapter_extracts_rules_keyframes_and_imports"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "ast"
+language = "html"
+extensions = [".html", ".htm"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+test_ids = ["test_html_adapter_extracts_elements_ids_and_resource_imports"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+# --- CFG ---
+[[support]]
+feature = "cfg"
+language = "rust"
+extensions = [".rs"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = ["cfg::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "cfg"
+language = "python"
+extensions = [".py", ".pyw"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = ["cfg::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "cfg"
+language = "javascript"
+extensions = [".js", ".mjs", ".cjs", ".jsx"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = ["cfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "cfg"
+language = "typescript"
+extensions = [".ts", ".mts", ".cts"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = ["cfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = [".d.ts/.d.mts/.d.cts skipped as declaration-only; dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "cfg"
+language = "tsx"
+extensions = [".tsx"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = ["cfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "cfg"
+language = "go"
+extensions = [".go"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = ["cfg::tests::extra_langs::test_go_methods_defer_switch_select_goto_and_closures"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "cfg"
+language = "css"
+extensions = [".css"]
+implementation = "not_applicable"
+verification = "not_tested"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = []
+limitations = ["Declarative stylesheet; no executable control flow"]
+
+[[support]]
+feature = "cfg"
+language = "html"
+extensions = [".html", ".htm"]
+implementation = "not_applicable"
+verification = "not_tested"
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+test_ids = []
+limitations = ["Declarative markup; no executable control flow"]
+
+# --- DFG ---
+[[support]]
+feature = "dfg"
+language = "rust"
+extensions = [".rs"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = ["dfg::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "dfg"
+language = "python"
+extensions = [".py", ".pyw"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = ["dfg::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "dfg"
+language = "javascript"
+extensions = [".js", ".mjs", ".cjs", ".jsx"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = ["dfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "dfg"
+language = "typescript"
+extensions = [".ts", ".mts", ".cts"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = ["dfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = [".d.ts/.d.mts/.d.cts skipped as declaration-only; dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "dfg"
+language = "tsx"
+extensions = [".tsx"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = ["dfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "dfg"
+language = "go"
+extensions = [".go"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = ["dfg::tests::extra_langs"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Dynamic grammar E2E pending Step 3"]
+
+[[support]]
+feature = "dfg"
+language = "css"
+extensions = [".css"]
+implementation = "not_applicable"
+verification = "not_tested"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = []
+limitations = ["Declarative stylesheet; no variable def-use"]
+
+[[support]]
+feature = "dfg"
+language = "html"
+extensions = [".html", ".htm"]
+implementation = "not_applicable"
+verification = "not_tested"
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+test_ids = []
+limitations = ["Declarative markup; no variable def-use"]
+
+# --- Clone Detection (Rust/Python only today) ---
+[[support]]
+feature = "clone_detection"
+language = "rust"
+extensions = [".rs"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+test_ids = ["clone_gate::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "clone_detection"
+language = "python"
+extensions = [".py"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+test_ids = ["clone_gate::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "clone_detection"
+language = "javascript"
+extensions = [".js", ".mjs", ".cjs", ".jsx"]
+implementation = "planned"
+verification = "not_tested"
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+test_ids = []
+limitations = ["Not yet implemented in clone_gate.rs"]
+
+[[support]]
+feature = "clone_detection"
+language = "typescript"
+extensions = [".ts", ".mts", ".cts"]
+implementation = "planned"
+verification = "not_tested"
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+test_ids = []
+limitations = ["Not yet implemented in clone_gate.rs"]
+
+[[support]]
+feature = "clone_detection"
+language = "tsx"
+extensions = [".tsx"]
+implementation = "planned"
+verification = "not_tested"
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+test_ids = []
+limitations = ["Not yet implemented in clone_gate.rs"]
+
+[[support]]
+feature = "clone_detection"
+language = "go"
+extensions = [".go"]
+implementation = "planned"
+verification = "not_tested"
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+test_ids = []
+limitations = ["Not yet implemented in clone_gate.rs"]
+
+# --- Details (param defaults / call-site args) ---
+[[support]]
+feature = "details"
+language = "rust"
+extensions = [".rs"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+test_ids = ["details::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "details"
+language = "python"
+extensions = [".py"]
+implementation = "supported"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+test_ids = ["details::tests"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = []
+
+[[support]]
+feature = "details"
+language = "javascript"
+extensions = [".js", ".mjs", ".cjs", ".jsx"]
+implementation = "unsupported"
+verification = "not_tested"
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+test_ids = []
+limitations = ["Parameter defaults and call-site argument extraction not yet implemented for ECMAScript"]
+
+[[support]]
+feature = "details"
+language = "typescript"
+extensions = [".ts", ".mts", ".cts"]
+implementation = "unsupported"
+verification = "not_tested"
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+test_ids = []
+limitations = ["Parameter defaults and call-site argument extraction not yet implemented for ECMAScript"]
+
+[[support]]
+feature = "details"
+language = "tsx"
+extensions = [".tsx"]
+implementation = "unsupported"
+verification = "not_tested"
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+test_ids = []
+limitations = ["Parameter defaults and call-site argument extraction not yet implemented for TSX"]
+
+[[support]]
+feature = "details"
+language = "go"
+extensions = [".go"]
+implementation = "unsupported"
+verification = "not_tested"
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+test_ids = []
+limitations = ["Parameter defaults and call-site argument extraction not yet implemented for Go"]
+
+# --- Dead Code SCC (CSS/HTML explicitly live-rooted) ---
+[[support]]
+feature = "dead_code"
+language = "css"
+extensions = [".css"]
+implementation = "not_applicable"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-analyzer/src/dead_code.rs"
+test_ids = ["dead_code::tests::test_css_keyframes_not_flagged_as_dead_code_root"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Declarative @keyframes assets are treated as live roots"]
+
+[[support]]
+feature = "dead_code"
+language = "html"
+extensions = [".html", ".htm"]
+implementation = "not_applicable"
+verification = "unit_verified"
+implementation_module = "crates/tarkik-analyzer/src/dead_code.rs"
+test_ids = ["dead_code::tests::test_css_keyframes_not_flagged_as_dead_code_root"]
+last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+limitations = ["Declarative markup elements are treated as live roots"]

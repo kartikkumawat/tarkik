@@ -1,0 +1,126 @@
+# Canonical Tarkik Extension Coverage Inventory
+# Cross-checked against SupportedLanguage::extensions() and dynamic::extension_to_lang_id()
+# Baseline commit: 64ecd37863b380f53198f9354cff793bf50b4bcf
+schema_version = 1
+
+[[extensions]]
+extension = ".rs"
+language = "rust"
+grammar_variant = "rust"
+executable_flow = true
+
+[[extensions]]
+extension = ".py"
+language = "python"
+grammar_variant = "python"
+executable_flow = true
+
+[[extensions]]
+extension = ".pyi"
+language = "python"
+grammar_variant = "python"
+executable_flow = false
+notes = "Type stub declarations"
+
+[[extensions]]
+extension = ".pyw"
+language = "python"
+grammar_variant = "python"
+executable_flow = true
+
+[[extensions]]
+extension = ".js"
+language = "javascript"
+grammar_variant = "javascript"
+executable_flow = true
+
+[[extensions]]
+extension = ".mjs"
+language = "javascript"
+grammar_variant = "javascript"
+executable_flow = true
+
+[[extensions]]
+extension = ".cjs"
+language = "javascript"
+grammar_variant = "javascript"
+executable_flow = true
+
+[[extensions]]
+extension = ".jsx"
+language = "javascript"
+grammar_variant = "javascript"
+executable_flow = true
+notes = "11 syntax errors reported on a React 19 / Vite 6 repo under tree-sitter-javascript 0.23.1 (Issue #9)"
+
+[[extensions]]
+extension = ".ts"
+language = "typescript"
+grammar_variant = "typescript"
+executable_flow = true
+
+[[extensions]]
+extension = ".mts"
+language = "typescript"
+grammar_variant = "typescript"
+executable_flow = true
+
+[[extensions]]
+extension = ".cts"
+language = "typescript"
+grammar_variant = "typescript"
+executable_flow = true
+
+[[extensions]]
+extension = ".d.ts"
+language = "typescript"
+grammar_variant = "typescript"
+executable_flow = false
+notes = "Declaration-only file; skipped for executable CFG/DFG flow"
+
+[[extensions]]
+extension = ".d.mts"
+language = "typescript"
+grammar_variant = "typescript"
+executable_flow = false
+notes = "Declaration-only file; skipped for executable CFG/DFG flow"
+
+[[extensions]]
+extension = ".d.cts"
+language = "typescript"
+grammar_variant = "typescript"
+executable_flow = false
+notes = "Declaration-only file; skipped for executable CFG/DFG flow"
+
+[[extensions]]
+extension = ".tsx"
+language = "tsx"
+grammar_variant = "tsx"
+executable_flow = true
+
+[[extensions]]
+extension = ".go"
+language = "go"
+grammar_variant = "go"
+executable_flow = true
+
+[[extensions]]
+extension = ".css"
+language = "css"
+grammar_variant = "css"
+executable_flow = false
+notes = "Declarative stylesheet; excluded from CFG/DFG and dead-code SCCs"
+
+[[extensions]]
+extension = ".html"
+language = "html"
+grammar_variant = "html"
+executable_flow = false
+notes = "Declarative markup; excluded from CFG/DFG and dead-code SCCs"
+
+[[extensions]]
+extension = ".htm"
+language = "html"
+grammar_variant = "html"
+executable_flow = false
+notes = "Declarative markup; excluded from CFG/DFG and dead-code SCCs"

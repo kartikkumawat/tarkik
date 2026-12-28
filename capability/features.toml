@@ -1,0 +1,165 @@
+# Canonical Tarkik Feature Inventory
+# Baseline commit: 64ecd37863b380f53198f9354cff793bf50b4bcf
+schema_version = 1
+
+[[features]]
+id = "ast"
+name = "AST Parsing"
+category = "parsing"
+entrypoints = ["tarkik <dir>", "tarkik symbols", "mcp:get_file_context"]
+implementation_module = "crates/tarkik-parser/src/cst_walker.rs"
+depends_on = []
+required_verification = "unit_verified"
+
+[[features]]
+id = "symbols"
+name = "Symbol Extraction"
+category = "indexing"
+entrypoints = ["tarkik symbols", "mcp:search_symbols"]
+implementation_module = "crates/tarkik-semantic/src/symbol_table.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "call_graph"
+name = "Call Graph & Cycles"
+category = "graph"
+entrypoints = ["tarkik <dir>", "mcp:get_call_graph"]
+implementation_module = "crates/tarkik-graph/src/builder.rs"
+depends_on = ["symbols"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "cfg"
+name = "Control Flow Graph"
+category = "graph"
+entrypoints = ["tarkik flow <target>", "mcp:tarkik_verify"]
+implementation_module = "crates/tarkik-parser/src/cfg.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "dfg"
+name = "Data Flow Graph"
+category = "graph"
+entrypoints = ["tarkik flow <target> --dfg"]
+implementation_module = "crates/tarkik-parser/src/dfg.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "dead_code"
+name = "Dead-Code SCC Archaeology"
+category = "static_analysis"
+entrypoints = ["tarkik audit"]
+implementation_module = "crates/tarkik-analyzer/src/dead_code.rs"
+depends_on = ["call_graph"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "audit_rules"
+name = "Static Optimization & Security Rules"
+category = "static_analysis"
+entrypoints = ["tarkik audit"]
+implementation_module = "crates/tarkik-analyzer/src/rules.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "clone_detection"
+name = "Structural Clone Detection"
+category = "structural"
+entrypoints = ["tarkik find-reusable"]
+implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "symbol_occ"
+name = "Symbol OCC Digests"
+category = "structural"
+entrypoints = ["mcp:tarkik_edit", "mcp:edit_lines"]
+implementation_module = "crates/tarkik-analyzer/src/symbol_occ.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "details"
+name = "Parameter Defaults & Call-Site Details"
+category = "semantic"
+entrypoints = ["tarkik ui", "mcp:get_function_context"]
+implementation_module = "crates/tarkik-semantic/src/details.rs"
+depends_on = ["symbols"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "database"
+name = "Database / ORM Schema Extraction"
+category = "semantic"
+entrypoints = ["tarkik ui", "tarkik review-proof"]
+implementation_module = "crates/tarkik-semantic/src/database.rs"
+depends_on = ["ast"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "impact"
+name = "Change Impact Analysis"
+category = "change_intelligence"
+entrypoints = ["tarkik impact <symbol>", "mcp:analyze_change_impact"]
+implementation_module = "crates/tarkik-impact/src/analyzer.rs"
+depends_on = ["call_graph"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "review_pack"
+name = "Review Pack & Diff Analysis"
+category = "change_intelligence"
+entrypoints = ["tarkik review-pack", "tarkik review-proof"]
+implementation_module = "crates/tarkik-impact/src/lib.rs"
+depends_on = ["impact", "cfg", "dfg"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "context_pack"
+name = "Progressive Context Packing"
+category = "ai_mcp"
+entrypoints = ["tarkik pack", "tarkik context-lint", "mcp:build_context"]
+implementation_module = "crates/tarkik-context/src/builder.rs"
+depends_on = ["symbols", "call_graph"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "mcp_server"
+name = "MCP Server (Legacy 16+1 & Compact 3+1)"
+category = "ai_mcp"
+entrypoints = ["tarkik mcp", "tarkik-mcp"]
+implementation_module = "apps/tarkik-mcp/src/tools.rs"
+depends_on = ["symbols", "call_graph", "impact", "symbol_occ"]
+required_verification = "e2e_verified"
+
+[[features]]
+id = "explorer_ui"
+name = "Interactive Workflow & Schema Explorer"
+category = "operations"
+entrypoints = ["tarkik ui", "tarkik explorer", "tarkik-explorer"]
+implementation_module = "crates/tarkik-explorer/src/engine.rs"
+depends_on = ["symbols", "call_graph", "database"]
+required_verification = "unit_verified"
+
+[[features]]
+id = "dynamic_grammars"
+name = "Signed Dynamic Grammar Loader"
+category = "operations"
+entrypoints = ["tarkik lang install", "tarkik lang list", "tarkik lang activate", "tarkik lang deactivate"]
+implementation_module = "crates/tarkik-language/src/dynamic.rs"
+depends_on = []
+required_verification = "unit_verified"
+
+[[features]]
+id = "trace_import"
+name = "LCOV Trace Import & Test Slicing"
+category = "operations"
+entrypoints = ["tarkik trace import", "tarkik impact --tests"]
+implementation_module = "apps/tarkik-cli/src/main.rs"
+depends_on = ["impact"]
+required_verification = "e2e_verified"
