@@ -30,7 +30,6 @@ jobs:
   build-binaries:
     name: Build Release Binaries (${{ matrix.os }})
     timeout-minutes: 45
-    if: ${{ true }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -87,7 +86,6 @@ jobs:
     name: Real-World Suite (${{ matrix.os }} / ${{ matrix.repo }})
     needs: build-binaries
     timeout-minutes: 60
-    if: ${{ true }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
