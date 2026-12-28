@@ -399,10 +399,10 @@ feature = "dead_code"
 language = "css"
 extensions = [".css"]
 implementation = "supported"
-verification = "unit_verified"
+verification = "integration_verified"
 implementation_module = "crates/tarkik-analyzer/src/dead_code.rs"
-test_ids = ["dead_code::tests::test_css_animation_refs_trace_referenced_and_detect_unused"]
-last_verified_commit = "2b7a01d156e40ce18ce0658bc47107f5db413e97"
+test_ids = ["dead_code::tests::test_css_animation_refs_trace_referenced_and_detect_unused", "dead_code::tests::test_css_dead_code_cross_file_keyframes_integration"]
+last_verified_commit = "ae818b9d6de8d69757b2cffcf7c769823b332eaa"
 limitations = ["Traces CSS animation/animation-name references across CSS files; dynamic JS inline style animation names are not traced"]
 
 [[support]]

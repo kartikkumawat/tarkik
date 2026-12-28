@@ -1004,4 +1004,67 @@ pub fn main() {
             &covered,
         ));
     }
+
+    #[test]
+    fn test_css_dead_code_cross_file_keyframes_integration() {
+        let dir = tempdir().unwrap();
+        let styles = dir.path().join("styles");
+        std::fs::create_dir_all(&styles).unwrap();
+        std::fs::write(
+            styles.join("animations.css"),
+            r#"
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes slideIn { from { transform: translateX(-8px); } to { transform: translateX(0); } }
+@keyframes unusedSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            styles.join("components.css"),
+            r#"
+.hero { animation: fadeIn 0.3s ease-in forwards; }
+.drawer { animation-name: slideIn; }
+"#,
+        )
+        .unwrap();
+
+        let reg = Arc::new(LanguageRegistry::new());
+        let pipeline = SemanticPipeline::new(Arc::clone(&reg));
+        let summary = pipeline.ingest_repository(dir.path()).unwrap();
+        let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+        let file_map: HashMap<u32, String> = summary
+            .files
+            .iter()
+            .map(|f| (f.semantic.file_id.as_u32(), f.relative_path.clone()))
+            .collect();
+
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            pipeline.symbol_table(),
+            pipeline.interner(),
+            &file_map,
+            &HashSet::new(),
+            &reg,
+        );
+
+        let flagged: Vec<String> = report
+            .findings
+            .iter()
+            .flat_map(|f| f.symbols.iter().cloned())
+            .collect();
+
+        assert!(
+            !flagged.iter().any(|s| s.contains("fadeIn")),
+            "Cross-file referenced @keyframes fadeIn must NOT be flagged: {flagged:?}"
+        );
+        assert!(
+            !flagged.iter().any(|s| s.contains("slideIn")),
+            "Cross-file referenced @keyframes slideIn must NOT be flagged: {flagged:?}"
+        );
+        assert!(
+            flagged.iter().any(|s| s.contains("unusedSpin")),
+            "Genuinely unreferenced @keyframes unusedSpin MUST be flagged: {flagged:?}"
+        );
+    }
 }
