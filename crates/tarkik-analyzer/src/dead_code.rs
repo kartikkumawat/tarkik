@@ -173,10 +173,7 @@ fn is_phase1_static_root(
         return true;
     }
     let lower_ext_path = rel_path.to_ascii_lowercase();
-    if lower_ext_path.ends_with(".css")
-        || lower_ext_path.ends_with(".html")
-        || lower_ext_path.ends_with(".htm")
-    {
+    if lower_ext_path.ends_with(".html") || lower_ext_path.ends_with(".htm") {
         return true;
     }
     if runtime_covered.contains(name) || runtime_covered.contains(qualified_name) {
@@ -199,6 +196,151 @@ fn is_phase1_static_root(
         }
     }
     false
+}
+
+/// Extracts referenced `@keyframes` animation names from CSS `animation` and `animation-name`
+/// declarations (supporting comma-separated shorthand lists and ignoring comments/keywords/durations).
+pub fn extract_css_animation_refs(css: &str) -> HashSet<String> {
+    let mut refs = HashSet::new();
+    let stripped = strip_css_comments(css);
+    for decl in stripped.split([';', '{', '}']) {
+        let trimmed = decl.trim();
+        let Some((prop, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let prop_lower = prop.trim().to_ascii_lowercase();
+        if prop_lower == "animation-name" {
+            for item in value.split(',') {
+                let name = item.trim();
+                if is_css_keyframe_ident(name) {
+                    refs.insert(name.to_string());
+                }
+            }
+        } else if prop_lower == "animation" {
+            for item in split_top_level_commas(value) {
+                for tok in split_top_level_whitespace(item) {
+                    if is_css_keyframe_ident(tok) {
+                        refs.insert(tok.to_string());
+                    }
+                }
+            }
+        }
+    }
+    refs
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("*/") {
+            rest = &after[end + 2..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(s[start..].trim());
+    parts
+}
+
+fn split_top_level_whitespace(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => {
+                if start.is_none() {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            ')' => depth = depth.saturating_sub(1),
+            c if c.is_whitespace() && depth == 0 => {
+                if let Some(st) = start.take() {
+                    parts.push(&s[st..i]);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(i);
+                }
+            }
+        }
+    }
+    if let Some(st) = start {
+        parts.push(&s[st..]);
+    }
+    parts
+}
+
+fn is_css_keyframe_ident(tok: &str) -> bool {
+    let t = tok.trim();
+    if t.is_empty() || t.contains('(') || t.contains(')') {
+        return false;
+    }
+    let first = t.chars().next().unwrap();
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '-') {
+        return false;
+    }
+    // Reject CSS custom property references (--foo) and durations / numbers.
+    if t.starts_with("--") {
+        return false;
+    }
+    if !t
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    !matches!(
+        lower.as_str(),
+        "none"
+            | "infinite"
+            | "normal"
+            | "reverse"
+            | "alternate"
+            | "alternate-reverse"
+            | "forwards"
+            | "backwards"
+            | "both"
+            | "running"
+            | "paused"
+            | "ease"
+            | "ease-in"
+            | "ease-out"
+            | "ease-in-out"
+            | "linear"
+            | "step-start"
+            | "step-end"
+            | "inherit"
+            | "initial"
+            | "unset"
+            | "revert"
+            | "revert-layer"
+    )
 }
 
 /// AST inspection summary for one candidate file during Phase 2 confirmation.
@@ -522,6 +664,29 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
     }
 
+    // If any candidate lives in a CSS file, scan all known CSS files in the repo graph for
+    // `animation` / `animation-name` references so cross-file @keyframes are preserved while
+    // genuinely unreferenced @keyframes remain detectable.
+    let has_css_candidate = live_ids.iter().any(|sym| {
+        !reachable.contains(sym)
+            && sym_meta
+                .get(sym)
+                .is_some_and(|(_, _, _, _, rel, _)| rel.to_ascii_lowercase().ends_with(".css"))
+    });
+    if has_css_candidate {
+        let mut css_files: HashSet<&str> = HashSet::new();
+        for (_, _, _, _, rel, _) in sym_meta.values() {
+            if !rel.is_empty() && rel.to_ascii_lowercase().ends_with(".css") {
+                css_files.insert(rel.as_str());
+            }
+        }
+        for rel in css_files {
+            if let Ok(css_src) = std::fs::read_to_string(repo_root.join(rel)) {
+                global_exempt_names.extend(extract_css_animation_refs(&css_src));
+            }
+        }
+    }
+
     let mut exempted_count = 0usize;
     let mut phase2_roots: VecDeque<SymbolId> = VecDeque::new();
     for &sym in &live_ids {
@@ -796,22 +961,46 @@ pub fn main() {
     }
 
     #[test]
-    fn test_css_keyframes_not_flagged_as_dead_code_root() {
+    fn test_css_animation_refs_trace_referenced_and_detect_unused() {
+        let css = r#"
+            /* animation: commentedOut 1s linear; */
+            .hero { animation: fadeIn 0.3s ease-in forwards; }
+            .modal { animation-name: slideIn, bounceUp; }
+            .multi { animation: 200ms cubic-bezier(0.2, 0, 0, 1) infinite alternate pulse, var(--d) spin; }
+            .off { animation: none; }
+            @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+            @keyframes unusedAnim { from { opacity: 1; } to { opacity: 0; } }
+        "#;
+        let refs = extract_css_animation_refs(css);
+        assert!(refs.contains("fadeIn"));
+        assert!(refs.contains("slideIn"));
+        assert!(refs.contains("bounceUp"));
+        assert!(refs.contains("pulse"));
+        assert!(refs.contains("spin"));
+        assert!(!refs.contains("commentedOut"));
+        assert!(!refs.contains("unusedAnim"));
+        assert!(!refs.contains("none"));
+        assert!(!refs.contains("infinite"));
+        assert!(!refs.contains("alternate"));
+        assert!(!refs.contains("forwards"));
+        assert!(!refs.contains("ease-in"));
+
+        // End-to-end dead-code SCC check: HTML stays live-rooted, CSS uses reference tracing.
         let covered = HashSet::new();
-        assert!(is_phase1_static_root(
-            "fadeIn",
-            "fadeIn",
-            SymbolKind::Function,
-            Visibility::Public,
-            "src/styles/app.css",
-            &covered,
-        ));
         assert!(is_phase1_static_root(
             "div",
             "div",
             SymbolKind::Function,
             Visibility::Public,
             "index.html",
+            &covered,
+        ));
+        assert!(!is_phase1_static_root(
+            "unusedAnim",
+            "unusedAnim",
+            SymbolKind::Function,
+            Visibility::Public,
+            "styles/animations.css",
             &covered,
         ));
     }

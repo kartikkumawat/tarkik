@@ -398,12 +398,12 @@ limitations = ["Parameter defaults and call-site argument extraction not yet imp
 feature = "dead_code"
 language = "css"
 extensions = [".css"]
-implementation = "not_applicable"
+implementation = "supported"
 verification = "unit_verified"
 implementation_module = "crates/tarkik-analyzer/src/dead_code.rs"
-test_ids = ["dead_code::tests::test_css_keyframes_not_flagged_as_dead_code_root"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
-limitations = ["Declarative @keyframes assets are treated as live roots"]
+test_ids = ["dead_code::tests::test_css_animation_refs_trace_referenced_and_detect_unused"]
+last_verified_commit = "2b7a01d156e40ce18ce0658bc47107f5db413e97"
+limitations = ["Traces CSS animation/animation-name references across CSS files; dynamic JS inline style animation names are not traced"]
 
 [[support]]
 feature = "dead_code"
@@ -412,6 +412,6 @@ extensions = [".html", ".htm"]
 implementation = "not_applicable"
 verification = "unit_verified"
 implementation_module = "crates/tarkik-analyzer/src/dead_code.rs"
-test_ids = ["dead_code::tests::test_css_keyframes_not_flagged_as_dead_code_root"]
-last_verified_commit = "64ecd37863b380f53198f9354cff793bf50b4bcf"
+test_ids = ["dead_code::tests::test_css_animation_refs_trace_referenced_and_detect_unused"]
+last_verified_commit = "2b7a01d156e40ce18ce0658bc47107f5db413e97"
 limitations = ["Declarative markup elements are treated as live roots"]
