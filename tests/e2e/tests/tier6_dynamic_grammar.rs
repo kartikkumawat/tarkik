@@ -7,6 +7,8 @@
 //!   from GitHub Releases, restarts fresh CLI and MCP subprocesses, verifies `flow --dfg`,
 //!   `symbols`, `search_symbols`, deactivate/activate persistence, and tamper rejection.
 
+#![cfg(not(feature = "bundled-extra-langs"))]
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
