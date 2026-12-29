@@ -632,8 +632,187 @@ impl SemanticAnalyzer {
                 }
                 return;
             }
+            "statement_block" => {
+                // Pre-collect local variable/function/class declarations in this block so
+                // inner references to local bindings are not emitted as external references.
+                let mut added: SmallVec<[String; 8]> = SmallVec::new();
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    collect_js_block_bindings(child, source, local_bindings, &mut added);
+                }
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    self.extract_ecmascript_references(
+                        child,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                for name in &added {
+                    local_bindings.remove(name);
+                }
+                return;
+            }
+            "variable_declarator" => {
+                // Only inspect the initializer value; skip the LHS declaration name.
+                if let Some(val) = node.child_by_field_name("value") {
+                    self.extract_ecmascript_references(
+                        val,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "class_declaration" | "abstract_class_declaration" | "class" => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    // Skip the class's own declaration name identifier.
+                    if child.kind() == "identifier"
+                        || child.kind() == "type_identifier"
+                        || node.child_by_field_name("name").map(|n| n.id()) == Some(child.id())
+                    {
+                        continue;
+                    }
+                    self.extract_ecmascript_references(
+                        child,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "catch_clause" => {
+                let mut bound_names: SmallVec<[String; 8]> = SmallVec::new();
+                let mut defaults: SmallVec<[Node<'_>; 4]> = SmallVec::new();
+                if let Some(param) = node.child_by_field_name("parameter") {
+                    collect_js_pattern_bindings(param, source, &mut bound_names, &mut defaults);
+                }
+                let mut added: SmallVec<[String; 8]> = SmallVec::new();
+                for name in bound_names {
+                    if local_bindings.insert(name.clone()) {
+                        added.push(name);
+                    }
+                }
+                if let Some(body) = node.child_by_field_name("body") {
+                    self.extract_ecmascript_references(
+                        body,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                for name in &added {
+                    local_bindings.remove(name);
+                }
+                return;
+            }
+            "for_in_statement" => {
+                let mut bound_names: SmallVec<[String; 8]> = SmallVec::new();
+                let mut defaults: SmallVec<[Node<'_>; 4]> = SmallVec::new();
+                if let Some(left) = node.child_by_field_name("left") {
+                    if matches!(left.kind(), "lexical_declaration" | "variable_declaration") {
+                        let mut lc = left.walk();
+                        for ch in left.named_children(&mut lc) {
+                            if ch.kind() == "variable_declarator" {
+                                if let Some(name_node) = ch.child_by_field_name("name") {
+                                    collect_js_pattern_bindings(
+                                        name_node,
+                                        source,
+                                        &mut bound_names,
+                                        &mut defaults,
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        self.extract_ecmascript_references(
+                            left,
+                            source,
+                            file_id,
+                            scope_tree,
+                            local_bindings,
+                            emitted_spans,
+                            out,
+                            in_jsx_expr,
+                        );
+                    }
+                }
+                if let Some(right) = node.child_by_field_name("right") {
+                    self.extract_ecmascript_references(
+                        right,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                let mut added: SmallVec<[String; 8]> = SmallVec::new();
+                for name in bound_names {
+                    if local_bindings.insert(name.clone()) {
+                        added.push(name);
+                    }
+                }
+                if let Some(body) = node.child_by_field_name("body") {
+                    self.extract_ecmascript_references(
+                        body,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                for name in &added {
+                    local_bindings.remove(name);
+                }
+                return;
+            }
+            "labeled_statement" => {
+                if let Some(body) = node.child_by_field_name("body") {
+                    self.extract_ecmascript_references(
+                        body,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "break_statement" | "continue_statement" => {
+                return;
+            }
             "export_statement" => {
-                if node.child_by_field_name("source").is_some() {
+                let has_source = node.child_by_field_name("source").is_some();
+                if has_source {
                     // Re-export statement: `export { Button } from "./Button"`,
                     // `export { default as Page } from "./Page"`, `export * from "./components"`.
                     let mut cursor = node.walk();
@@ -677,6 +856,25 @@ impl SemanticAnalyzer {
                     }
                     return;
                 }
+            }
+            "export_specifier" => {
+                // Local export specifier: `export { Header, Footer as SiteFooter }`
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    if let Ok(text) = name_node.utf8_text(source) {
+                        if text != "default" && !local_bindings.contains(text) {
+                            self.emit_reference(
+                                text,
+                                ReferenceKind::VariableAccess,
+                                &name_node,
+                                file_id,
+                                scope_tree,
+                                emitted_spans,
+                                out,
+                            );
+                        }
+                    }
+                }
+                return;
             }
             "jsx_opening_element" | "jsx_self_closing_element" => {
                 if let Some(name_node) = node.child_by_field_name("name") {
@@ -791,22 +989,20 @@ impl SemanticAnalyzer {
                     }
 
                     if target.kind() == "member_expression" {
-                        if in_jsx_expr {
-                            if let Some(obj) = target
-                                .child_by_field_name("object")
-                                .or_else(|| target.named_child(0))
-                            {
-                                self.extract_ecmascript_references(
-                                    obj,
-                                    source,
-                                    file_id,
-                                    scope_tree,
-                                    local_bindings,
-                                    emitted_spans,
-                                    out,
-                                    true,
-                                );
-                            }
+                        if let Some(obj) = target
+                            .child_by_field_name("object")
+                            .or_else(|| target.named_child(0))
+                        {
+                            self.extract_ecmascript_references(
+                                obj,
+                                source,
+                                file_id,
+                                scope_tree,
+                                local_bindings,
+                                emitted_spans,
+                                out,
+                                in_jsx_expr,
+                            );
                         }
                         let prop_node = target.child_by_field_name("property").unwrap_or(target);
                         if let Ok(text) = prop_node.utf8_text(source) {
@@ -928,19 +1124,22 @@ impl SemanticAnalyzer {
                 return;
             }
             "identifier" | "shorthand_property_identifier" => {
-                if in_jsx_expr {
-                    if let Ok(text) = node.utf8_text(source) {
-                        if !local_bindings.contains(text) {
-                            self.emit_reference(
-                                text,
-                                ReferenceKind::VariableAccess,
-                                &node,
-                                file_id,
-                                scope_tree,
-                                emitted_spans,
-                                out,
-                            );
-                        }
+                if let Ok(text) = node.utf8_text(source) {
+                    if !local_bindings.contains(text)
+                        && !matches!(
+                            text,
+                            "undefined" | "NaN" | "Infinity" | "arguments" | "globalThis"
+                        )
+                    {
+                        self.emit_reference(
+                            text,
+                            ReferenceKind::VariableAccess,
+                            &node,
+                            file_id,
+                            scope_tree,
+                            emitted_spans,
+                            out,
+                        );
                     }
                 }
                 return;
@@ -961,6 +1160,47 @@ impl SemanticAnalyzer {
                 in_jsx_expr,
             );
         }
+    }
+}
+
+fn collect_js_block_bindings(
+    stmt: Node<'_>,
+    source: &[u8],
+    local_bindings: &mut HashSet<String>,
+    added: &mut SmallVec<[String; 8]>,
+) {
+    match stmt.kind() {
+        "lexical_declaration" | "variable_declaration" => {
+            let mut bound: SmallVec<[String; 8]> = SmallVec::new();
+            let mut defaults: SmallVec<[Node<'_>; 4]> = SmallVec::new();
+            let mut cursor = stmt.walk();
+            for ch in stmt.named_children(&mut cursor) {
+                if ch.kind() == "variable_declarator" {
+                    if let Some(name_node) = ch.child_by_field_name("name") {
+                        collect_js_pattern_bindings(name_node, source, &mut bound, &mut defaults);
+                    }
+                }
+            }
+            for name in bound {
+                if local_bindings.insert(name.clone()) {
+                    added.push(name);
+                }
+            }
+        }
+        "function_declaration"
+        | "generator_function_declaration"
+        | "class_declaration"
+        | "abstract_class_declaration" => {
+            if let Some(name_node) = stmt.child_by_field_name("name") {
+                if let Ok(text) = name_node.utf8_text(source) {
+                    let s = text.to_string();
+                    if local_bindings.insert(s.clone()) {
+                        added.push(s);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 

@@ -303,11 +303,17 @@ impl LanguageAdapter for EcmaScriptAdapter {
                     }
                 }
                 "import_specifier" => {
-                    if let Some(name_node) = cur
+                    let name_text = cur
                         .child_by_field_name("name")
-                        .or_else(|| cur.child_by_field_name("alias"))
-                    {
-                        if let Some(txt) = Self::text(&name_node, source) {
+                        .and_then(|n| Self::text(&n, source));
+                    let alias_text = cur
+                        .child_by_field_name("alias")
+                        .and_then(|n| Self::text(&n, source));
+                    if let Some(txt) = name_text {
+                        imported_symbols.push(txt.to_string());
+                    }
+                    if let Some(txt) = alias_text {
+                        if name_text != Some(txt) {
                             imported_symbols.push(txt.to_string());
                         }
                     }
@@ -392,7 +398,7 @@ mod tests {
             .set_language(&ts_adapter.tree_sitter_language())
             .unwrap();
         let ts_src = br#"
-import { createServer, type ViteDevServer } from 'vite';
+import { createServer as startServer, type ViteDevServer } from 'vite';
 import * as path from "path";
 
 export interface Config {
@@ -407,7 +413,7 @@ export enum Status {
 
 /** Boots the server cleanly. */
 export async function bootServer<T>(host: string, port: number = 3000): Promise<T> {
-    return createServer(host, port) as T;
+    return startServer(host, port) as T;
 }
 
 class Client {
@@ -435,10 +441,9 @@ class Client {
                 stack.push(ch);
             }
         }
-        assert!(imports
-            .iter()
-            .any(|i| i.module_path == "vite"
-                && i.imported_symbols.contains(&"createServer".to_string())));
+        assert!(imports.iter().any(|i| i.module_path == "vite"
+            && i.imported_symbols.contains(&"createServer".to_string())
+            && i.imported_symbols.contains(&"startServer".to_string())));
         assert!(imports
             .iter()
             .any(|i| i.module_path == "path" && i.is_glob && i.alias.as_deref() == Some("path")));

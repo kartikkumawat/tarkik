@@ -458,3 +458,66 @@ export function App() {
         .expect("Page ref in App");
     assert_eq!(app_page.confidence, Confidence::Confirmed);
 }
+
+#[test]
+fn test_react19_value_refs_context_router_memo_and_exports() {
+    let Some(registry) = tsx_registry() else {
+        return;
+    };
+    let pool = ParserPool::new(Arc::clone(&registry));
+    let interner = Arc::new(StringInterner::new());
+    let symbol_table = Arc::new(SymbolTable::new());
+    let analyzer = SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+
+    let code = r#"
+import { Button as PrimaryButton } from "./Button";
+
+const router = createBrowserRouter([
+    { path: "/", Component: HomePage },
+]);
+
+const MemoCard = React.memo(RawCard);
+
+function App() {
+    const auth = useContext(AuthContext);
+    const localTmp = auth.user;
+    return <main>{localTmp && <PrimaryButton />}</main>;
+}
+
+export { Header };
+export default App;
+"#;
+    let parsed = pool
+        .parse_source(SupportedLanguage::Tsx, code)
+        .expect("parse react19");
+    let summary = analyzer
+        .analyze_file(FileId::new(500), &parsed, code.as_bytes())
+        .expect("analyze react19");
+
+    let names = ref_names(&summary, &interner);
+
+    for expected in [
+        "createBrowserRouter",
+        "HomePage",
+        "React",
+        "RawCard",
+        "useContext",
+        "AuthContext",
+        "PrimaryButton",
+        "Header",
+        "App",
+    ] {
+        assert!(
+            ref_count(&summary, &interner, expected) >= 1,
+            "{expected} should be referenced, got: {names:?}"
+        );
+    }
+
+    for excluded in ["auth", "localTmp", "user", "path", "Component", "main"] {
+        assert_eq!(
+            ref_count(&summary, &interner, excluded),
+            0,
+            "{excluded} must be excluded, got: {names:?}"
+        );
+    }
+}

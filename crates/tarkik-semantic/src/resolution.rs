@@ -269,12 +269,21 @@ fn import_matches_direct(import: &ImportInfo, name_str: &str) -> bool {
 }
 
 fn import_module_segment(import: &ImportInfo) -> &str {
-    import
+    let base = import
         .module_path
         .split("::")
         .last()
-        .and_then(|segment| segment.rsplit('.').next())
-        .unwrap_or(&import.module_path)
+        .and_then(|segment| segment.rsplit('/').next())
+        .unwrap_or(&import.module_path);
+    if import.module_path.contains('/') {
+        for ext in [".tsx", ".ts", ".jsx", ".js", ".mts", ".cts", ".mjs", ".cjs"] {
+            if let Some(stripped) = base.strip_suffix(ext) {
+                return stripped;
+            }
+        }
+        return base;
+    }
+    base.rsplit('.').next().unwrap_or(base)
 }
 
 fn qname_matches_import(qname: &str, imported_module: &str, import: &ImportInfo) -> bool {
