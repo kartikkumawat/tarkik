@@ -24,13 +24,8 @@ jobs:
         run: cargo build --release -p tarkik-cli --message-format=short
 
       - name: Build dynamic grammar shared libraries (.so / .dylib / .dll)
-        run: |
-          cargo build --release \
-            -p tarkik-grammar-go \
-            -p tarkik-grammar-javascript \
-            -p tarkik-grammar-tsx \
-            -p tarkik-grammar-typescript \
-            --message-format=short
+        shell: bash
+        run: cargo build --release -p tarkik-grammar-go -p tarkik-grammar-javascript -p tarkik-grammar-tsx -p tarkik-grammar-typescript --message-format=short
 
       - name: Run sequential crate tests
         shell: bash
