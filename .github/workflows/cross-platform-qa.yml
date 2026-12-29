@@ -1,0 +1,51 @@
+# Native cross-platform QA matrix for Linux (.so), macOS (.dylib), and Windows (.dll).
+name: Cross-Platform Tarkik QA (Linux / macOS / Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  native-qa:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Tarkik
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build tarkik-cli (release)
+        run: cargo build --release -p tarkik-cli --message-format=short
+
+      - name: Build dynamic grammar shared libraries (.so / .dylib / .dll)
+        run: |
+          cargo build --release \
+            -p tarkik-grammar-go \
+            -p tarkik-grammar-javascript \
+            -p tarkik-grammar-tsx \
+            -p tarkik-grammar-typescript \
+            --message-format=short
+
+      - name: Run sequential crate tests
+        shell: bash
+        run: |
+          cargo test -p tarkik-language --features dynamic-grammars --message-format=short
+          cargo test -p tarkik-parser --features bundled-extra-langs --message-format=short
+          cargo test -p tarkik-semantic --features bundled-extra-langs --test integration_semantic --message-format=short
+          cargo test -p tarkik-analyzer --message-format=short
+          cargo test -p tarkik-cli --message-format=short
+
+      - name: Verify CLI build-info & symbols JSON contract
+        shell: bash
+        run: |
+          BIN="target/release/tarkik"
+          if [ -f "target/release/tarkik.exe" ]; then BIN="target/release/tarkik.exe"; fi
+          "$BIN" --build-info
+          "$BIN" symbols . --limit 5 --json
+          "$BIN" audit . --no-tests --json > /dev/null
