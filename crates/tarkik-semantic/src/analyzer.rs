@@ -3,9 +3,12 @@
 //! Transforms Phase 2 syntax artifacts (`ParsedFile`) into rich Phase 3 semantic models
 //! with hierarchical scopes, indexed symbol records, and resolved references.
 
+use smallvec::SmallVec;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tarkik_core::{Confidence, FileId, Position, Span, StringInterner, SymbolId};
+use tarkik_language::{ImportInfo, SupportedLanguage};
 use tarkik_parser::ParsedFile;
 use tree_sitter::Node;
 
@@ -231,7 +234,22 @@ impl SemanticAnalyzer {
 
         // Phase 3.2: Extract Syntactic Identifier References from AST
         let mut references = Vec::new();
-        self.extract_ast_references(&root_node, source, file_id, &scope_tree, &mut references);
+        if is_ecmascript_language(parsed.language) {
+            let mut local_bindings = HashSet::new();
+            let mut emitted_spans = HashSet::new();
+            self.extract_ecmascript_references(
+                root_node,
+                source,
+                file_id,
+                &scope_tree,
+                &mut local_bindings,
+                &mut emitted_spans,
+                &mut references,
+                false,
+            );
+        } else {
+            self.extract_ast_references(&root_node, source, file_id, &scope_tree, &mut references);
+        }
 
         // Phase 3.3: Scope-Aware Reference Resolution (deferred in batch repository pipelines)
         let mut confirmed = 0;
@@ -240,12 +258,35 @@ impl SemanticAnalyzer {
 
         if resolve_references {
             let resolver = ReferenceResolver::new(&self.symbol_table);
-            resolver.resolve_all(
-                &mut references,
-                &scope_tree,
-                &parsed.imports,
-                &self.interner,
-            );
+            if is_ecmascript_language(parsed.language) {
+                let reexports = collect_ecmascript_reexports(&root_node, source);
+                if reexports.is_empty() {
+                    resolver.resolve_all(
+                        &mut references,
+                        &scope_tree,
+                        &parsed.imports,
+                        &self.interner,
+                    );
+                } else {
+                    let mut all_imports =
+                        Vec::with_capacity(parsed.imports.len() + reexports.len());
+                    all_imports.extend(parsed.imports.iter().cloned());
+                    all_imports.extend(reexports);
+                    resolver.resolve_all(
+                        &mut references,
+                        &scope_tree,
+                        &all_imports,
+                        &self.interner,
+                    );
+                }
+            } else {
+                resolver.resolve_all(
+                    &mut references,
+                    &scope_tree,
+                    &parsed.imports,
+                    &self.interner,
+                );
+            }
 
             unresolved = 0;
             for r in &references {
@@ -404,6 +445,666 @@ impl SemanticAnalyzer {
             }
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_reference(
+        &self,
+        name: &str,
+        kind: ReferenceKind,
+        node: &Node<'_>,
+        file_id: FileId,
+        scope_tree: &ScopeTree,
+        emitted_spans: &mut HashSet<(usize, usize)>,
+        out: &mut Vec<Reference>,
+    ) {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed == "undefined"
+            || !trimmed
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+        {
+            return;
+        }
+        let span_key = (node.start_byte(), node.end_byte());
+        if !emitted_spans.insert(span_key) {
+            return;
+        }
+        let name_id = self.interner.intern(trimmed);
+        let span = node_span(node);
+        let scope_id = scope_tree
+            .find_innermost_scope(span.start)
+            .unwrap_or_else(|| scope_tree.root());
+        out.push(Reference::unresolved(
+            self.next_ref_id(),
+            name_id,
+            kind,
+            file_id,
+            scope_id,
+            span,
+        ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extract_jsx_tag_name_ref(
+        &self,
+        name_node: Node<'_>,
+        source: &[u8],
+        file_id: FileId,
+        scope_tree: &ScopeTree,
+        local_bindings: &HashSet<String>,
+        emitted_spans: &mut HashSet<(usize, usize)>,
+        out: &mut Vec<Reference>,
+        in_member_base: bool,
+    ) {
+        match name_node.kind() {
+            "identifier" => {
+                if let Ok(text) = name_node.utf8_text(source) {
+                    let is_allowed = in_member_base || is_jsx_component_name(text);
+                    if is_allowed && !local_bindings.contains(text) {
+                        self.emit_reference(
+                            text,
+                            ReferenceKind::Call,
+                            &name_node,
+                            file_id,
+                            scope_tree,
+                            emitted_spans,
+                            out,
+                        );
+                    }
+                }
+            }
+            "member_expression" | "jsx_member_expression" => {
+                if let Some(obj) = name_node
+                    .child_by_field_name("object")
+                    .or_else(|| name_node.named_child(0))
+                {
+                    self.extract_jsx_tag_name_ref(
+                        obj,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        true,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Scope-aware AST reference extractor for JavaScript, TypeScript, JSX, and TSX.
+    ///
+    /// Tracks function/arrow/method parameter bindings (including destructured object/array,
+    /// rest, and default patterns) so locally bound parameters are never emitted as external
+    /// references. Extracts JSX component tags (`<Modal />`, `<UI.Button.Icon />`), JSX
+    /// expression references (`onClick={handleClick}`, `{isOpen && <Modal />}`,
+    /// `{items.map(item => item.name)}`), call expressions (excluding dynamic `import()`),
+    /// and re-export specifiers (`export { Button } from "./Button"`).
+    #[allow(clippy::too_many_arguments)]
+    fn extract_ecmascript_references(
+        &self,
+        node: Node<'_>,
+        source: &[u8],
+        file_id: FileId,
+        scope_tree: &ScopeTree,
+        local_bindings: &mut HashSet<String>,
+        emitted_spans: &mut HashSet<(usize, usize)>,
+        out: &mut Vec<Reference>,
+        in_jsx_expr: bool,
+    ) {
+        let kind = node.kind();
+
+        // Skip non-value syntax subtrees and closing JSX tags.
+        if matches!(
+            kind,
+            "jsx_closing_element"
+                | "jsx_text"
+                | "type_annotation"
+                | "type_arguments"
+                | "type_parameters"
+                | "type_alias_declaration"
+                | "interface_declaration"
+                | "comment"
+                | "string"
+                | "template_chars"
+                | "import_statement"
+        ) {
+            return;
+        }
+
+        match kind {
+            "function_declaration"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "arrow_function" => {
+                let mut bound_names: SmallVec<[String; 8]> = SmallVec::new();
+                let mut defaults: SmallVec<[Node<'_>; 4]> = SmallVec::new();
+
+                if let Some(params) = node.child_by_field_name("parameters") {
+                    collect_js_pattern_bindings(params, source, &mut bound_names, &mut defaults);
+                }
+                if let Some(param) = node.child_by_field_name("parameter") {
+                    collect_js_pattern_bindings(param, source, &mut bound_names, &mut defaults);
+                }
+
+                // Evaluate default parameter expressions before binding new parameter names.
+                for def_expr in defaults {
+                    self.extract_ecmascript_references(
+                        def_expr,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+
+                let mut added: SmallVec<[String; 8]> = SmallVec::new();
+                for name in bound_names {
+                    if local_bindings.insert(name.clone()) {
+                        added.push(name);
+                    }
+                }
+
+                if let Some(body) = node.child_by_field_name("body") {
+                    self.extract_ecmascript_references(
+                        body,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+
+                for name in &added {
+                    local_bindings.remove(name);
+                }
+                return;
+            }
+            "export_statement" => {
+                if node.child_by_field_name("source").is_some() {
+                    // Re-export statement: `export { Button } from "./Button"`,
+                    // `export { default as Page } from "./Page"`, `export * from "./components"`.
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        if child.kind() == "export_clause" {
+                            let mut spec_cursor = child.walk();
+                            for spec in child.named_children(&mut spec_cursor) {
+                                if spec.kind() == "export_specifier" {
+                                    let name_node = spec.child_by_field_name("name");
+                                    let alias_node = spec.child_by_field_name("alias");
+                                    let name_text =
+                                        name_node.and_then(|n| n.utf8_text(source).ok());
+                                    if name_text == Some("default") {
+                                        if let Some(alias) = alias_node {
+                                            if let Ok(text) = alias.utf8_text(source) {
+                                                self.emit_reference(
+                                                    text,
+                                                    ReferenceKind::Import,
+                                                    &alias,
+                                                    file_id,
+                                                    scope_tree,
+                                                    emitted_spans,
+                                                    out,
+                                                );
+                                            }
+                                        }
+                                    } else if let (Some(n), Some(text)) = (name_node, name_text) {
+                                        self.emit_reference(
+                                            text,
+                                            ReferenceKind::Import,
+                                            &n,
+                                            file_id,
+                                            scope_tree,
+                                            emitted_spans,
+                                            out,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    self.extract_jsx_tag_name_ref(
+                        name_node,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        false,
+                    );
+                }
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    match child.kind() {
+                        "jsx_attribute" => {
+                            if let Some(val) = child.child_by_field_name("value") {
+                                if matches!(
+                                    val.kind(),
+                                    "jsx_expression" | "jsx_element" | "jsx_self_closing_element"
+                                ) {
+                                    self.extract_ecmascript_references(
+                                        val,
+                                        source,
+                                        file_id,
+                                        scope_tree,
+                                        local_bindings,
+                                        emitted_spans,
+                                        out,
+                                        val.kind() == "jsx_expression",
+                                    );
+                                }
+                            } else {
+                                // Fallback for grammar versions without field name `value`.
+                                let mut ac = child.walk();
+                                for attr_ch in child.named_children(&mut ac) {
+                                    if matches!(
+                                        attr_ch.kind(),
+                                        "jsx_expression"
+                                            | "jsx_element"
+                                            | "jsx_self_closing_element"
+                                    ) {
+                                        self.extract_ecmascript_references(
+                                            attr_ch,
+                                            source,
+                                            file_id,
+                                            scope_tree,
+                                            local_bindings,
+                                            emitted_spans,
+                                            out,
+                                            attr_ch.kind() == "jsx_expression",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        "jsx_expression" => {
+                            self.extract_ecmascript_references(
+                                child,
+                                source,
+                                file_id,
+                                scope_tree,
+                                local_bindings,
+                                emitted_spans,
+                                out,
+                                true,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            "jsx_expression" => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    self.extract_ecmascript_references(
+                        child,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        true,
+                    );
+                }
+                return;
+            }
+            "call_expression" => {
+                if let Some(target) = node
+                    .child_by_field_name("function")
+                    .or_else(|| node.child(0))
+                {
+                    // Dynamic `import("./Dashboard")` is a module loader keyword, not a call ref.
+                    if target.kind() == "import" {
+                        if let Some(args) = node.child_by_field_name("arguments") {
+                            self.extract_ecmascript_references(
+                                args,
+                                source,
+                                file_id,
+                                scope_tree,
+                                local_bindings,
+                                emitted_spans,
+                                out,
+                                in_jsx_expr,
+                            );
+                        }
+                        return;
+                    }
+
+                    if target.kind() == "member_expression" {
+                        if in_jsx_expr {
+                            if let Some(obj) = target
+                                .child_by_field_name("object")
+                                .or_else(|| target.named_child(0))
+                            {
+                                self.extract_ecmascript_references(
+                                    obj,
+                                    source,
+                                    file_id,
+                                    scope_tree,
+                                    local_bindings,
+                                    emitted_spans,
+                                    out,
+                                    true,
+                                );
+                            }
+                        }
+                        let prop_node = target.child_by_field_name("property").unwrap_or(target);
+                        if let Ok(text) = prop_node.utf8_text(source) {
+                            let ident = text.rsplit('.').next().unwrap_or(text).trim();
+                            self.emit_reference(
+                                ident,
+                                ReferenceKind::Call,
+                                &prop_node,
+                                file_id,
+                                scope_tree,
+                                emitted_spans,
+                                out,
+                            );
+                        }
+                    } else if target.kind() == "identifier" {
+                        if let Ok(text) = target.utf8_text(source) {
+                            if !in_jsx_expr || !local_bindings.contains(text) {
+                                self.emit_reference(
+                                    text,
+                                    ReferenceKind::Call,
+                                    &target,
+                                    file_id,
+                                    scope_tree,
+                                    emitted_spans,
+                                    out,
+                                );
+                            }
+                        }
+                    } else {
+                        self.extract_ecmascript_references(
+                            target,
+                            source,
+                            file_id,
+                            scope_tree,
+                            local_bindings,
+                            emitted_spans,
+                            out,
+                            in_jsx_expr,
+                        );
+                    }
+                }
+
+                if let Some(args) = node.child_by_field_name("arguments") {
+                    self.extract_ecmascript_references(
+                        args,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "member_expression" | "jsx_member_expression" => {
+                // Only inspect the receiver/object; exclude `property_identifier`.
+                if let Some(obj) = node
+                    .child_by_field_name("object")
+                    .or_else(|| node.named_child(0))
+                {
+                    self.extract_ecmascript_references(
+                        obj,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "pair" => {
+                // Exclude object literal keys unless computed (`{ [dynamicKey]: value }`).
+                if let Some(key) = node.child_by_field_name("key") {
+                    if key.kind() == "computed_property_name" {
+                        self.extract_ecmascript_references(
+                            key,
+                            source,
+                            file_id,
+                            scope_tree,
+                            local_bindings,
+                            emitted_spans,
+                            out,
+                            in_jsx_expr,
+                        );
+                    }
+                }
+                if let Some(value) = node.child_by_field_name("value") {
+                    self.extract_ecmascript_references(
+                        value,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "as_expression" | "satisfies_expression" => {
+                if let Some(expr) = node.named_child(0) {
+                    self.extract_ecmascript_references(
+                        expr,
+                        source,
+                        file_id,
+                        scope_tree,
+                        local_bindings,
+                        emitted_spans,
+                        out,
+                        in_jsx_expr,
+                    );
+                }
+                return;
+            }
+            "identifier" | "shorthand_property_identifier" => {
+                if in_jsx_expr {
+                    if let Ok(text) = node.utf8_text(source) {
+                        if !local_bindings.contains(text) {
+                            self.emit_reference(
+                                text,
+                                ReferenceKind::VariableAccess,
+                                &node,
+                                file_id,
+                                scope_tree,
+                                emitted_spans,
+                                out,
+                            );
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            self.extract_ecmascript_references(
+                child,
+                source,
+                file_id,
+                scope_tree,
+                local_bindings,
+                emitted_spans,
+                out,
+                in_jsx_expr,
+            );
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn is_ecmascript_language(language: SupportedLanguage) -> bool {
+    matches!(
+        language,
+        SupportedLanguage::JavaScript | SupportedLanguage::TypeScript | SupportedLanguage::Tsx
+    )
+}
+
+#[inline]
+fn is_jsx_component_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+fn collect_js_pattern_bindings<'a>(
+    node: Node<'a>,
+    source: &[u8],
+    bindings: &mut SmallVec<[String; 8]>,
+    defaults: &mut SmallVec<[Node<'a>; 4]>,
+) {
+    match node.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => {
+            if let Ok(text) = node.utf8_text(source) {
+                bindings.push(text.to_string());
+            }
+        }
+        "assignment_pattern" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                collect_js_pattern_bindings(left, source, bindings, defaults);
+            }
+            if let Some(right) = node.child_by_field_name("right") {
+                defaults.push(right);
+            }
+        }
+        "pair_pattern" => {
+            if let Some(value) = node.child_by_field_name("value") {
+                collect_js_pattern_bindings(value, source, bindings, defaults);
+            }
+        }
+        "required_parameter" | "optional_parameter" => {
+            if let Some(pattern) = node
+                .child_by_field_name("pattern")
+                .or_else(|| node.named_child(0))
+            {
+                collect_js_pattern_bindings(pattern, source, bindings, defaults);
+            }
+            if let Some(value) = node.child_by_field_name("value") {
+                defaults.push(value);
+            }
+        }
+        "rest_pattern" | "object_pattern" | "array_pattern" | "formal_parameters" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if !matches!(
+                    child.kind(),
+                    "type_annotation" | "type_arguments" | "type_parameters"
+                ) {
+                    collect_js_pattern_bindings(child, source, bindings, defaults);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collects ECMAScript re-export statements (`export { A } from "./a"`,
+/// `export { default as Page } from "./Page"`, `export * from "./components"`)
+/// as `ImportInfo` entries so the existing `ReferenceResolver` handles them uniformly.
+pub(crate) fn collect_ecmascript_reexports(root: &Node<'_>, source: &[u8]) -> Vec<ImportInfo> {
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor) {
+        if child.kind() != "export_statement" {
+            continue;
+        }
+        let Some(source_node) = child.child_by_field_name("source") else {
+            continue;
+        };
+        let Ok(raw_src) = source_node.utf8_text(source) else {
+            continue;
+        };
+        let module_path = raw_src
+            .trim()
+            .trim_matches(|c| matches!(c, '\'' | '"' | '`'))
+            .to_string();
+        if module_path.is_empty() {
+            continue;
+        }
+
+        let mut imported_symbols = SmallVec::new();
+        let mut alias = None;
+        let mut is_glob = false;
+
+        let mut ec = child.walk();
+        for ch in child.children(&mut ec) {
+            match ch.kind() {
+                "*" => {
+                    is_glob = true;
+                }
+                "namespace_export" => {
+                    is_glob = true;
+                    let mut nc = ch.walk();
+                    for nch in ch.named_children(&mut nc) {
+                        if nch.kind() == "identifier" {
+                            if let Ok(txt) = nch.utf8_text(source) {
+                                alias = Some(txt.to_string());
+                            }
+                        }
+                    }
+                }
+                "export_clause" => {
+                    let mut sc = ch.walk();
+                    for spec in ch.named_children(&mut sc) {
+                        if spec.kind() == "export_specifier" {
+                            let name_text = spec
+                                .child_by_field_name("name")
+                                .and_then(|n| n.utf8_text(source).ok());
+                            let alias_text = spec
+                                .child_by_field_name("alias")
+                                .and_then(|n| n.utf8_text(source).ok());
+                            if name_text == Some("default") {
+                                if let Some(a) = alias_text {
+                                    imported_symbols.push(a.to_string());
+                                }
+                            } else if let Some(n) = name_text {
+                                imported_symbols.push(n.to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        out.push(ImportInfo {
+            module_path,
+            alias,
+            imported_symbols,
+            is_glob,
+        });
+    }
+    out
 }
 
 #[inline]

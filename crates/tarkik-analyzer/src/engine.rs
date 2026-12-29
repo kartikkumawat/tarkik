@@ -37,7 +37,12 @@ impl Default for StaticAnalyzer {
 impl StaticAnalyzer {
     /// Creates a new static analysis engine with default language grammars and parser pool.
     pub fn new() -> Self {
-        let registry = Arc::new(LanguageRegistry::new());
+        Self::with_registry(Arc::new(LanguageRegistry::new()))
+    }
+
+    /// Creates a new static analysis engine using the provided [`LanguageRegistry`]
+    /// so dynamically loaded grammars flow through parsing and AST analysis.
+    pub fn with_registry(registry: Arc<LanguageRegistry>) -> Self {
         let pool = Arc::new(ParserPool::new(Arc::clone(&registry)));
         Self {
             registry,
@@ -140,6 +145,7 @@ impl StaticAnalyzer {
         struct FileAnalysis {
             lines: usize,
             suggestions: Vec<OptimizationSuggestion>,
+            rules_applicable: bool,
         }
 
         // Collect .sql files first when building the repository DDL catalog automatically.
@@ -189,10 +195,15 @@ impl StaticAnalyzer {
             results.push(FileAnalysis {
                 lines: line_count,
                 suggestions,
+                rules_applicable: true,
             });
         }
         for (rel_path, source) in &code_files {
             let line_count = source.lines().count();
+            let rules_applicable =
+                SupportedLanguage::from_path(Path::new(rel_path)).is_some_and(|lang| {
+                    matches!(lang, SupportedLanguage::Rust | SupportedLanguage::Python)
+                });
             let mut suggestions = self.analyze_source(rel_path, source);
             if repo_sql_analyzer.is_some() {
                 suggestions.extend(
@@ -205,17 +216,22 @@ impl StaticAnalyzer {
             results.push(FileAnalysis {
                 lines: line_count,
                 suggestions,
+                rules_applicable,
             });
         }
 
         let mut total_files = 0;
         let mut total_lines = 0;
+        let mut optimization_applicable_files = 0;
         let mut all_suggestions = Vec::new();
         let mut category_counts = HashMap::new();
 
         for res in results {
             total_files += 1;
             total_lines += res.lines;
+            if res.rules_applicable {
+                optimization_applicable_files += 1;
+            }
             for s in &res.suggestions {
                 let cat_key = s.category.to_string();
                 *category_counts.entry(cat_key).or_insert(0) += 1;
@@ -241,6 +257,7 @@ impl StaticAnalyzer {
             health_score,
             category_counts,
             elapsed_ms: elapsed,
+            optimization_applicable_files,
         })
     }
 }

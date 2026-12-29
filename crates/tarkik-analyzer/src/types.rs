@@ -144,9 +144,20 @@ pub struct AnalysisReport {
     pub category_counts: HashMap<String, usize>,
     /// Execution duration in milliseconds.
     pub elapsed_ms: f64,
+    /// Number of analyzed files covered by the analyzer's optimization or SQL rules
+    /// (currently Rust, Python, and SQL). Zero indicates parsed files had no applicable
+    /// optimization rules (e.g., JS/TS/TSX/Go-only repositories).
+    #[serde(default)]
+    pub optimization_applicable_files: usize,
 }
 
 impl AnalysisReport {
+    /// Returns `true` when at least one analyzed file was covered by the analyzer's
+    /// optimization or SQL rules (Rust, Python, or SQL), or when suggestions were emitted.
+    pub fn has_applicable_optimization_rules(&self) -> bool {
+        self.optimization_applicable_files > 0 || !self.suggestions.is_empty()
+    }
+
     /// Computes the overall health score from the detected findings.
     pub fn compute_health_score(suggestions: &[OptimizationSuggestion], lines: usize) -> f64 {
         if lines == 0 {

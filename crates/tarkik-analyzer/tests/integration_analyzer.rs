@@ -318,3 +318,37 @@ fn test_duplicate() {
         "Expected all suggestions in test file to have is_test = true"
     );
 }
+
+#[test]
+fn test_static_analyzer_with_registry_and_applicability() {
+    use std::sync::Arc;
+    use tarkik_language::LanguageRegistry;
+
+    let registry = Arc::new(LanguageRegistry::new());
+    let analyzer = StaticAnalyzer::with_registry(Arc::clone(&registry));
+    assert!(Arc::ptr_eq(analyzer.registry(), &registry));
+
+    // Rust-only repo has applicable optimization rules.
+    let rust_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        rust_dir.path().join("main.rs"),
+        "fn main() { let s = String::from(\"hi\").clone(); let _ = s; }\n",
+    )
+    .unwrap();
+    let rust_report = analyzer.analyze_repository(rust_dir.path()).unwrap();
+    assert_eq!(rust_report.files_analyzed, 1);
+    assert_eq!(rust_report.optimization_applicable_files, 1);
+    assert!(rust_report.has_applicable_optimization_rules());
+
+    // JS/JSX-only repo has 0 applicable optimization rules (must not imply 100.0 optimization audit).
+    let js_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        js_dir.path().join("App.jsx"),
+        "export function App() { return <div>hello</div>; }\n",
+    )
+    .unwrap();
+    let js_report = analyzer.analyze_repository(js_dir.path()).unwrap();
+    assert_eq!(js_report.files_analyzed, 1);
+    assert_eq!(js_report.optimization_applicable_files, 0);
+    assert!(!js_report.has_applicable_optimization_rules());
+}

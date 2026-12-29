@@ -1865,7 +1865,8 @@ fn run_audit(
         );
     }
 
-    let analyzer = StaticAnalyzer::new();
+    let registry = build_configured_registry();
+    let analyzer = StaticAnalyzer::with_registry(Arc::clone(&registry));
     let mut report = analyzer.analyze_repository(&target_dir)?;
 
     if no_tests {
@@ -1886,7 +1887,8 @@ fn run_audit(
     }
 
     let dep_report = tarkik_analyzer::audit_workspace_dependencies(&target_dir);
-    let (dead_code_report, audit_guardrails) = compute_audit_dead_code_and_guardrails(&target_dir);
+    let (dead_code_report, audit_guardrails) =
+        compute_audit_dead_code_and_guardrails(&target_dir, &registry);
     let online_warnings = if online {
         check_public_registries_online(&dep_report)
     } else {
@@ -1941,7 +1943,13 @@ fn run_audit(
         "Analyzed {} source files ({} lines) in {:.2}ms",
         report.files_analyzed, report.lines_analyzed, report.elapsed_ms
     );
-    println!("Code Health Score:   {:.1} / 100.0", report.health_score);
+    let no_applicable_rules =
+        report.files_analyzed > 0 && !report.has_applicable_optimization_rules();
+    if no_applicable_rules {
+        println!("Optimization rules applicable: 0 (not applicable)");
+    } else {
+        println!("Code Health Score:   {:.1} / 100.0", report.health_score);
+    }
 
     let test_count = report.suggestions.iter().filter(|s| s.is_test).count();
     let prod_count = report.suggestions.len() - test_count;
@@ -1961,7 +1969,13 @@ fn run_audit(
     println!("------------------------------------------------------------");
 
     if report.suggestions.is_empty() {
-        println!("No optimization issues detected for the analyzed rules.");
+        if no_applicable_rules {
+            println!(
+                "No optimization rules apply to the analyzed file types (currently Rust, Python, and SQL)."
+            );
+        } else {
+            println!("No optimization issues detected for the analyzed rules.");
+        }
     } else {
         let display_count = report.suggestions.len().min(15);
         println!("Optimization & Diagnostic Suggestions (Top {display_count}):");
@@ -2048,12 +2062,12 @@ fn run_audit(
 
 fn compute_audit_dead_code_and_guardrails(
     target_dir: &Path,
+    registry: &Arc<LanguageRegistry>,
 ) -> (DeadCodeReport, Vec<tarkik_analyzer::GuardrailFinding>) {
     let Ok(root) = target_dir.canonicalize() else {
         return (DeadCodeReport::default(), Vec::new());
     };
-    let registry = build_configured_registry();
-    let pipeline = SemanticPipeline::new(Arc::clone(&registry));
+    let pipeline = SemanticPipeline::new(Arc::clone(registry));
     let Ok(summary) = pipeline.ingest_repository(&root) else {
         return (DeadCodeReport::default(), Vec::new());
     };
@@ -2071,7 +2085,7 @@ fn compute_audit_dead_code_and_guardrails(
         pipeline.interner(),
         &file_map,
         &runtime_covered,
-        &registry,
+        registry,
     );
     let all_rel: Vec<String> = summary
         .files
@@ -2357,6 +2371,36 @@ fn collect_symbols(
     Ok((rows, total))
 }
 
+fn format_symbols_json(symbols: &[SymbolCliRow], total: usize, limit: usize) -> serde_json::Value {
+    let truncated = symbols.len() < total;
+    serde_json::json!({
+        "symbols": symbols,
+        "total": total,
+        "truncated": truncated,
+        "limit": limit,
+    })
+}
+
+fn format_symbols_text(symbols: &[SymbolCliRow], total: usize) -> String {
+    let truncated = symbols.len() < total;
+    let mut out = format!("Symbols (showing {} of {}):\n", symbols.len(), total);
+    for s in symbols {
+        out.push_str(&format!(
+            " - [{}] {} ({}:{})\n",
+            s.kind, s.qualified_name, s.file_path, s.line
+        ));
+    }
+    if truncated {
+        out.push_str(&format!(
+            "... truncated at {} of {} symbols (pass --limit {} to see more)\n",
+            symbols.len(),
+            total,
+            total
+        ));
+    }
+    out
+}
+
 fn run_symbols(
     target_dir_opt: Option<PathBuf>,
     kinds: Vec<String>,
@@ -2368,19 +2412,10 @@ fn run_symbols(
     if json_mode {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "symbols": symbols,
-                "total": total,
-            }))?
+            serde_json::to_string_pretty(&format_symbols_json(&symbols, total, limit))?
         );
     } else {
-        println!("Symbols (showing {} of {}):", symbols.len(), total);
-        for s in &symbols {
-            println!(
-                " - [{}] {} ({}:{})",
-                s.kind, s.qualified_name, s.file_path, s.line
-            );
-        }
+        print!("{}", format_symbols_text(&symbols, total));
     }
     Ok(())
 }
@@ -5026,6 +5061,25 @@ fn print_pipeline_summary(stats: &PipelineStats<'_>) {
         summary.resolution_rate() * 100.0
     );
     println!("Syntax errors:         {}", summary.total_syntax_errors);
+    if summary.total_syntax_errors > 0 {
+        let mut files_with_errors: Vec<(&str, usize)> = summary
+            .files
+            .iter()
+            .filter(|f| f.syntax_errors_count > 0)
+            .map(|f| (f.relative_path.as_str(), f.syntax_errors_count))
+            .collect();
+        files_with_errors.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let shown = files_with_errors.len().min(5);
+        for (path, count) in files_with_errors.iter().take(shown) {
+            println!(" - {path}: {count} error(s)");
+        }
+        if files_with_errors.len() > shown {
+            println!(
+                " - ... and {} more file(s) with syntax errors",
+                files_with_errors.len() - shown
+            );
+        }
+    }
     println!("------------------------------------------------------------");
     println!("Graph Nodes:           {}", graph.node_count());
     println!(
@@ -6350,5 +6404,57 @@ mod tests {
         let css_payload =
             flow_unsupported_language_payload(SupportedLanguage::Css, Some(&empty_reg));
         assert!(css_payload.get("hint").is_none());
+    }
+
+    #[test]
+    fn test_symbols_truncation_json_and_text() {
+        let make_row = |name: &str, line: u32| SymbolCliRow {
+            name: name.to_string(),
+            qualified_name: name.to_string(),
+            kind: "function".to_string(),
+            file_path: "src/app.js".to_string(),
+            line,
+        };
+
+        // 1. Empty repository (0 of 0 -> truncated: false)
+        let empty_json = format_symbols_json(&[], 0, 50);
+        assert_eq!(empty_json["total"], 0);
+        assert_eq!(empty_json["truncated"], false);
+        assert_eq!(empty_json["limit"], 50);
+        assert_eq!(empty_json["symbols"].as_array().unwrap().len(), 0);
+        let empty_text = format_symbols_text(&[], 0);
+        assert!(empty_text.contains("Symbols (showing 0 of 0):"));
+        assert!(!empty_text.contains("truncated"));
+
+        // 2. Exact match (2 of 2 -> truncated: false)
+        let two = vec![make_row("alpha", 1), make_row("beta", 2)];
+        let exact_json = format_symbols_json(&two, 2, 2);
+        assert_eq!(exact_json["total"], 2);
+        assert_eq!(exact_json["truncated"], false);
+        assert_eq!(exact_json["limit"], 2);
+        assert_eq!(exact_json["symbols"].as_array().unwrap().len(), 2);
+        let exact_text = format_symbols_text(&two, 2);
+        assert!(exact_text.contains("Symbols (showing 2 of 2):"));
+        assert!(!exact_text.contains("truncated"));
+
+        // 3. Truncated (2 of 3 -> truncated: true)
+        let trunc_json = format_symbols_json(&two, 3, 2);
+        assert_eq!(trunc_json["total"], 3);
+        assert_eq!(trunc_json["truncated"], true);
+        assert_eq!(trunc_json["limit"], 2);
+        assert_eq!(trunc_json["symbols"].as_array().unwrap().len(), 2);
+        let trunc_text = format_symbols_text(&two, 3);
+        assert!(trunc_text.contains("Symbols (showing 2 of 3):"));
+        assert!(trunc_text.contains("... truncated at 2 of 3 symbols (pass --limit 3 to see more)"));
+
+        // 4. --limit 0 (0 of 3 -> truncated: true)
+        let zero_json = format_symbols_json(&[], 3, 0);
+        assert_eq!(zero_json["total"], 3);
+        assert_eq!(zero_json["truncated"], true);
+        assert_eq!(zero_json["limit"], 0);
+        assert_eq!(zero_json["symbols"].as_array().unwrap().len(), 0);
+        let zero_text = format_symbols_text(&[], 3);
+        assert!(zero_text.contains("Symbols (showing 0 of 3):"));
+        assert!(zero_text.contains("... truncated at 0 of 3 symbols (pass --limit 3 to see more)"));
     }
 }

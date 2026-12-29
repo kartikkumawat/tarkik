@@ -17,7 +17,9 @@ use tarkik_filesystem::{ContentHasher, RepositoryScanner, ScannerConfig};
 use tarkik_language::{ImportInfo, LanguageRegistry, SupportedLanguage};
 use tarkik_parser::{count_source_lines, ParserPool};
 
-use crate::analyzer::{SemanticAnalyzer, SemanticFileSummary};
+use crate::analyzer::{
+    collect_ecmascript_reexports, is_ecmascript_language, SemanticAnalyzer, SemanticFileSummary,
+};
 use crate::error::{SemanticError, SemanticResult};
 use crate::resolution::ReferenceResolver;
 use crate::symbol_table::SymbolTable;
@@ -329,6 +331,13 @@ impl SemanticPipeline {
                             }
                         }
                     }
+                    let mut imports = parsed.imports;
+                    if is_ecmascript_language(src.language) {
+                        imports.extend(collect_ecmascript_reexports(
+                            &parsed.tree.root_node(),
+                            &src.bytes,
+                        ));
+                    }
                     reports_mutex.lock().push(ProcessedFileReport {
                         relative_path: src.relative_path,
                         revision: src.revision,
@@ -336,7 +345,7 @@ impl SemanticPipeline {
                         size_bytes: src.size_bytes,
                         line_count,
                         semantic,
-                        imports: parsed.imports,
+                        imports,
                         syntax_errors_count: parsed.syntax_errors.len(),
                     });
                 }
@@ -462,6 +471,13 @@ impl SemanticPipeline {
                     .analyzer
                     .analyze_file_symbols_only(file_id, &parsed, bytes)
                 {
+                    let mut imports = parsed.imports;
+                    if is_ecmascript_language(lang) {
+                        imports.extend(collect_ecmascript_reexports(
+                            &parsed.tree.root_node(),
+                            bytes,
+                        ));
+                    }
                     let report = ProcessedFileReport {
                         relative_path: discovered.relative_path,
                         revision: discovered.revision,
@@ -469,7 +485,7 @@ impl SemanticPipeline {
                         size_bytes: discovered.size_bytes,
                         line_count,
                         semantic,
-                        imports: parsed.imports,
+                        imports,
                         syntax_errors_count: parsed.syntax_errors.len(),
                     };
                     shared_results.lock().push(report);

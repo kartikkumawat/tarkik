@@ -131,12 +131,42 @@ fn is_reachability_edge(kind: RelationshipKind) -> bool {
     )
 }
 
-fn is_test_or_entry_path(rel_path: &str) -> bool {
-    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+fn normalize_rel_path(rel_path: &str) -> String {
+    let normalized = rel_path.replace('\\', "/");
+    normalized
+        .strip_prefix("./")
+        .unwrap_or(&normalized)
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn is_test_path(rel_path: &str) -> bool {
+    let lower = normalize_rel_path(rel_path);
     lower.starts_with("tests/")
         || lower.contains("/tests/")
+        || lower.starts_with("__tests__/")
+        || lower.contains("/__tests__/")
         || lower.ends_with("_test.rs")
-        || lower.ends_with("/main.rs")
+        || lower.ends_with("_test.py")
+        || lower.starts_with("test_")
+        || lower.contains("/test_")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with(".spec.tsx")
+        || lower.ends_with(".test.js")
+        || lower.ends_with(".spec.js")
+        || lower.ends_with(".test.jsx")
+        || lower.ends_with(".spec.jsx")
+        || lower.ends_with(".test.mjs")
+        || lower.ends_with(".spec.mjs")
+        || lower.ends_with(".test.cjs")
+        || lower.ends_with(".spec.cjs")
+}
+
+fn is_rust_or_python_entry_path(rel_path: &str) -> bool {
+    let lower = normalize_rel_path(rel_path);
+    lower.ends_with("/main.rs")
         || lower == "main.rs"
         || lower.ends_with("/lib.rs")
         || lower == "lib.rs"
@@ -144,14 +174,227 @@ fn is_test_or_entry_path(rel_path: &str) -> bool {
         || lower.contains("src/bin/")
         || lower.ends_with("__main__.py")
         || lower.ends_with("__init__.py")
-        || lower.starts_with("test_")
-        || lower.contains("/test_")
-        || lower.ends_with(".test.ts")
-        || lower.ends_with(".spec.ts")
-        || lower.ends_with(".test.js")
-        || lower.ends_with(".spec.js")
-        || lower.ends_with("index.ts")
-        || lower.ends_with("index.js")
+}
+
+fn is_conservative_js_root_entry(rel_path: &str) -> bool {
+    let lower = normalize_rel_path(rel_path);
+    matches!(
+        lower.as_str(),
+        "index.js"
+            | "index.jsx"
+            | "index.ts"
+            | "index.tsx"
+            | "index.mjs"
+            | "index.cjs"
+            | "main.js"
+            | "main.jsx"
+            | "main.ts"
+            | "main.tsx"
+            | "main.mjs"
+            | "main.cjs"
+            | "src/index.js"
+            | "src/index.jsx"
+            | "src/index.ts"
+            | "src/index.tsx"
+            | "src/index.mjs"
+            | "src/index.cjs"
+            | "src/main.js"
+            | "src/main.jsx"
+            | "src/main.ts"
+            | "src/main.tsx"
+            | "src/main.mjs"
+            | "src/main.cjs"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ProjectKind {
+    Library,
+    Application,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Default)]
+struct ProjectContext {
+    kind: ProjectKind,
+    /// Normalized repo-relative paths declared in `package.json` (`main`, `module`, `exports`).
+    package_entry_paths: HashSet<String>,
+    /// Normalized repo-relative paths declared by HTML `<script type="module" src="...">`.
+    app_entry_paths: HashSet<String>,
+}
+
+impl ProjectContext {
+    fn is_library_entry(&self, rel_path: &str) -> bool {
+        self.kind == ProjectKind::Library
+            && self
+                .package_entry_paths
+                .contains(&normalize_rel_path(rel_path))
+    }
+
+    fn is_app_entry(&self, rel_path: &str) -> bool {
+        let norm = normalize_rel_path(rel_path);
+        if !self.app_entry_paths.is_empty() {
+            return self.app_entry_paths.contains(&norm);
+        }
+        self.kind != ProjectKind::Library && is_conservative_js_root_entry(&norm)
+    }
+}
+
+fn collect_package_export_targets(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_package_export_targets(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values() {
+                collect_package_export_targets(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn map_package_entry_to_source(repo_root: &Path, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('*') || trimmed.starts_with("http") {
+        return None;
+    }
+    let norm = normalize_rel_path(trimmed);
+    if repo_root.join(&norm).is_file() {
+        return Some(norm);
+    }
+    // If `main`/`exports` points at built output (`dist/...` or `build/...`), map to `src/...`
+    // only when a matching source file actually exists in the repository.
+    let tail = norm
+        .strip_prefix("dist/")
+        .or_else(|| norm.strip_prefix("build/"))?;
+    let stem = tail
+        .strip_suffix(".d.ts")
+        .or_else(|| tail.strip_suffix(".d.mts"))
+        .or_else(|| tail.strip_suffix(".d.cts"))
+        .or_else(|| {
+            Path::new(tail)
+                .extension()
+                .and_then(|e| e.to_str())
+                .and_then(|ext| tail.strip_suffix(&format!(".{ext}")))
+        })
+        .unwrap_or(tail);
+    for ext in ["ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs"] {
+        let candidate = format!("src/{stem}.{ext}");
+        if repo_root.join(&candidate).is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn extract_html_module_script_srcs(html: &str) -> Vec<String> {
+    let mut srcs = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find("<script") {
+        let start = offset + pos;
+        let Some(end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag_raw = &html[start..start + end_rel + 1];
+        let tag_lower = &lower[start..start + end_rel + 1];
+        offset = start + end_rel + 1;
+
+        let is_module = tag_lower.contains("type=\"module\"")
+            || tag_lower.contains("type='module'")
+            || tag_lower.contains("type=module");
+        if !is_module {
+            continue;
+        }
+        if let Some(src_val) = extract_html_attr(tag_raw, tag_lower, "src") {
+            let trimmed = src_val.trim();
+            if !trimmed.is_empty()
+                && !trimmed.starts_with("http://")
+                && !trimmed.starts_with("https://")
+                && !trimmed.starts_with("//")
+            {
+                srcs.push(normalize_rel_path(trimmed));
+            }
+        }
+    }
+    srcs
+}
+
+fn extract_html_attr(raw: &str, lower: &str, attr: &str) -> Option<String> {
+    let needle = format!("{attr}=");
+    let pos = lower.find(&needle)?;
+    let after = raw[pos + needle.len()..].trim_start();
+    if let Some(rest) = after.strip_prefix('"') {
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    } else if let Some(rest) = after.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        Some(rest[..end].to_string())
+    } else {
+        let end = after
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .unwrap_or(after.len());
+        Some(after[..end].to_string())
+    }
+}
+
+fn detect_project_context(repo_root: &Path) -> ProjectContext {
+    let mut ctx = ProjectContext::default();
+
+    // 1. Discover HTML/Vite `<script type="module" src="...">` entrypoints.
+    for html_rel in ["index.html", "public/index.html"] {
+        if let Ok(html) = std::fs::read_to_string(repo_root.join(html_rel)) {
+            for src in extract_html_module_script_srcs(&html) {
+                if repo_root.join(&src).is_file() {
+                    ctx.app_entry_paths.insert(src);
+                }
+            }
+        }
+    }
+
+    // 2. Inspect root `package.json` for `private`, `main`, `module`, `exports`.
+    let pkg_private = if let Ok(pkg_str) = std::fs::read_to_string(repo_root.join("package.json")) {
+        if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&pkg_str) {
+            let mut raw_entries = Vec::new();
+            for key in ["main", "module", "exports"] {
+                if let Some(v) = pkg.get(key) {
+                    collect_package_export_targets(v, &mut raw_entries);
+                }
+            }
+            for raw in raw_entries {
+                if let Some(mapped) = map_package_entry_to_source(repo_root, &raw) {
+                    ctx.package_entry_paths.insert(mapped);
+                } else {
+                    let norm = normalize_rel_path(&raw);
+                    if !norm.is_empty() && !norm.contains('*') && !norm.starts_with("http") {
+                        ctx.package_entry_paths.insert(norm);
+                    }
+                }
+            }
+            pkg.get("private").and_then(|v| v.as_bool())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    ctx.kind = if pkg_private != Some(true) && !ctx.package_entry_paths.is_empty() {
+        ProjectKind::Library
+    } else if !ctx.app_entry_paths.is_empty() || pkg_private == Some(true) {
+        ProjectKind::Application
+    } else if !ctx.package_entry_paths.is_empty() {
+        ProjectKind::Library
+    } else {
+        ProjectKind::Unknown
+    };
+
+    ctx
 }
 
 fn is_likely_framework_name(name: &str) -> bool {
@@ -179,18 +422,18 @@ fn is_phase1_static_root(
     if runtime_covered.contains(name) || runtime_covered.contains(qualified_name) {
         return true;
     }
-    if is_likely_framework_name(name) || is_test_or_entry_path(rel_path) {
+    if is_likely_framework_name(name)
+        || is_test_path(rel_path)
+        || is_rust_or_python_entry_path(rel_path)
+    {
         return true;
     }
-    // Public functions at crate/package API boundaries or methods implementing traits/interfaces
-    // may have external downstream callers; keep focus on private or internal unreachable SCCs.
+    // Public functions at Rust/Python crate/package API boundaries may have external callers.
+    // JS/TS/TSX package exports are handled strictly via ProjectContext in Phase 2 so
+    // unused internal exports in apps and non-entry barrel files stay detectable.
     if vis == Visibility::Public {
-        let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
-        if lower.ends_with("lib.rs")
-            || lower.ends_with("mod.rs")
-            || lower.ends_with("__init__.py")
-            || lower.ends_with("index.ts")
-            || lower.ends_with("index.js")
+        let lower = normalize_rel_path(rel_path);
+        if lower.ends_with("lib.rs") || lower.ends_with("mod.rs") || lower.ends_with("__init__.py")
         {
             return true;
         }
@@ -343,19 +586,30 @@ fn is_css_keyframe_ident(tok: &str) -> bool {
     )
 }
 
-/// AST inspection summary for one candidate file during Phase 2 confirmation.
+/// AST inspection summary for one candidate or entrypoint file during Phase 2 confirmation.
 #[derive(Default)]
 struct FileAstExemptions {
     parsed_cleanly: bool,
     /// Names declared inside `impl Trait for Type`, or carrying `#[test]`/`#[no_mangle]`/`#[serde]`
-    /// / `@pytest.fixture` / `@field_validator` / `export ...`, or inside `mod tests`.
+    /// / `@pytest.fixture` / `@field_validator`, or inside `mod tests`.
     exempt_names: HashSet<String>,
     /// All identifier tokens referenced as value expressions (callbacks `.map(fn)`, `__all__`,
-    /// `pub use ... fn`), mapped from identifier text -> count of non-callee-name occurrences.
+    /// `pub use ... fn`), excluding JS/TS export specifiers.
     value_ref_names: HashSet<String>,
+    /// JS/TS/TSX names exported directly from this file (`export function`, `export const`, etc.).
+    exported_names: HashSet<String>,
+    /// JS/TS/TSX named re-exports `(source_specifier, local_name)` from `export { a } from './x'`.
+    reexport_specs: Vec<(String, String)>,
+    /// JS/TS/TSX wildcard re-export sources from `export * from './x'`.
+    reexport_all_sources: Vec<String>,
+    /// JS/TS/TSX import bindings mapping local name -> `(source_specifier, imported_name)`.
+    import_bindings: HashMap<String, (String, String)>,
+    /// JS/TS/TSX identifiers referenced at module top level (e.g. `render(<App />)`),
+    /// NOT inside function/class/arrow bodies.
+    top_level_ref_names: HashSet<String>,
 }
 
-fn is_callback_or_export_context(node: tree_sitter::Node) -> bool {
+fn is_callback_or_value_context(node: tree_sitter::Node) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
@@ -379,8 +633,6 @@ fn is_callback_or_export_context(node: tree_sitter::Node) -> bool {
             | "tuple"
             | "use_list"
             | "scoped_use_list"
-            | "export_specifier"
-            | "export_clause"
             | "pair"
             | "keyword_argument"
             | "return_statement"
@@ -421,12 +673,202 @@ fn is_inside_rust_trait_impl_or_test_mod(mut node: tree_sitter::Node, src: &str)
         match p.kind() {
             "impl_item" if p.child_by_field_name("trait").is_some() => return true,
             "mod_item" if has_rust_exempt_attr_before(p, src) => return true,
-            "export_statement" => return true,
             _ => {}
         }
         node = p;
     }
     false
+}
+
+fn strip_js_string_quotes(s: &str) -> &str {
+    s.trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim_matches('`')
+}
+
+fn collect_js_export_statement(node: tree_sitter::Node, bytes: &[u8], out: &mut FileAstExemptions) {
+    let source_spec = node
+        .child_by_field_name("source")
+        .and_then(|n| n.utf8_text(bytes).ok())
+        .map(|s| strip_js_string_quotes(s).to_string());
+
+    if let Some(decl) = node.child_by_field_name("declaration") {
+        match decl.kind() {
+            "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration" => {
+                if let Some(name) = decl
+                    .child_by_field_name("name")
+                    .and_then(|n| n.utf8_text(bytes).ok())
+                {
+                    out.exported_names.insert(name.to_string());
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut c = decl.walk();
+                for ch in decl.children(&mut c) {
+                    if ch.kind() == "variable_declarator" {
+                        if let Some(name_node) = ch.child_by_field_name("name") {
+                            if name_node.kind() == "identifier" {
+                                if let Ok(name) = name_node.utf8_text(bytes) {
+                                    out.exported_names.insert(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    let mut has_clause = false;
+    let mut cursor = node.walk();
+    for ch in node.children(&mut cursor) {
+        if ch.kind() == "export_clause" {
+            has_clause = true;
+            let mut cc = ch.walk();
+            for spec in ch.children(&mut cc) {
+                if spec.kind() == "export_specifier" {
+                    let name_opt = spec
+                        .child_by_field_name("name")
+                        .and_then(|n| n.utf8_text(bytes).ok());
+                    if let Some(name) = name_opt {
+                        if let Some(ref src) = source_spec {
+                            out.reexport_specs.push((src.clone(), name.to_string()));
+                        } else {
+                            out.exported_names.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !has_clause {
+        if let Some(src) = source_spec {
+            // `export * from './mod'`
+            out.reexport_all_sources.push(src);
+        }
+    }
+}
+
+fn collect_js_import_statement(node: tree_sitter::Node, bytes: &[u8], out: &mut FileAstExemptions) {
+    let Some(source_spec) = node
+        .child_by_field_name("source")
+        .and_then(|n| n.utf8_text(bytes).ok())
+        .map(|s| strip_js_string_quotes(s).to_string())
+    else {
+        return;
+    };
+    let mut cursor = node.walk();
+    for ch in node.children(&mut cursor) {
+        if ch.kind() == "import_clause" {
+            let mut cc = ch.walk();
+            for part in ch.children(&mut cc) {
+                match part.kind() {
+                    "identifier" => {
+                        if let Ok(local) = part.utf8_text(bytes) {
+                            out.import_bindings.insert(
+                                local.to_string(),
+                                (source_spec.clone(), local.to_string()),
+                            );
+                        }
+                    }
+                    "named_imports" => {
+                        let mut nc = part.walk();
+                        for spec in part.children(&mut nc) {
+                            if spec.kind() == "import_specifier" {
+                                let imported = spec
+                                    .child_by_field_name("name")
+                                    .and_then(|n| n.utf8_text(bytes).ok());
+                                let alias = spec
+                                    .child_by_field_name("alias")
+                                    .and_then(|n| n.utf8_text(bytes).ok());
+                                if let Some(imp) = imported {
+                                    let local = alias.unwrap_or(imp);
+                                    out.import_bindings.insert(
+                                        local.to_string(),
+                                        (source_spec.clone(), imp.to_string()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn collect_top_level_js_refs(root: tree_sitter::Node, bytes: &[u8], out: &mut HashSet<String>) {
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        match child.kind() {
+            // Do not treat declarations/imports/exports themselves as top-level runtime calls.
+            "import_statement"
+            | "export_statement"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration"
+            | "interface_declaration"
+            | "type_alias_declaration"
+            | "enum_declaration" => continue,
+            "lexical_declaration" | "variable_declaration" => {
+                // Only inspect initializer expressions (e.g. `const root = createRoot(...).render(<App />)`),
+                // never the body of arrow/function expressions (`const unused = () => { foo() }`).
+                let mut vc = child.walk();
+                for decl in child.children(&mut vc) {
+                    if decl.kind() == "variable_declarator" {
+                        if let Some(val) = decl.child_by_field_name("value") {
+                            collect_js_expr_refs(val, bytes, out);
+                        }
+                    }
+                }
+            }
+            _ => collect_js_expr_refs(child, bytes, out),
+        }
+    }
+}
+
+fn collect_js_expr_refs(root: tree_sitter::Node, bytes: &[u8], out: &mut HashSet<String>) {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            // Do not descend into nested function bodies defined at top level.
+            "arrow_function"
+            | "function_expression"
+            | "function"
+            | "generator_function"
+            | "function_declaration"
+            | "class"
+            | "class_declaration" => continue,
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                if let Some(name_node) = n.child_by_field_name("name") {
+                    if name_node.kind() == "identifier" {
+                        if let Ok(txt) = name_node.utf8_text(bytes) {
+                            out.insert(txt.to_string());
+                        }
+                    }
+                }
+            }
+            "identifier" => {
+                if let Ok(txt) = n.utf8_text(bytes) {
+                    out.insert(txt.to_string());
+                }
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        for ch in n.children(&mut c) {
+            stack.push(ch);
+        }
+    }
 }
 
 fn inspect_file_exemptions(
@@ -436,13 +878,16 @@ fn inspect_file_exemptions(
     let bytes = std::fs::read(abs_path).ok()?;
     let src = std::str::from_utf8(&bytes).ok()?;
     let lang = SupportedLanguage::from_path(abs_path)?;
+    let is_js_family = matches!(
+        lang,
+        SupportedLanguage::TypeScript | SupportedLanguage::Tsx | SupportedLanguage::JavaScript
+    );
     let Some(adapter) = registry.get_for_path(abs_path) else {
-        if !matches!(
-            lang,
-            SupportedLanguage::TypeScript | SupportedLanguage::Tsx | SupportedLanguage::JavaScript
-        ) {
+        if !is_js_family {
             return None;
         }
+        // Without a loaded grammar, record exported names for ProjectContext gating
+        // rather than blanket-exempting them.
         let mut out = FileAstExemptions {
             parsed_cleanly: false,
             ..Default::default()
@@ -453,10 +898,13 @@ fn inspect_file_exemptions(
                 .strip_prefix("export function ")
                 .or_else(|| trimmed.strip_prefix("export async function "))
                 .or_else(|| trimmed.strip_prefix("export default function "))
+                .or_else(|| trimmed.strip_prefix("export const "))
+                .or_else(|| trimmed.strip_prefix("export let "))
+                .or_else(|| trimmed.strip_prefix("export class "))
             {
-                if let Some(name) = rest.split(['(', '<', ' ']).next() {
+                if let Some(name) = rest.split(['(', '<', ' ', '=', ':']).next() {
                     if !name.is_empty() {
-                        out.exempt_names.insert(name.to_string());
+                        out.exported_names.insert(name.to_string());
                     }
                 }
             }
@@ -474,9 +922,19 @@ fn inspect_file_exemptions(
         ..Default::default()
     };
 
+    if is_js_family {
+        collect_top_level_js_refs(tree.root_node(), &bytes, &mut out.top_level_ref_names);
+    }
+
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         match node.kind() {
+            "export_statement" if is_js_family => {
+                collect_js_export_statement(node, &bytes, &mut out);
+            }
+            "import_statement" if is_js_family => {
+                collect_js_import_statement(node, &bytes, &mut out);
+            }
             "function_item"
             | "function_definition"
             | "function_declaration"
@@ -498,10 +956,9 @@ fn inspect_file_exemptions(
                             }
                             SupportedLanguage::TypeScript
                             | SupportedLanguage::Tsx
-                            | SupportedLanguage::JavaScript => {
-                                is_inside_rust_trait_impl_or_test_mod(node, src)
-                            }
-                            SupportedLanguage::Css | SupportedLanguage::Html => false,
+                            | SupportedLanguage::JavaScript
+                            | SupportedLanguage::Css
+                            | SupportedLanguage::Html => false,
                         };
                         if exempt {
                             out.exempt_names.insert(name.to_string());
@@ -518,7 +975,7 @@ fn inspect_file_exemptions(
                     }
                 }
             }
-            "identifier" | "property_identifier" if is_callback_or_export_context(node) => {
+            "identifier" | "property_identifier" if is_callback_or_value_context(node) => {
                 if let Ok(ident) = node.utf8_text(&bytes) {
                     out.value_ref_names.insert(ident.to_string());
                 }
@@ -547,6 +1004,49 @@ fn collect_identifiers_recursive(root: tree_sitter::Node, bytes: &[u8], out: &mu
             stack.push(ch);
         }
     }
+}
+
+fn resolve_js_relative_module(
+    from_rel: &str,
+    specifier: &str,
+    known_norm_paths: &HashMap<String, String>,
+) -> Option<String> {
+    if !specifier.starts_with("./") && !specifier.starts_with("../") {
+        return None;
+    }
+    let from_dir = Path::new(from_rel)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let mut parts: Vec<String> = Vec::new();
+    for comp in from_dir.join(specifier).components() {
+        match comp {
+            std::path::Component::Normal(s) => {
+                parts.push(s.to_string_lossy().to_ascii_lowercase());
+            }
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => {}
+        }
+    }
+    let base = parts.join("/");
+    if let Some(actual) = known_norm_paths.get(&base) {
+        return Some(actual.clone());
+    }
+    for ext in ["ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs"] {
+        let cand = format!("{base}.{ext}");
+        if let Some(actual) = known_norm_paths.get(&cand) {
+            return Some(actual.clone());
+        }
+    }
+    for ext in ["ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs"] {
+        let cand = format!("{base}/index.{ext}");
+        if let Some(actual) = known_norm_paths.get(&cand) {
+            return Some(actual.clone());
+        }
+    }
+    None
 }
 
 /// Performs two-phase SCC dead-code archaeology over either [`TarkikGraph`] or [`SoaCsrGraph`].
@@ -637,26 +1137,128 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     }
     propagate_reachability(graph, &mut reachable, &mut queue);
 
-    // Phase 2: inspect ONLY files containing Phase 1 unreachable candidates.
-    let mut candidate_files: HashSet<String> = HashSet::new();
+    let project_ctx = detect_project_context(repo_root);
+    let mut known_norm_paths: HashMap<String, String> = HashMap::new();
+    for rel in file_paths_by_id.values() {
+        if !rel.is_empty() {
+            known_norm_paths.insert(normalize_rel_path(rel), rel.clone());
+        }
+    }
+
+    // Phase 2: inspect files containing Phase 1 unreachable candidates plus declared
+    // library/application entrypoints (so top-level `<App />` refs and package re-exports
+    // are resolved even when the entrypoint file itself has no dead candidates).
+    let mut files_to_inspect: HashSet<String> = HashSet::new();
     for &sym in &live_ids {
         if !reachable.contains(&sym) {
             if let Some((_, _, kind, _, rel, _)) = sym_meta.get(&sym) {
                 if matches!(kind, SymbolKind::Function | SymbolKind::Method) && !rel.is_empty() {
-                    candidate_files.insert(rel.clone());
+                    files_to_inspect.insert(rel.clone());
+                }
+            }
+        }
+    }
+    for rel in known_norm_paths.values() {
+        if project_ctx.is_library_entry(rel) || project_ctx.is_app_entry(rel) {
+            files_to_inspect.insert(rel.clone());
+        }
+    }
+
+    let mut ast_cache: HashMap<String, Option<FileAstExemptions>> =
+        HashMap::with_capacity(files_to_inspect.len());
+    for rel in files_to_inspect {
+        let abs = repo_root.join(&rel);
+        ast_cache.insert(rel, inspect_file_exemptions(&abs, registry));
+    }
+
+    // Scoped public API roots `(normalized_rel_path, symbol_name)` derived strictly from
+    // `package.json` entrypoints when in a Library context.
+    let mut public_api_roots: HashSet<(String, String)> = HashSet::new();
+    if project_ctx.kind == ProjectKind::Library {
+        let mut entry_queue: VecDeque<String> = known_norm_paths
+            .values()
+            .filter(|rel| project_ctx.is_library_entry(rel))
+            .cloned()
+            .collect();
+        let mut visited_entries: HashSet<String> = HashSet::new();
+        while let Some(entry_rel) = entry_queue.pop_front() {
+            let entry_norm = normalize_rel_path(&entry_rel);
+            if !visited_entries.insert(entry_norm.clone()) {
+                continue;
+            }
+            if !ast_cache.contains_key(&entry_rel) {
+                let abs = repo_root.join(&entry_rel);
+                ast_cache.insert(entry_rel.clone(), inspect_file_exemptions(&abs, registry));
+            }
+            let (exported, reexports, reexport_all) =
+                match ast_cache.get(&entry_rel).and_then(|o| o.as_ref()) {
+                    Some(ex) => (
+                        ex.exported_names.clone(),
+                        ex.reexport_specs.clone(),
+                        ex.reexport_all_sources.clone(),
+                    ),
+                    None => continue,
+                };
+            for name in exported {
+                public_api_roots.insert((entry_norm.clone(), name));
+            }
+            for (src, name) in reexports {
+                resolve_reexport_chain(
+                    repo_root,
+                    registry,
+                    &entry_rel,
+                    &src,
+                    &name,
+                    &known_norm_paths,
+                    &mut ast_cache,
+                    &mut public_api_roots,
+                    0,
+                );
+            }
+            for src in reexport_all {
+                if let Some(target) =
+                    resolve_js_relative_module(&entry_rel, &src, &known_norm_paths)
+                {
+                    entry_queue.push_back(target);
                 }
             }
         }
     }
 
-    let mut ast_cache: HashMap<String, Option<FileAstExemptions>> =
-        HashMap::with_capacity(candidate_files.len());
-    for rel in candidate_files {
-        let abs = repo_root.join(&rel);
-        ast_cache.insert(rel, inspect_file_exemptions(&abs, registry));
+    // Scoped application entrypoint symbol roots `(normalized_rel_path, symbol_name)` derived
+    // only from top-level runtime/JSX references (e.g. `render(<App />)`), never whole files.
+    let mut app_entry_symbol_roots: HashSet<(String, String)> = HashSet::new();
+    let app_entries: Vec<String> = known_norm_paths
+        .values()
+        .filter(|rel| project_ctx.is_app_entry(rel))
+        .cloned()
+        .collect();
+    for entry_rel in app_entries {
+        let entry_norm = normalize_rel_path(&entry_rel);
+        let (refs, imports) = match ast_cache.get(&entry_rel).and_then(|o| o.as_ref()) {
+            Some(ex) => (ex.top_level_ref_names.clone(), ex.import_bindings.clone()),
+            None => continue,
+        };
+        for ident in refs {
+            app_entry_symbol_roots.insert((entry_norm.clone(), ident.clone()));
+            if let Some((src, imported_name)) = imports.get(&ident) {
+                resolve_reexport_chain(
+                    repo_root,
+                    registry,
+                    &entry_rel,
+                    src,
+                    imported_name,
+                    &known_norm_paths,
+                    &mut ast_cache,
+                    &mut app_entry_symbol_roots,
+                    0,
+                );
+            }
+        }
     }
 
-    // Any symbol globally re-exported or callback-referenced anywhere in inspected files is a root.
+    // Any symbol referenced as a callback (`.map(fn)`), Rust `pub use`, or CSS `@keyframes`
+    // is treated as a root. JS/TS `export` specifiers are intentionally excluded here.
     let mut global_exempt_names: HashSet<String> = HashSet::new();
     for ex in ast_cache.values().flatten() {
         for r in &ex.value_ref_names {
@@ -694,12 +1296,15 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
             continue;
         }
         if let Some((name, _, _, _, rel, _)) = sym_meta.get(&sym) {
+            let norm_rel = normalize_rel_path(rel);
             let is_file_exempt = ast_cache
                 .get(rel)
                 .and_then(|o| o.as_ref())
                 .is_some_and(|ex| ex.exempt_names.contains(name));
             let is_global_ref = global_exempt_names.contains(name);
-            if is_file_exempt || is_global_ref {
+            let is_public_api = public_api_roots.contains(&(norm_rel.clone(), name.clone()));
+            let is_app_entry_ref = app_entry_symbol_roots.contains(&(norm_rel, name.clone()));
+            if is_file_exempt || is_global_ref || is_public_api || is_app_entry_ref {
                 exempted_count += 1;
                 if reachable.insert(sym) {
                     phase2_roots.push_back(sym);
@@ -716,20 +1321,26 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         if syms.iter().all(|s| reachable.contains(s)) {
             continue;
         }
-        let mut entries: Vec<(String, String, u32, bool)> = syms
+        let mut entries: Vec<(String, String, u32, bool, bool)> = syms
             .iter()
             .filter_map(|s| {
                 sym_meta
                     .get(s)
-                    .and_then(|(_name, qname, kind, _, rel, line)| {
+                    .and_then(|(name, qname, kind, _, rel, line)| {
                         if matches!(kind, SymbolKind::Function | SymbolKind::Method)
                             && !reachable.contains(s)
                         {
-                            let parsed = ast_cache
-                                .get(rel)
-                                .and_then(|o| o.as_ref())
-                                .is_some_and(|ex| ex.parsed_cleanly);
-                            Some((qname.clone(), rel.clone(), *line, parsed))
+                            let ex_opt = ast_cache.get(rel).and_then(|o| o.as_ref());
+                            let parsed = ex_opt.is_some_and(|ex| ex.parsed_cleanly);
+                            let is_internal_export =
+                                ex_opt.is_some_and(|ex| ex.exported_names.contains(name));
+                            Some((
+                                qname.clone(),
+                                rel.clone(),
+                                *line,
+                                parsed,
+                                is_internal_export,
+                            ))
                         } else {
                             None
                         }
@@ -745,7 +1356,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         } else {
             DeadCodeReason::UnreachablePrivateSymbol
         };
-        let (root_symbol, file_path, line, parsed) = entries[0].clone();
+        let (root_symbol, file_path, line, parsed, is_internal_export) = entries[0].clone();
         let names = entries.into_iter().map(|e| e.0).collect();
         findings.push(DeadCodeFinding {
             root_symbol,
@@ -753,7 +1364,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
             file_path,
             line,
             reason,
-            confidence: if parsed {
+            confidence: if parsed && !is_internal_export {
                 Confidence::Confirmed
             } else {
                 Confidence::Inferred
@@ -773,6 +1384,55 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         total_sccs,
         findings,
         exempted_count,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_reexport_chain(
+    repo_root: &Path,
+    registry: &LanguageRegistry,
+    from_rel: &str,
+    source_spec: &str,
+    name: &str,
+    known_norm_paths: &HashMap<String, String>,
+    ast_cache: &mut HashMap<String, Option<FileAstExemptions>>,
+    out_roots: &mut HashSet<(String, String)>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    let Some(target) = resolve_js_relative_module(from_rel, source_spec, known_norm_paths) else {
+        return;
+    };
+    let target_norm = normalize_rel_path(&target);
+    out_roots.insert((target_norm, name.to_string()));
+
+    if !ast_cache.contains_key(&target) {
+        let abs = repo_root.join(&target);
+        ast_cache.insert(target.clone(), inspect_file_exemptions(&abs, registry));
+    }
+    let next_hops: Vec<String> = match ast_cache.get(&target).and_then(|o| o.as_ref()) {
+        Some(ex) => ex
+            .reexport_specs
+            .iter()
+            .filter(|(_, exported_name)| exported_name == name)
+            .map(|(src, _)| src.clone())
+            .collect(),
+        None => Vec::new(),
+    };
+    for next_src in next_hops {
+        resolve_reexport_chain(
+            repo_root,
+            registry,
+            &target,
+            &next_src,
+            name,
+            known_norm_paths,
+            ast_cache,
+            out_roots,
+            depth + 1,
+        );
     }
 }
 
@@ -1065,6 +1725,415 @@ pub fn main() {
         assert!(
             flagged.iter().any(|s| s.contains("unusedSpin")),
             "Genuinely unreferenced @keyframes unusedSpin MUST be flagged: {flagged:?}"
+        );
+    }
+
+    #[derive(Default)]
+    struct MockDeadCodeGraph {
+        nodes: Vec<SymbolId>,
+        edges: HashMap<SymbolId, Vec<(SymbolId, RelationshipKind)>>,
+    }
+
+    impl DeadCodeGraphView for MockDeadCodeGraph {
+        fn live_symbol_ids(&self) -> Vec<SymbolId> {
+            self.nodes.clone()
+        }
+
+        fn outgoing_dead_code_edges(&self, symbol: SymbolId) -> Vec<(SymbolId, RelationshipKind)> {
+            self.edges.get(&symbol).cloned().unwrap_or_default()
+        }
+    }
+
+    fn insert_mock_sym(
+        table: &SymbolTable,
+        interner: &StringInterner,
+        id: u64,
+        name: &str,
+        file_id: u32,
+        vis: Visibility,
+        line: u32,
+    ) -> SymbolId {
+        let sym_id = SymbolId::new(id);
+        let name_id = interner.intern(name);
+        table.insert(tarkik_semantic::SymbolRecord {
+            id: sym_id,
+            name: name_id,
+            qualified_name: name_id,
+            kind: SymbolKind::Function,
+            visibility: vis,
+            file_id: tarkik_core::FileId::new(file_id),
+            scope_id: tarkik_semantic::ScopeId::new(0),
+            span: tarkik_core::Span::new(
+                tarkik_core::Position::new(line, 0, 0),
+                tarkik_core::Position::new(line, 1, 1),
+            ),
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        })
+    }
+
+    #[test]
+    fn test_test_paths_and_conservative_js_entrypoints() {
+        assert!(is_test_path("src/Button.test.tsx"));
+        assert!(is_test_path("src/Button.spec.tsx"));
+        assert!(is_test_path("src/Button.test.jsx"));
+        assert!(is_test_path("src/Button.spec.jsx"));
+        assert!(is_test_path("src/utils.test.ts"));
+        assert!(is_test_path("src/utils.spec.js"));
+        assert!(is_test_path("src/__tests__/App.jsx"));
+        assert!(!is_test_path("src/components/Button.tsx"));
+
+        // Conservative root-level entrypoint fallback MUST NOT treat nested barrel files as roots.
+        assert!(is_conservative_js_root_entry("src/main.jsx"));
+        assert!(is_conservative_js_root_entry("src/index.ts"));
+        assert!(is_conservative_js_root_entry("index.js"));
+        assert!(!is_conservative_js_root_entry("src/components/index.jsx"));
+        assert!(!is_conservative_js_root_entry("src/features/auth/index.ts"));
+
+        // Phase 1 must NOT blanket-exempt src/main.jsx or src/components/index.js.
+        let covered = HashSet::new();
+        assert!(!is_phase1_static_root(
+            "unusedHelper",
+            "unusedHelper",
+            SymbolKind::Function,
+            Visibility::Private,
+            "src/main.jsx",
+            &covered,
+        ));
+        assert!(!is_phase1_static_root(
+            "UnusedWidget",
+            "UnusedWidget",
+            SymbolKind::Function,
+            Visibility::Public,
+            "src/components/index.js",
+            &covered,
+        ));
+        assert!(is_phase1_static_root(
+            "render",
+            "render",
+            SymbolKind::Function,
+            Visibility::Public,
+            "src/Button.test.tsx",
+            &covered,
+        ));
+    }
+
+    #[test]
+    fn test_project_context_detection_app_vs_library_vs_unknown() {
+        // Application context via package.json private + Vite index.html
+        let app_dir = tempdir().unwrap();
+        std::fs::create_dir_all(app_dir.path().join("src")).unwrap();
+        std::fs::write(
+            app_dir.path().join("src/main.jsx"),
+            "export function App() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.path().join("index.html"),
+            r#"<!doctype html><html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.path().join("package.json"),
+            r#"{"name":"my-app","private":true}"#,
+        )
+        .unwrap();
+        let app_ctx = detect_project_context(app_dir.path());
+        assert_eq!(app_ctx.kind, ProjectKind::Application);
+        assert!(app_ctx.is_app_entry("src/main.jsx"));
+        assert!(!app_ctx.is_library_entry("src/main.jsx"));
+        assert!(!app_ctx.is_app_entry("src/components/index.jsx"));
+
+        // Library context via package.json main/exports
+        let lib_dir = tempdir().unwrap();
+        std::fs::create_dir_all(lib_dir.path().join("src")).unwrap();
+        std::fs::write(
+            lib_dir.path().join("src/index.js"),
+            "export function pubFn() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            lib_dir.path().join("package.json"),
+            r#"{"name":"my-lib","main":"./src/index.js","exports":{".":"./src/index.js"}}"#,
+        )
+        .unwrap();
+        let lib_ctx = detect_project_context(lib_dir.path());
+        assert_eq!(lib_ctx.kind, ProjectKind::Library);
+        assert!(lib_ctx.is_library_entry("src/index.js"));
+        assert!(!lib_ctx.is_library_entry("src/components/index.js"));
+
+        // Unknown context without package.json or HTML entry
+        let unk_dir = tempdir().unwrap();
+        let unk_ctx = detect_project_context(unk_dir.path());
+        assert_eq!(unk_ctx.kind, ProjectKind::Unknown);
+    }
+
+    #[test]
+    fn test_app_vs_library_export_reachability() {
+        let reg = LanguageRegistry::new();
+
+        // 1. Application: unused private helper AND unused internal exported component stay detectable.
+        let app_dir = tempdir().unwrap();
+        std::fs::create_dir_all(app_dir.path().join("src")).unwrap();
+        std::fs::write(
+            app_dir.path().join("package.json"),
+            r#"{"name":"demo-app","private":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.path().join("index.html"),
+            r#"<html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.path().join("src/main.jsx"),
+            "export function App() { return null; }\nfunction unusedMainHelper() { return 1; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.path().join("src/UnusedCard.jsx"),
+            "export function UnusedCard() { return null; }\nfunction unusedPrivate() { return 2; }\n",
+        )
+        .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = StringInterner::new();
+        let s_app = insert_mock_sym(&table, &interner, 1, "App", 1, Visibility::Public, 0);
+        let s_main_helper = insert_mock_sym(
+            &table,
+            &interner,
+            2,
+            "unusedMainHelper",
+            1,
+            Visibility::Private,
+            1,
+        );
+        let s_card = insert_mock_sym(&table, &interner, 3, "UnusedCard", 2, Visibility::Public, 0);
+        let s_priv = insert_mock_sym(
+            &table,
+            &interner,
+            4,
+            "unusedPrivate",
+            2,
+            Visibility::Private,
+            1,
+        );
+        let mut file_map = HashMap::new();
+        file_map.insert(1, "src/main.jsx".to_string());
+        file_map.insert(2, "src/UnusedCard.jsx".to_string());
+        let graph = MockDeadCodeGraph {
+            nodes: vec![s_app, s_main_helper, s_card, s_priv],
+            edges: HashMap::new(),
+        };
+
+        let app_report = analyze_dead_code_sccs(
+            app_dir.path(),
+            &graph,
+            &table,
+            &interner,
+            &file_map,
+            &HashSet::new(),
+            &reg,
+        );
+        let app_flagged: Vec<&str> = app_report
+            .findings
+            .iter()
+            .map(|f| f.root_symbol.as_str())
+            .collect();
+        assert!(
+            app_flagged.contains(&"unusedMainHelper"),
+            "unusedHelper in entrypoint src/main.jsx must still be flagged: {app_flagged:?}"
+        );
+        assert!(
+            app_flagged.contains(&"UnusedCard"),
+            "unused internal export in app must still be flagged: {app_flagged:?}"
+        );
+        assert!(
+            app_flagged.contains(&"unusedPrivate"),
+            "unused private helper in app must still be flagged: {app_flagged:?}"
+        );
+        let card_finding = app_report
+            .findings
+            .iter()
+            .find(|f| f.root_symbol == "UnusedCard")
+            .unwrap();
+        assert_eq!(card_finding.confidence, Confidence::Inferred);
+
+        // 2. Library: package entry export IS rooted; unexported private helper stays detectable.
+        let lib_dir = tempdir().unwrap();
+        std::fs::create_dir_all(lib_dir.path().join("src")).unwrap();
+        std::fs::write(
+            lib_dir.path().join("package.json"),
+            r#"{"name":"demo-lib","main":"./src/index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            lib_dir.path().join("src/index.js"),
+            "export function PublicApi() { return 1; }\nfunction privateDead() { return 2; }\n",
+        )
+        .unwrap();
+
+        let l_table = SymbolTable::new();
+        let l_interner = StringInterner::new();
+        let l_pub = insert_mock_sym(
+            &l_table,
+            &l_interner,
+            1,
+            "PublicApi",
+            1,
+            Visibility::Public,
+            0,
+        );
+        let l_priv = insert_mock_sym(
+            &l_table,
+            &l_interner,
+            2,
+            "privateDead",
+            1,
+            Visibility::Private,
+            1,
+        );
+        let mut l_files = HashMap::new();
+        l_files.insert(1, "src/index.js".to_string());
+        let l_graph = MockDeadCodeGraph {
+            nodes: vec![l_pub, l_priv],
+            edges: HashMap::new(),
+        };
+
+        let lib_report = analyze_dead_code_sccs(
+            lib_dir.path(),
+            &l_graph,
+            &l_table,
+            &l_interner,
+            &l_files,
+            &HashSet::new(),
+            &reg,
+        );
+        let lib_flagged: Vec<&str> = lib_report
+            .findings
+            .iter()
+            .map(|f| f.root_symbol.as_str())
+            .collect();
+        assert!(
+            !lib_flagged.contains(&"PublicApi"),
+            "library package entry export must be treated as root: {lib_flagged:?}"
+        );
+        assert!(
+            lib_flagged.contains(&"privateDead"),
+            "unexported private helper inside library entry must still be flagged: {lib_flagged:?}"
+        );
+    }
+
+    #[test]
+    fn test_barrel_reexport_preserves_reachability_without_marking_unrelated_exports() {
+        let reg = LanguageRegistry::new();
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/components")).unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"barrel-app","private":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("index.html"),
+            r#"<html><body><script type="module" src="/src/main.jsx"></script></body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/main.jsx"),
+            "import { App } from './App.jsx';\nexport function unusedEntryHelper() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/App.jsx"),
+            "import { Button } from './components';\nexport function App() { return Button(); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/components/index.js"),
+            "export { Button } from './Button.js';\nexport { UnusedModal } from './UnusedModal.js';\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/components/Button.js"),
+            "export function Button() { return 'btn'; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/components/UnusedModal.js"),
+            "export function UnusedModal() { return 'modal'; }\n",
+        )
+        .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = StringInterner::new();
+        let s_app = insert_mock_sym(&table, &interner, 1, "App", 1, Visibility::Public, 0);
+        let s_btn = insert_mock_sym(&table, &interner, 2, "Button", 2, Visibility::Public, 0);
+        let s_modal = insert_mock_sym(
+            &table,
+            &interner,
+            3,
+            "UnusedModal",
+            3,
+            Visibility::Public,
+            0,
+        );
+        let s_unused_entry = insert_mock_sym(
+            &table,
+            &interner,
+            4,
+            "unusedEntryHelper",
+            4,
+            Visibility::Public,
+            1,
+        );
+
+        let mut file_map = HashMap::new();
+        file_map.insert(1, "src/App.jsx".to_string());
+        file_map.insert(2, "src/components/Button.js".to_string());
+        file_map.insert(3, "src/components/UnusedModal.js".to_string());
+        file_map.insert(4, "src/main.jsx".to_string());
+
+        let mut edges = HashMap::new();
+        edges.insert(s_app, vec![(s_btn, RelationshipKind::Calls)]);
+        let graph = MockDeadCodeGraph {
+            nodes: vec![s_app, s_btn, s_modal, s_unused_entry],
+            edges,
+        };
+
+        // Mark `App` as reachable via runtime coverage (simulating top-level `<App />` render
+        // even when JS grammar isn't loaded in unit test environment).
+        let mut covered = HashSet::new();
+        covered.insert("App".to_string());
+
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            &table,
+            &interner,
+            &file_map,
+            &covered,
+            &reg,
+        );
+        let flagged: Vec<&str> = report
+            .findings
+            .iter()
+            .map(|f| f.root_symbol.as_str())
+            .collect();
+
+        assert!(
+            !flagged.contains(&"Button"),
+            "Button reachable via App -> barrel must NOT be flagged: {flagged:?}"
+        );
+        assert!(
+            flagged.contains(&"UnusedModal"),
+            "Unrelated export re-exported from barrel src/components/index.js MUST remain flagged: {flagged:?}"
+        );
+        assert!(
+            flagged.contains(&"unusedEntryHelper"),
+            "Unused export in src/main.jsx MUST remain flagged: {flagged:?}"
         );
     }
 }

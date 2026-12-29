@@ -546,53 +546,81 @@ pub fn walk_cst_cursor(
                     && node.kind() == "variable_declarator"
                 {
                     if let Some(decl_node) = node.parent() {
+                        let decl_kind = decl_node.kind();
+                        let is_var_decl =
+                            matches!(decl_kind, "lexical_declaration" | "variable_declaration");
                         let parent_kind = decl_node.parent().map(|p| p.kind());
-                        let is_top_level =
-                            matches!(parent_kind, Some("program") | Some("export_statement"));
-                        if is_top_level {
-                            if let (Some(name_node), Some(val_node)) = (
-                                node.child_by_field_name("name"),
-                                node.child_by_field_name("value"),
-                            ) {
-                                if name_node.kind() == "identifier"
-                                    && matches!(
-                                        val_node.kind(),
-                                        "arrow_function"
-                                            | "function_expression"
-                                            | "generator_function"
-                                    )
-                                {
+                        let is_exported = parent_kind == Some("export_statement");
+                        let is_top_level = is_exported || parent_kind == Some("program");
+                        if is_var_decl && is_top_level {
+                            if let Some(name_node) = node.child_by_field_name("name") {
+                                if name_node.kind() == "identifier" {
                                     if let Ok(name) = name_node.utf8_text(source) {
                                         let name = name.trim();
                                         if !name.is_empty() {
-                                            let visibility =
-                                                if parent_kind == Some("export_statement") {
+                                            let val_node = node.child_by_field_name("value");
+                                            if let Some(val_node) = val_node.filter(|v| {
+                                                matches!(
+                                                    v.kind(),
+                                                    "arrow_function"
+                                                        | "function_expression"
+                                                        | "generator_function"
+                                                )
+                                            }) {
+                                                let visibility = if is_exported {
                                                     tarkik_core::Visibility::Public
                                                 } else {
                                                     tarkik_core::Visibility::Private
                                                 };
-                                            let is_async = val_node
-                                                .child(0)
-                                                .is_some_and(|c| c.kind() == "async");
-                                            let parameters =
-                                                adapter.extract_parameters(&val_node, source);
-                                            let return_type =
-                                                adapter.extract_return_type(&val_node, source);
-                                            let docstring =
-                                                adapter.extract_doc_comment(&decl_node, source);
-                                            declarations.push(
-                                                ParsedDeclaration::new(
-                                                    SymbolKind::Function,
+                                                let is_async = val_node
+                                                    .child(0)
+                                                    .is_some_and(|c| c.kind() == "async");
+                                                let parameters =
+                                                    adapter.extract_parameters(&val_node, source);
+                                                let return_type =
+                                                    adapter.extract_return_type(&val_node, source);
+                                                let docstring =
+                                                    adapter.extract_doc_comment(&decl_node, source);
+                                                declarations.push(
+                                                    ParsedDeclaration::new(
+                                                        SymbolKind::Function,
+                                                        name,
+                                                        name,
+                                                        node_to_span(&node),
+                                                        visibility,
+                                                        parameters,
+                                                        return_type,
+                                                        docstring,
+                                                    )
+                                                    .with_async(is_async),
+                                                );
+                                            } else if is_exported {
+                                                let is_const = decl_kind == "lexical_declaration"
+                                                    && {
+                                                        let mut decl_cursor = decl_node.walk();
+                                                        let has_const = decl_node
+                                                            .children(&mut decl_cursor)
+                                                            .any(|c| c.kind() == "const");
+                                                        has_const
+                                                    };
+                                                let symbol_kind = if is_const {
+                                                    SymbolKind::Constant
+                                                } else {
+                                                    SymbolKind::Variable
+                                                };
+                                                let docstring =
+                                                    adapter.extract_doc_comment(&decl_node, source);
+                                                declarations.push(ParsedDeclaration::new(
+                                                    symbol_kind,
                                                     name,
                                                     name,
                                                     node_to_span(&node),
-                                                    visibility,
-                                                    parameters,
-                                                    return_type,
+                                                    tarkik_core::Visibility::Public,
+                                                    SmallVec::new(),
+                                                    None,
                                                     docstring,
-                                                )
-                                                .with_async(is_async),
-                                            );
+                                                ));
+                                            }
                                         }
                                     }
                                 }
@@ -702,4 +730,133 @@ pub(crate) fn extract_go_receiver_type(node: &Node<'_>, source: &[u8]) -> Option
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tarkik_core::{SymbolKind, Visibility};
+    use tarkik_language::{LanguageRegistry, SupportedLanguage};
+
+    use crate::TarkikParser;
+
+    fn parse_decls(
+        lang: SupportedLanguage,
+        source: &str,
+    ) -> Option<Vec<crate::declaration::ParsedDeclaration>> {
+        let registry = Arc::new(LanguageRegistry::new());
+        let Some(adapter) = registry.get(lang) else {
+            eprintln!(
+                "skipping test for {lang:?}: grammar not available (enable --features bundled-extra-langs or install dynamic grammars)"
+            );
+            return None;
+        };
+        let mut parser = TarkikParser::new(adapter).unwrap();
+        let parsed = parser.parse(source).unwrap();
+        assert!(
+            !parsed.has_errors(),
+            "unexpected syntax errors for {lang:?}: {:?}",
+            parsed.syntax_errors
+        );
+        Some(parsed.declarations)
+    }
+
+    #[test]
+    fn test_js_ts_tsx_top_level_variable_declarators() {
+        let source = r#"
+export const CONFIG = { retries: 3 };
+export const API_URL = "https://example.com";
+export const A = 1, B = 2;
+export let state = 0;
+export var cfg = {};
+export const helper = (x) => x + 1;
+const privateHelper = function(x) { return x; };
+const INTERNAL = { secret: true };
+let localState = 1;
+var localCfg = {};
+function outer() {
+    const nested = 42;
+    return nested;
+}
+"#;
+
+        for lang in [
+            SupportedLanguage::JavaScript,
+            SupportedLanguage::TypeScript,
+            SupportedLanguage::Tsx,
+        ] {
+            let Some(decls) = parse_decls(lang, source) else {
+                continue;
+            };
+            let find = |name: &str| decls.iter().find(|d| d.name == name);
+
+            let config = find("CONFIG").unwrap_or_else(|| panic!("{lang:?}: missing CONFIG"));
+            assert_eq!(config.kind, SymbolKind::Constant, "{lang:?}");
+            assert_eq!(config.visibility, Visibility::Public, "{lang:?}");
+
+            let api_url = find("API_URL").unwrap_or_else(|| panic!("{lang:?}: missing API_URL"));
+            assert_eq!(api_url.kind, SymbolKind::Constant, "{lang:?}");
+            assert_eq!(api_url.visibility, Visibility::Public, "{lang:?}");
+
+            let a = find("A").unwrap_or_else(|| panic!("{lang:?}: missing A"));
+            assert_eq!(a.kind, SymbolKind::Constant, "{lang:?}");
+            assert_eq!(a.visibility, Visibility::Public, "{lang:?}");
+
+            let b = find("B").unwrap_or_else(|| panic!("{lang:?}: missing B"));
+            assert_eq!(b.kind, SymbolKind::Constant, "{lang:?}");
+            assert_eq!(b.visibility, Visibility::Public, "{lang:?}");
+
+            let state = find("state").unwrap_or_else(|| panic!("{lang:?}: missing state"));
+            assert_eq!(state.kind, SymbolKind::Variable, "{lang:?}");
+            assert_eq!(state.visibility, Visibility::Public, "{lang:?}");
+
+            let cfg = find("cfg").unwrap_or_else(|| panic!("{lang:?}: missing cfg"));
+            assert_eq!(cfg.kind, SymbolKind::Variable, "{lang:?}");
+            assert_eq!(cfg.visibility, Visibility::Public, "{lang:?}");
+
+            let helper = find("helper").unwrap_or_else(|| panic!("{lang:?}: missing helper"));
+            assert_eq!(helper.kind, SymbolKind::Function, "{lang:?}");
+            assert_eq!(helper.visibility, Visibility::Public, "{lang:?}");
+
+            let private_helper =
+                find("privateHelper").unwrap_or_else(|| panic!("{lang:?}: missing privateHelper"));
+            assert_eq!(private_helper.kind, SymbolKind::Function, "{lang:?}");
+            assert_eq!(private_helper.visibility, Visibility::Private, "{lang:?}");
+
+            assert!(
+                find("INTERNAL").is_none(),
+                "{lang:?}: INTERNAL must not be indexed"
+            );
+            assert!(
+                find("localState").is_none(),
+                "{lang:?}: localState must not be indexed"
+            );
+            assert!(
+                find("localCfg").is_none(),
+                "{lang:?}: localCfg must not be indexed"
+            );
+            assert!(
+                find("nested").is_none(),
+                "{lang:?}: nested must not be indexed"
+            );
+        }
+    }
+
+    #[test]
+    fn test_js_mixed_multiple_declarators_in_export() {
+        let source = r#"
+export const fnItem = () => 1, valItem = 2;
+"#;
+        let Some(decls) = parse_decls(SupportedLanguage::JavaScript, source) else {
+            return;
+        };
+        let fn_item = decls.iter().find(|d| d.name == "fnItem").unwrap();
+        assert_eq!(fn_item.kind, SymbolKind::Function);
+        assert_eq!(fn_item.visibility, Visibility::Public);
+
+        let val_item = decls.iter().find(|d| d.name == "valItem").unwrap();
+        assert_eq!(val_item.kind, SymbolKind::Constant);
+        assert_eq!(val_item.visibility, Visibility::Public);
+    }
 }
