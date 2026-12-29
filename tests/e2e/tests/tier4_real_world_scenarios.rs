@@ -26,8 +26,14 @@ fn test_e2e_t4_01_tarkik_workspace_dogfood_scan() {
     out.assert_success();
 
     // Verify dogfood metrics
-    out.assert_stdout_contains("Phase 1 (Filesystem):");
-    out.assert_stdout_contains("Phase 2 (AST Parser):");
+    let has_fused = out.stdout.contains("Phase 1+2 (Scan+Parse):");
+    let has_split = out.stdout.contains("Phase 1 (Filesystem):")
+        && out.stdout.contains("Phase 2 (AST Parser):");
+    assert!(
+        has_fused || has_split,
+        "Expected fused 'Phase 1+2 (Scan+Parse):' or separate Phase 1/2 lines.\nSTDOUT:\n{}",
+        out.stdout
+    );
     out.assert_stdout_contains("Phase 3 (Semantics):");
     out.assert_stdout_contains("Phase 4 (Graph Engine):");
     out.assert_stdout_contains("Phase 5 (Storage/WAL):");
