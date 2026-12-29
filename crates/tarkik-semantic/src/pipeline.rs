@@ -477,8 +477,9 @@ impl SemanticPipeline {
             })
             .map_err(|e| SemanticError::ResolutionError(e.to_string()))?;
 
-        let scan_duration = parse_start.elapsed();
-        let parse_duration = parse_start.elapsed();
+        let scan_parse_duration = parse_start.elapsed();
+        let scan_duration = scan_parse_duration;
+        let parse_duration = scan_parse_duration;
         let mut processed_files = shared_results.into_inner();
 
         // Sort deterministically by relative path

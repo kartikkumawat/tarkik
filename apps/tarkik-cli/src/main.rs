@@ -4373,10 +4373,10 @@ fn try_incremental_slab_persist(
         };
         let rel_posix = tarkik_storage::normalize_rel_path_posix(&entry.relative_path);
         let new_stat = tarkik_storage::StatFingerprint::from_metadata(&entry.metadata);
-        next_entries.insert(rel_posix.clone(), new_stat);
 
         if let Some(prev_stat) = prev_stats.entries.get(&rel_posix) {
             if new_stat.is_clean_hit_at(prev_stat, prev_scan_start_ns, now_ns) {
+                next_entries.insert(rel_posix, new_stat);
                 continue;
             }
         }
@@ -4400,8 +4400,11 @@ fn try_incremental_slab_persist(
             buf.shrink_to(256 * 1024);
             continue;
         }
+        if std::str::from_utf8(&buf).is_err() {
+            buf.clear();
+            continue;
+        }
 
-        blake3_rehashes += 1;
         let lang = adapter.language();
         let ts_lang = adapter.tree_sitter_language();
         let grammar_ver = (ts_lang.version() as u32) ^ ((ts_lang.node_kind_count() as u32) << 8);
@@ -4412,14 +4415,18 @@ fn try_incremental_slab_persist(
             grammar_ver,
         );
 
-        dirty_files.push(rel_posix);
-
         if blob_reader.get(&cache_key)?.is_some() {
             blob_cache_hits += 1;
+            blake3_rehashes += 1;
+            next_entries.insert(rel_posix.clone(), new_stat);
+            dirty_files.push(rel_posix);
         } else {
-            files_parsed += 1;
             let source_cow = String::from_utf8_lossy(&buf);
             if let Ok(parsed) = pool.parse_source(lang, &source_cow) {
+                blake3_rehashes += 1;
+                files_parsed += 1;
+                next_entries.insert(rel_posix.clone(), new_stat);
+                dirty_files.push(rel_posix);
                 let mut local_strings = Vec::with_capacity(parsed.declarations.len());
                 let mut symbols = Vec::with_capacity(parsed.declarations.len());
                 for (idx, decl) in parsed.declarations.iter().enumerate() {
@@ -4847,14 +4854,21 @@ fn print_pipeline_summary(stats: &PipelineStats<'_>) {
     let synced_edges = stats.synced_edges;
     let graph_duration = stats.graph_duration;
     let storage_duration = stats.storage_duration;
-    println!(
-        "Phase 1 (Filesystem):  {} files discovered in {:.2?}",
-        summary.total_scanned_files, summary.scan_duration
-    );
-    println!(
-        "Phase 2 (AST Parser):  {} source files parsed in {:.2?}",
-        summary.source_files_analyzed, summary.parse_duration
-    );
+    if summary.scan_duration == summary.parse_duration {
+        println!(
+            "Phase 1+2 (Scan+Parse):{} files discovered, {} parsed in {:.2?}",
+            summary.total_scanned_files, summary.source_files_analyzed, summary.parse_duration
+        );
+    } else {
+        println!(
+            "Phase 1 (Filesystem):  {} files discovered in {:.2?}",
+            summary.total_scanned_files, summary.scan_duration
+        );
+        println!(
+            "Phase 2 (AST Parser):  {} source files parsed in {:.2?}",
+            summary.source_files_analyzed, summary.parse_duration
+        );
+    }
     println!(
         "Phase 3 (Semantics):   references resolved in {:.2?}",
         summary.resolution_duration
@@ -4919,15 +4933,24 @@ fn print_pipeline_summary(stats: &PipelineStats<'_>) {
         "Storage Checkpoint:    {} nodes, {} edges",
         snapshot_meta.node_count, snapshot_meta.edge_count
     );
-    println!(
-        " - Uncompressed Graph: {:.2} KB",
-        snapshot_meta.uncompressed_size as f64 / 1024.0
-    );
-    println!(
-        " - Zstd Compressed L7: {:.2} KB ({:.1}% compression ratio)",
-        snapshot_meta.compressed_size as f64 / 1024.0,
-        snapshot_meta.compression_ratio() * 100.0
-    );
+    if snapshot_meta.compressed_size == snapshot_meta.uncompressed_size
+        && snapshot_meta.compressed_size > 0
+    {
+        println!(
+            " - On-Disk Graph Slab: {:.2} KB (uncompressed mmap)",
+            snapshot_meta.compressed_size as f64 / 1024.0
+        );
+    } else {
+        println!(
+            " - Uncompressed Graph: {:.2} KB",
+            snapshot_meta.uncompressed_size as f64 / 1024.0
+        );
+        println!(
+            " - Zstd Compressed L7: {:.2} KB ({:.1}% compression ratio)",
+            snapshot_meta.compressed_size as f64 / 1024.0,
+            snapshot_meta.compression_ratio() * 100.0
+        );
+    }
     println!(
         " - Relational Entities:{} files, {} symbols, {} edges",
         summary.files.len(),

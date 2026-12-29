@@ -68,6 +68,7 @@ pub struct DynamicGrammarLoader {
     version: String,
     pubkey_b64: String,
     cache: OnceLock<RwLock<HashMap<LangId, LoadedGrammar>>>,
+    failed: OnceLock<RwLock<HashMap<LangId, String>>>,
 }
 
 impl DynamicGrammarLoader {
@@ -92,6 +93,7 @@ impl DynamicGrammarLoader {
             version: version.into(),
             pubkey_b64: pubkey_b64.into(),
             cache: OnceLock::new(),
+            failed: OnceLock::new(),
         }
     }
 
@@ -161,23 +163,44 @@ impl DynamicGrammarLoader {
             }
         }
 
+        if let Some(lock) = self.failed.get() {
+            if let Ok(guard) = lock.read() {
+                if let Some(reason) = guard.get(lang) {
+                    return Err(LanguageError::DynamicLoadError {
+                        lang: lang.to_owned(),
+                        path: self.grammar_path(lang).display().to_string(),
+                        reason: reason.clone(),
+                    });
+                }
+            }
+        }
+
         let filename = Self::library_filename(lang);
         let dll_path = self.grammar_path(lang);
 
-        verify_cached_artifact_with_pubkey(
+        if let Err(source) = verify_cached_artifact_with_pubkey(
             &self.tarkik_home,
             &self.version,
             TARGET_TRIPLE,
             &filename,
             &dll_path,
             &self.pubkey_b64,
-        )
-        .map_err(|source| LanguageError::VerificationFailed {
-            lang: lang.to_owned(),
-            source,
-        })?;
+        ) {
+            let err = LanguageError::VerificationFailed {
+                lang: lang.to_owned(),
+                source,
+            };
+            self.record_failure(lang, err.to_string());
+            return Err(err);
+        }
 
-        let loaded = load_verified_library(lang, &dll_path)?;
+        let loaded = match load_verified_library(lang, &dll_path) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                self.record_failure(lang, err.to_string());
+                return Err(err);
+            }
+        };
         let language = loaded.language();
 
         let lock = self.cache.get_or_init(|| RwLock::new(HashMap::new()));
@@ -189,6 +212,13 @@ impl DynamicGrammarLoader {
         guard.entry(lang.to_owned()).or_insert(loaded);
 
         Ok(language)
+    }
+
+    fn record_failure(&self, lang: &str, reason: String) {
+        let lock = self.failed.get_or_init(|| RwLock::new(HashMap::new()));
+        if let Ok(mut guard) = lock.write() {
+            guard.entry(lang.to_owned()).or_insert(reason);
+        }
     }
 }
 
@@ -208,19 +238,28 @@ fn load_verified_library(lang: &str, dll_path: &Path) -> LanguageResult<LoadedGr
         }
     })?);
 
-    let symbol_name = format!("tree_sitter_{lang}");
+    let primary_symbol = format!("tarkik_grammar_{lang}");
+    let fallback_symbol = format!("tree_sitter_{lang}");
 
     // SAFETY:
     // 1. `library` is valid and pinned in memory by `Arc<Library>`.
-    // 2. Standard Tree-sitter grammar shared libraries export `extern "C" fn tree_sitter_<lang>() -> *const TSLanguage`.
-    let symbol: libloading::Symbol<'_, unsafe extern "C" fn() -> *const TSLanguage> = unsafe {
-        library.get(symbol_name.as_bytes())
-    }
-    .map_err(|err| LanguageError::DynamicLoadError {
-        lang: lang.to_owned(),
-        path: path_str.clone(),
-        reason: format!("missing symbol '{symbol_name}': {err}"),
-    })?;
+    // 2. Tarkik grammar cdylibs export `extern "C" fn tarkik_grammar_<lang>() -> *const TSLanguage`,
+    //    while upstream Tree-sitter shared libraries export `tree_sitter_<lang>()`.
+    let (symbol_name, symbol): (
+        String,
+        libloading::Symbol<'_, unsafe extern "C" fn() -> *const TSLanguage>,
+    ) = if let Ok(sym) = unsafe { library.get(primary_symbol.as_bytes()) } {
+        (primary_symbol, sym)
+    } else {
+        let sym = unsafe { library.get(fallback_symbol.as_bytes()) }.map_err(|err| {
+            LanguageError::DynamicLoadError {
+                lang: lang.to_owned(),
+                path: path_str.clone(),
+                reason: format!("missing symbol '{primary_symbol}' or '{fallback_symbol}': {err}"),
+            }
+        })?;
+        (fallback_symbol, sym)
+    };
 
     // SAFETY:
     // 1. `symbol` points to the verified grammar's `tree_sitter_<lang>` entry point taking no arguments.

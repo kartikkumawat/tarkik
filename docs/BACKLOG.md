@@ -31,3 +31,17 @@ This backlog tracks active priorities and future enhancements surfaced through r
 - [ ] **Head-to-Head Benchmark Suite (`benches/`):** Reproducible comparative benchmarks against other open-source code knowledge graph / MCP engines on shared repositories.
 - [ ] **Usage-Driven Improvements:** Add bugs, missing patterns, and UI enhancements here whenever testing Tarkik on real repositories surfaces them.
 
+---
+
+## Dogfooding Findings (Large-Repo Stress Test — v0.3.6)
+
+Tested against `tokio`, `django`, `cpython`, `rust`, `linux`, `go`, `kubernetes`, and `nextjs` (official `v0.3.6` release binary + SHA-256-verified dynamic grammars on Linux x86_64):
+
+- [x] **Critical — Dynamic grammar symbol mismatch & silent per-file retry storm:** Fixed in `crates/tarkik-language/src/dynamic.rs`: `load_verified_library` now resolves `tarkik_grammar_<lang>` first (falling back to `tree_sitter_<lang>`) and `DynamicGrammarLoader` negatively caches failed loads so missing/broken grammars do not re-verify or `dlopen` per file. Verified after rebuild (`go`: 21 -> 12,274 files / 348,569 symbols in 19.50s; `kubernetes`: 10 -> 18,372 files / 5.67M lines / 330,441 symbols in 44.90s; `nextjs`: 1,938 -> 29,475 files / 1.69M lines in 7.72s, down from 100.26s, warm re-run completes; `vscode`: 16,633 files / 6.04M lines / 255,384 symbols in 50.16s).
+- [ ] **`tarkik lang install` ignores custom `SSL_CERT_FILE`:** `apps/tarkik-cli/src/installer.rs:295` configures `ureq` with `TlsProvider::NativeTls`, which failed with `native-tls: unable to get local issuer certificate` even when `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` was set.
+- [ ] **`tarkik symbols` does not reuse persisted `.tarkik/` index:** `collect_symbols` (`apps/tarkik-cli/src/main.rs:2220`) reads SQLite `symbols`, which is only populated under `--persist --full-text`. Default `--persist` writes `graph.<rev>.slab` + `search.<rev>.fst`, neither of which stores per-symbol `file_path`/`line`/`kind`, causing a full re-parse (47.92s on `rust`).
+- [x] **Warm incremental re-run reports extra/dirty files on unchanged repos:** Fixed in `apps/tarkik-cli/src/main.rs` (`try_incremental_slab_fst` now skips non-regular, oversized, non-UTF-8, and unparseable files before updating `StatCache` / `dirty_files`, matching cold pipeline filtering). Verified `dirty=0, parsed=0, blake3=0` on `django` (`3466`), `cpython` (`2404`), `go` (`12274`), and `nextjs` (`29475`).
+- [x] **CLI reporting bugs (`apps/tarkik-cli/src/main.rs`, `crates/tarkik-semantic/src/pipeline.rs`):**
+  - `[x]` Slab vs Zstd label fixed: default `--persist` now prints `On-Disk Graph Slab: ... KB (uncompressed mmap)` instead of `Zstd Compressed L7 (100.0%)`.
+  - `[x]` `Phase 1+2 (Scan+Parse)` now prints as a single combined line in fused streaming mode (`pipeline.rs` reuses a single `parse_start.elapsed()` value).
+- [x] **`nextjs` warm incremental hang/timeout:** Resolved by the dynamic grammar fix above (warm re-run now completes cleanly with `files=29475, dirty=0`).
