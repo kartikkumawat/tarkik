@@ -2183,7 +2183,7 @@ fn check_public_registries_online(report: &tarkik_analyzer::DepGuardReport) -> V
     warnings
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct SymbolCliRow {
     name: String,
     qualified_name: String,
@@ -2254,6 +2254,58 @@ fn collect_symbols(
                     });
                 }
                 loaded_from_db = true;
+            }
+        }
+    }
+
+    if !loaded_from_db {
+        let tarkik_dir = root.join(".tarkik");
+        if let Ok(Some(manifest)) = tarkik_storage::CurrentManifest::load(&tarkik_dir) {
+            let sym_path = tarkik_dir.join(format!("symbols.{}.jsonl", manifest.rev));
+            if let Ok(file) = fs::File::open(&sym_path) {
+                let mut reader = io::BufReader::with_capacity(64 * 1024, file);
+                let mut line_buf = String::new();
+                let mut total = 0usize;
+                let mut valid = true;
+                let unfiltered = kinds.is_empty();
+                loop {
+                    line_buf.clear();
+                    let bytes_read = match reader.read_line(&mut line_buf) {
+                        Ok(n) => n,
+                        Err(_) => {
+                            valid = false;
+                            break;
+                        }
+                    };
+                    if bytes_read == 0 {
+                        break;
+                    }
+                    let trimmed = line_buf.trim_end();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if unfiltered && rows.len() >= limit {
+                        total += 1;
+                        continue;
+                    }
+                    let row: SymbolCliRow = match serde_json::from_str(trimmed) {
+                        Ok(r) => r,
+                        Err(_) => {
+                            valid = false;
+                            break;
+                        }
+                    };
+                    if unfiltered || kinds.iter().any(|k| k == &row.kind) {
+                        total += 1;
+                        if rows.len() < limit {
+                            rows.push(row);
+                        }
+                    }
+                }
+                if valid {
+                    return Ok((rows, total));
+                }
+                rows.clear();
             }
         }
     }
@@ -4161,6 +4213,63 @@ fn run_pipeline(
             manifest.scan_start_unix_ns = cold_scan_start_unix_ns;
             let _ = manifest.publish_locked(&tarkik_dir, &lock);
         }
+        {
+            let interner = pipeline.interner();
+            let symbol_table = pipeline.symbol_table();
+            let mut sym_rows: Vec<SymbolCliRow> = Vec::with_capacity(summary.total_symbols_indexed);
+            for f in &summary.files {
+                let file_path = f.relative_path.replace('\\', "/");
+                for sym in &f.semantic.symbols {
+                    let Some(hot) = symbol_table.get_hot(sym.id) else {
+                        continue;
+                    };
+                    let kind = hot.symbol_kind().as_str().to_string();
+                    let name = interner
+                        .resolve_cow(hot.name_id())
+                        .unwrap_or_default()
+                        .into_owned();
+                    let qualified_name = interner
+                        .resolve_cow(hot.qualified_name_id())
+                        .unwrap_or_default()
+                        .into_owned();
+                    sym_rows.push(SymbolCliRow {
+                        name,
+                        qualified_name,
+                        kind,
+                        file_path: file_path.clone(),
+                        line: sym.span.start.line,
+                    });
+                }
+            }
+            sym_rows.sort_by(|a, b| {
+                a.file_path
+                    .cmp(&b.file_path)
+                    .then_with(|| a.line.cmp(&b.line))
+                    .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+            let tmp_sym_path = tarkik_dir.join(format!("symbols.{rev_id}.jsonl.tmp"));
+            let final_sym_path = tarkik_dir.join(format!("symbols.{rev_id}.jsonl"));
+            if let Ok(f) = fs::File::create(&tmp_sym_path) {
+                let mut writer = io::BufWriter::with_capacity(128 * 1024, f);
+                let mut ok = true;
+                for row in &sym_rows {
+                    if serde_json::to_writer(&mut writer, row).is_err()
+                        || writer.write_all(b"\n").is_err()
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok && writer.flush().is_ok() {
+                    drop(writer);
+                    let _ = fs::rename(&tmp_sym_path, &final_sym_path);
+                } else {
+                    drop(writer);
+                    let _ = fs::remove_file(&tmp_sym_path);
+                }
+            }
+        }
         let mut stat_entries = HashMap::with_capacity(summary.files.len());
         for f in &summary.files {
             if let Ok(meta) = fs::metadata(target_dir.join(&f.relative_path)) {
@@ -4504,6 +4613,7 @@ fn try_incremental_slab_persist(
         };
         tarkik_storage::append_delta_frame(&tarkik_dir, &manifest.rev, &frame, &lock)
             .context("failed to append delta frame")?;
+        let _ = fs::remove_file(tarkik_dir.join(format!("symbols.{}.jsonl", manifest.rev)));
     }
 
     manifest.scan_start_unix_ns = now_ns;

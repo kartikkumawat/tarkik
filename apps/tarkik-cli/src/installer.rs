@@ -13,7 +13,7 @@ use tarkik_core::verify::{
     constant_time_eq_32, copy_and_hash_limited, verify_cached_artifact, verify_manifest_bytes,
     RELEASE_PUBKEY, TARGET_TRIPLE,
 };
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
 /// Default GitHub releases download base URL.
@@ -291,7 +291,8 @@ pub fn verify_cached_plugin(tarkik_home: &Path, version: &str, plugin: &str) -> 
     Ok(bin_path)
 }
 
-/// Constructs a `ureq::Agent` lazily per call with `NativeTls` and `max_redirects(0)`.
+/// Constructs a `ureq::Agent` lazily per call with `NativeTls` using platform roots
+/// (honoring the OS trust store and `SSL_CERT_FILE`) and `max_redirects(0)`.
 fn build_agent() -> Agent {
     Agent::config_builder()
         .max_redirects(0)
@@ -299,6 +300,7 @@ fn build_agent() -> Agent {
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )
         .build()
