@@ -1067,17 +1067,9 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     runtime_covered_symbols: &HashSet<String>,
     registry: &LanguageRegistry,
 ) -> DeadCodeReport {
-    let live_ids = graph.live_symbol_ids();
+    let mut live_ids = graph.live_symbol_ids();
     if live_ids.is_empty() {
         return DeadCodeReport::default();
-    }
-
-    let mut digraph = DiGraph::<SymbolId, ()>::with_capacity(live_ids.len(), live_ids.len() * 2);
-    let mut sym_to_pg: HashMap<SymbolId, petgraph::graph::NodeIndex> =
-        HashMap::with_capacity(live_ids.len());
-    for &sym in &live_ids {
-        let ni = digraph.add_node(sym);
-        sym_to_pg.insert(sym, ni);
     }
 
     let mut sym_meta: HashMap<SymbolId, (String, String, SymbolKind, Visibility, String, u32)> =
@@ -1108,7 +1100,36 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                 ),
             );
         }
-        for (dst, kind) in graph.outgoing_dead_code_edges(sym) {
+    }
+
+    // Sort deterministically by source location and qualified name so SCC construction
+    // and Phase 2 root traversal do not depend on parallel SymbolId insertion order.
+    live_ids.sort_by(|a, b| {
+        let ma = sym_meta.get(a);
+        let mb = sym_meta.get(b);
+        match (ma, mb) {
+            (Some(a_meta), Some(b_meta)) => a_meta
+                .4
+                .cmp(&b_meta.4)
+                .then_with(|| a_meta.5.cmp(&b_meta.5))
+                .then_with(|| a_meta.1.cmp(&b_meta.1))
+                .then_with(|| a.as_u64().cmp(&b.as_u64())),
+            _ => a.as_u64().cmp(&b.as_u64()),
+        }
+    });
+
+    let mut digraph = DiGraph::<SymbolId, ()>::with_capacity(live_ids.len(), live_ids.len() * 2);
+    let mut sym_to_pg: HashMap<SymbolId, petgraph::graph::NodeIndex> =
+        HashMap::with_capacity(live_ids.len());
+    for &sym in &live_ids {
+        let ni = digraph.add_node(sym);
+        sym_to_pg.insert(sym, ni);
+    }
+
+    for &sym in &live_ids {
+        let mut edges = graph.outgoing_dead_code_edges(sym);
+        edges.sort_by_key(|(dst, _)| dst.as_u64());
+        for (dst, kind) in edges {
             if is_reachability_edge(kind) {
                 if let (Some(&s_ni), Some(&d_ni)) = (sym_to_pg.get(&sym), sym_to_pg.get(&dst)) {
                     if s_ni != d_ni {
@@ -1164,12 +1185,20 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
     }
 
-    let mut ast_cache: HashMap<String, Option<FileAstExemptions>> =
-        HashMap::with_capacity(files_to_inspect.len());
-    for rel in files_to_inspect {
-        let abs = repo_root.join(&rel);
-        ast_cache.insert(rel, inspect_file_exemptions(&abs, registry));
-    }
+    let mut files_vec: Vec<String> = files_to_inspect.into_iter().collect();
+    files_vec.sort();
+    let ast_cache: HashMap<String, Option<FileAstExemptions>> = {
+        use rayon::prelude::*;
+        files_vec
+            .into_par_iter()
+            .map(|rel| {
+                let abs = repo_root.join(&rel);
+                let ex = inspect_file_exemptions(&abs, registry);
+                (rel, ex)
+            })
+            .collect()
+    };
+    let mut ast_cache = ast_cache;
 
     // Scoped public API roots `(normalized_rel_path, symbol_name)` derived strictly from
     // `package.json` entrypoints when in a Library context.
@@ -1377,6 +1406,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
             .cmp(&b.file_path)
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.root_symbol.cmp(&b.root_symbol))
+            .then_with(|| a.symbols.cmp(&b.symbols))
     });
 
     DeadCodeReport {

@@ -3813,13 +3813,16 @@ fn run_lang_list() -> Result<()> {
     let installed = installer::list_installed_grammars(&tarkik_home)?;
     let version_dir = format!("v{}", env!("CARGO_PKG_VERSION"));
 
-    let mut installed_map: std::collections::HashMap<String, PathBuf> =
+    let mut installed_map: std::collections::HashMap<String, (String, PathBuf)> =
         std::collections::HashMap::new();
     for (ver, lang, path) in installed {
         if ver == version_dir || !installed_map.contains_key(&lang) {
-            installed_map.insert(lang, path);
+            installed_map.insert(lang, (ver, path));
         }
     }
+    let manifest_dir = tarkik_home.join("manifests").join(&version_dir);
+    let has_signed_manifest = manifest_dir.join("SHA256SUMS.txt").is_file()
+        && manifest_dir.join("SHA256SUMS.txt.sig").is_file();
 
     let bundled = [
         ("rust", "bundled"),
@@ -3830,10 +3833,10 @@ fn run_lang_list() -> Result<()> {
     let dynamic = ["typescript", "tsx", "javascript", "go"];
 
     println!(
-        "{:<13} {:<14} {:<10} LOCATION",
+        "{:<13} {:<18} {:<10} LOCATION",
         "LANGUAGE", "STATUS", "SOURCE"
     );
-    println!("{}", "-".repeat(72));
+    println!("{}", "-".repeat(76));
 
     for (lang, source) in bundled {
         let status = if disabled.contains(lang) {
@@ -3841,29 +3844,38 @@ fn run_lang_list() -> Result<()> {
         } else {
             "active"
         };
-        println!("{lang:<13} {status:<14} {source:<10} built-in");
+        println!("{lang:<13} {status:<18} {source:<10} built-in");
     }
 
     for lang in dynamic {
         let (status, location) = match installed_map.get(lang) {
-            Some(path) => {
-                let st = if disabled.contains(lang) {
-                    "deactivated"
+            Some((ver, path)) => {
+                if disabled.contains(lang) {
+                    ("deactivated".to_string(), path.display().to_string())
+                } else if ver != &version_dir {
+                    (
+                        format!("outdated ({ver})"),
+                        format!("{} (run: tarkik lang install {lang} --yes)", path.display()),
+                    )
+                } else if !has_signed_manifest {
+                    (
+                        "unverified".to_string(),
+                        format!("{} (missing manifest for {version_dir})", path.display()),
+                    )
                 } else {
-                    "active"
-                };
-                (st, path.display().to_string())
+                    ("active".to_string(), path.display().to_string())
+                }
             }
             None => {
                 let st = if disabled.contains(lang) {
-                    "deactivated"
+                    "deactivated".to_string()
                 } else {
-                    "not-installed"
+                    "not-installed".to_string()
                 };
                 (st, format!("run: tarkik lang install {lang} --yes"))
             }
         };
-        println!("{lang:<13} {status:<14} {:<10} {location}", "dynamic");
+        println!("{lang:<13} {status:<18} {:<10} {location}", "dynamic");
     }
 
     println!();
