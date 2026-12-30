@@ -1335,10 +1335,25 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         .collect();
     for entry_rel in app_entries {
         let entry_norm = normalize_rel_path(&entry_rel);
-        let (refs, imports) = match ast_cache.get(&entry_rel).and_then(|o| o.as_ref()) {
-            Some(ex) => (ex.top_level_ref_names.clone(), ex.import_bindings.clone()),
+        let is_next_entry = project_ctx.has_next_js && is_nextjs_entry_path(&entry_rel);
+        let (refs, imports, exported) = match ast_cache.get(&entry_rel).and_then(|o| o.as_ref()) {
+            Some(ex) => (
+                ex.top_level_ref_names.clone(),
+                ex.import_bindings.clone(),
+                if is_next_entry {
+                    ex.exported_names.clone()
+                } else {
+                    HashSet::new()
+                },
+            ),
             None => continue,
         };
+        // Next.js runtime invokes exported route handlers (`GET`, `POST`, ...), page/layout
+        // defaults, and lifecycle hooks (`generateMetadata`, `middleware`) directly.
+        // Private helpers inside those files remain subject to dead-code checks.
+        for name in exported {
+            app_entry_symbol_roots.insert((entry_norm.clone(), name));
+        }
         for ident in refs {
             app_entry_symbol_roots.insert((entry_norm.clone(), ident.clone()));
             if let Some((src, imported_name)) = imports.get(&ident) {
