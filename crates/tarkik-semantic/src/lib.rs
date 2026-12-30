@@ -24,6 +24,8 @@ pub mod database;
 pub mod details;
 /// Semantic analysis and scope error types.
 pub mod error;
+/// `tsconfig.json` / `jsconfig.json` path alias and module specifier resolution.
+pub mod js_paths;
 /// Unified, three-phase semantic ingestion pipeline.
 pub mod pipeline;
 /// Syntactic reference representations and classifications.
@@ -50,6 +52,7 @@ pub use details::{
     ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding, SymbolDetails,
 };
 pub use error::{SemanticError, SemanticResult};
+pub use js_paths::JsPathAliasConfig;
 pub use pipeline::{
     DirtyProcessResult, DirtySourceFile, IncrementalDiscovery, ProcessedFileReport,
     SemanticIngestionSummary, SemanticPipeline,

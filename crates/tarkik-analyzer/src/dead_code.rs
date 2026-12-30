@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tarkik_core::{Confidence, RelationshipKind, StringInterner, SymbolId, SymbolKind, Visibility};
 use tarkik_graph::{SoaCsrGraph, TarkikGraph};
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
-use tarkik_semantic::SymbolTable;
+use tarkik_semantic::{JsPathAliasConfig, SymbolTable};
 
 /// Read-only graph interface shared between [`TarkikGraph`] and [`SoaCsrGraph`].
 pub trait DeadCodeGraphView {
@@ -218,10 +218,53 @@ enum ProjectKind {
 #[derive(Debug, Default)]
 struct ProjectContext {
     kind: ProjectKind,
+    /// True when root `package.json` declares `"next"` in `dependencies`/`devDependencies`.
+    has_next_js: bool,
     /// Normalized repo-relative paths declared in `package.json` (`main`, `module`, `exports`).
     package_entry_paths: HashSet<String>,
     /// Normalized repo-relative paths declared by HTML `<script type="module" src="...">`.
     app_entry_paths: HashSet<String>,
+}
+
+fn is_nextjs_entry_path(rel_path: &str) -> bool {
+    let norm = normalize_rel_path(rel_path);
+    let stripped = norm.strip_prefix("src/").unwrap_or(&norm);
+    if matches!(
+        stripped,
+        "middleware.ts" | "middleware.tsx" | "middleware.js" | "middleware.jsx" | "middleware.mts" | "middleware.mjs"
+    ) {
+        return true;
+    }
+    if stripped.starts_with("pages/") {
+        return matches!(
+            Path::new(stripped).extension().and_then(|e| e.to_str()),
+            Some("ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" | "cts" | "cjs")
+        );
+    }
+    if stripped.starts_with("app/") {
+        let stem = Path::new(stripped)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let ext_ok = matches!(
+            Path::new(stripped).extension().and_then(|e| e.to_str()),
+            Some("ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" | "cts" | "cjs")
+        );
+        return ext_ok
+            && matches!(
+                stem,
+                "page"
+                    | "layout"
+                    | "loading"
+                    | "error"
+                    | "global-error"
+                    | "not-found"
+                    | "route"
+                    | "template"
+                    | "default"
+            );
+    }
+    false
 }
 
 impl ProjectContext {
@@ -234,6 +277,9 @@ impl ProjectContext {
 
     fn is_app_entry(&self, rel_path: &str) -> bool {
         let norm = normalize_rel_path(rel_path);
+        if self.has_next_js && is_nextjs_entry_path(&norm) {
+            return true;
+        }
         if !self.app_entry_paths.is_empty() {
             return self.app_entry_paths.contains(&norm);
         }
@@ -376,6 +422,11 @@ fn detect_project_context(repo_root: &Path) -> ProjectContext {
                     }
                 }
             }
+            ctx.has_next_js = ["dependencies", "devDependencies"].iter().any(|section| {
+                pkg.get(*section)
+                    .and_then(|v| v.as_object())
+                    .is_some_and(|deps| deps.contains_key("next"))
+            });
             pkg.get("private").and_then(|v| v.as_bool())
         } else {
             None
@@ -393,6 +444,10 @@ fn detect_project_context(repo_root: &Path) -> ProjectContext {
     } else {
         ProjectKind::Unknown
     };
+
+    if ctx.has_next_js && !matches!(ctx.kind, ProjectKind::Library) {
+        ctx.kind = ProjectKind::Application;
+    }
 
     ctx
 }
@@ -622,6 +677,13 @@ fn is_callback_or_value_context(node: tree_sitter::Node) -> bool {
     {
         return false;
     }
+    // Treat React component JSX tags (`<Browser />`, `<UI.Panel>`) as value references while
+    // skipping lowercase intrinsic HTML elements (`<div>`, `<span>`).
+    if matches!(pk, "jsx_opening_element" | "jsx_self_closing_element")
+        && parent.child_by_field_name("name").map(|n| n.id()) == Some(node.id())
+    {
+        return true;
+    }
     matches!(
         pk,
         "arguments"
@@ -726,9 +788,12 @@ fn collect_js_export_statement(node: tree_sitter::Node, bytes: &[u8], out: &mut 
     }
 
     let mut has_clause = false;
+    let mut is_default = false;
     let mut cursor = node.walk();
     for ch in node.children(&mut cursor) {
-        if ch.kind() == "export_clause" {
+        if ch.kind() == "default" {
+            is_default = true;
+        } else if ch.kind() == "export_clause" {
             has_clause = true;
             let mut cc = ch.walk();
             for spec in ch.children(&mut cc) {
@@ -743,6 +808,17 @@ fn collect_js_export_statement(node: tree_sitter::Node, bytes: &[u8], out: &mut 
                             out.exported_names.insert(name.to_string());
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if is_default && source_spec.is_none() {
+        // Handle bare `export default Identifier;`
+        if let Some(val) = node.child_by_field_name("value") {
+            if val.kind() == "identifier" {
+                if let Ok(name) = val.utf8_text(bytes) {
+                    out.exported_names.insert(name.to_string());
                 }
             }
         }
@@ -776,6 +852,19 @@ fn collect_js_import_statement(node: tree_sitter::Node, bytes: &[u8], out: &mut 
                                 local.to_string(),
                                 (source_spec.clone(), local.to_string()),
                             );
+                        }
+                    }
+                    "namespace_import" => {
+                        let mut nc = part.walk();
+                        for sub in part.children(&mut nc) {
+                            if sub.kind() == "identifier" {
+                                if let Ok(local) = sub.utf8_text(bytes) {
+                                    out.import_bindings.insert(
+                                        local.to_string(),
+                                        (source_spec.clone(), "*".to_string()),
+                                    );
+                                }
+                            }
                         }
                     }
                     "named_imports" => {
@@ -977,7 +1066,12 @@ fn inspect_file_exemptions(
             }
             "identifier" | "property_identifier" if is_callback_or_value_context(node) => {
                 if let Ok(ident) = node.utf8_text(&bytes) {
-                    out.value_ref_names.insert(ident.to_string());
+                    let is_jsx_tag = node.parent().is_some_and(|p| {
+                        matches!(p.kind(), "jsx_opening_element" | "jsx_self_closing_element")
+                    });
+                    if !is_jsx_tag || ident.chars().next().is_some_and(char::is_uppercase) {
+                        out.value_ref_names.insert(ident.to_string());
+                    }
                 }
             }
             _ => {}
@@ -1004,49 +1098,6 @@ fn collect_identifiers_recursive(root: tree_sitter::Node, bytes: &[u8], out: &mu
             stack.push(ch);
         }
     }
-}
-
-fn resolve_js_relative_module(
-    from_rel: &str,
-    specifier: &str,
-    known_norm_paths: &HashMap<String, String>,
-) -> Option<String> {
-    if !specifier.starts_with("./") && !specifier.starts_with("../") {
-        return None;
-    }
-    let from_dir = Path::new(from_rel)
-        .parent()
-        .unwrap_or_else(|| Path::new(""));
-    let mut parts: Vec<String> = Vec::new();
-    for comp in from_dir.join(specifier).components() {
-        match comp {
-            std::path::Component::Normal(s) => {
-                parts.push(s.to_string_lossy().to_ascii_lowercase());
-            }
-            std::path::Component::ParentDir => {
-                parts.pop();
-            }
-            std::path::Component::CurDir => {}
-            _ => {}
-        }
-    }
-    let base = parts.join("/");
-    if let Some(actual) = known_norm_paths.get(&base) {
-        return Some(actual.clone());
-    }
-    for ext in ["ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs"] {
-        let cand = format!("{base}.{ext}");
-        if let Some(actual) = known_norm_paths.get(&cand) {
-            return Some(actual.clone());
-        }
-    }
-    for ext in ["ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs"] {
-        let cand = format!("{base}/index.{ext}");
-        if let Some(actual) = known_norm_paths.get(&cand) {
-            return Some(actual.clone());
-        }
-    }
-    None
 }
 
 /// Performs two-phase SCC dead-code archaeology over either [`TarkikGraph`] or [`SoaCsrGraph`].
@@ -1159,6 +1210,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     propagate_reachability(graph, &mut reachable, &mut queue);
 
     let project_ctx = detect_project_context(repo_root);
+    let js_paths = JsPathAliasConfig::load(repo_root);
     let mut known_norm_paths: HashMap<String, String> = HashMap::new();
     for rel in file_paths_by_id.values() {
         if !rel.is_empty() {
@@ -1235,6 +1287,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                 resolve_reexport_chain(
                     repo_root,
                     registry,
+                    &js_paths,
                     &entry_rel,
                     &src,
                     &name,
@@ -1246,7 +1299,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
             }
             for src in reexport_all {
                 if let Some(target) =
-                    resolve_js_relative_module(&entry_rel, &src, &known_norm_paths)
+                    js_paths.resolve_module_specifier(&entry_rel, &src, &known_norm_paths)
                 {
                     entry_queue.push_back(target);
                 }
@@ -1274,6 +1327,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                 resolve_reexport_chain(
                     repo_root,
                     registry,
+                    &js_paths,
                     &entry_rel,
                     src,
                     imported_name,
@@ -1421,6 +1475,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
 fn resolve_reexport_chain(
     repo_root: &Path,
     registry: &LanguageRegistry,
+    js_paths: &JsPathAliasConfig,
     from_rel: &str,
     source_spec: &str,
     name: &str,
@@ -1432,7 +1487,8 @@ fn resolve_reexport_chain(
     if depth > 8 {
         return;
     }
-    let Some(target) = resolve_js_relative_module(from_rel, source_spec, known_norm_paths) else {
+    let Some(target) = js_paths.resolve_module_specifier(from_rel, source_spec, known_norm_paths)
+    else {
         return;
     };
     let target_norm = normalize_rel_path(&target);
@@ -1455,6 +1511,7 @@ fn resolve_reexport_chain(
         resolve_reexport_chain(
             repo_root,
             registry,
+            js_paths,
             &target,
             &next_src,
             name,
@@ -2164,6 +2221,38 @@ pub fn main() {
         assert!(
             flagged.contains(&"unusedEntryHelper"),
             "Unused export in src/main.jsx MUST remain flagged: {flagged:?}"
+        );
+    }
+
+    #[test]
+    fn test_nextjs_project_context_and_entrypoints() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{
+                "name": "web-app",
+                "private": true,
+                "dependencies": { "next": "15.0.0", "react": "19.0.0" }
+            }"#,
+        )
+        .unwrap();
+
+        let ctx = detect_project_context(dir.path());
+        assert!(ctx.has_next_js);
+        assert_eq!(ctx.kind, ProjectKind::Application);
+        assert!(ctx.is_app_entry("src/app/page.tsx"));
+        assert!(ctx.is_app_entry("src/app/vacancies/[slug]/page.tsx"));
+        assert!(ctx.is_app_entry("src/app/layout.tsx"));
+        assert!(ctx.is_app_entry("app/api/health/route.ts"));
+        assert!(ctx.is_app_entry("src/pages/about.tsx"));
+        assert!(ctx.is_app_entry("src/middleware.ts"));
+        assert!(
+            !ctx.is_app_entry("src/components/UnusedWidget.tsx"),
+            "Regular components must not be blanket-marked as Next.js entrypoints"
+        );
+        assert!(
+            !ctx.is_app_entry("src/app/helpers.ts"),
+            "Arbitrary helper files inside app/ must not be treated as Next.js routes"
         );
     }
 }

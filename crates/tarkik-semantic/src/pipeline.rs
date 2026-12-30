@@ -21,6 +21,7 @@ use crate::analyzer::{
     collect_ecmascript_reexports, is_ecmascript_language, SemanticAnalyzer, SemanticFileSummary,
 };
 use crate::error::{SemanticError, SemanticResult};
+use crate::js_paths::JsPathAliasConfig;
 use crate::resolution::ReferenceResolver;
 use crate::symbol_table::SymbolTable;
 
@@ -543,6 +544,7 @@ impl SemanticPipeline {
         let sort_start = Instant::now();
         processed_files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
         if !default_exports.is_empty() {
+            let js_paths = JsPathAliasConfig::load(repo_root);
             let mut by_stem: std::collections::HashMap<String, String> =
                 std::collections::HashMap::with_capacity(default_exports.len() * 2);
             for (rel, name) in default_exports {
@@ -562,12 +564,19 @@ impl SemanticPipeline {
                     if imp.is_glob || imp.imported_symbols.len() != 1 {
                         continue;
                     }
-                    if !imp.module_path.starts_with("./") && !imp.module_path.starts_with("../") {
+                    let target_stems = if imp.module_path.starts_with("./")
+                        || imp.module_path.starts_with("../")
+                    {
+                        vec![resolve_relative_js_stem(
+                            &report.relative_path,
+                            &imp.module_path,
+                        )]
+                    } else if !js_paths.is_empty() {
+                        js_paths.resolve_to_stem(&report.relative_path, &imp.module_path)
+                    } else {
                         continue;
-                    }
-                    let target_stem =
-                        resolve_relative_js_stem(&report.relative_path, &imp.module_path);
-                    if let Some(orig_name) = by_stem.get(&target_stem) {
+                    };
+                    if let Some(orig_name) = target_stems.iter().find_map(|s| by_stem.get(s)) {
                         let local = &imp.imported_symbols[0];
                         if local != orig_name && !imp.symbol_aliases.iter().any(|(l, _)| l == local)
                         {
