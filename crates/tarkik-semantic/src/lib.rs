@@ -52,7 +52,7 @@ pub use details::{
     ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding, SymbolDetails,
 };
 pub use error::{SemanticError, SemanticResult};
-pub use js_paths::JsPathAliasConfig;
+pub use js_paths::{JsPathAliasConfig, ModuleResolution, ResolutionSource, UnresolvedReason};
 pub use pipeline::{
     DirtyProcessResult, DirtySourceFile, IncrementalDiscovery, ProcessedFileReport,
     SemanticIngestionSummary, SemanticPipeline,

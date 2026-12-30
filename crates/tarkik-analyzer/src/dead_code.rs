@@ -231,7 +231,12 @@ fn is_nextjs_entry_path(rel_path: &str) -> bool {
     let stripped = norm.strip_prefix("src/").unwrap_or(&norm);
     if matches!(
         stripped,
-        "middleware.ts" | "middleware.tsx" | "middleware.js" | "middleware.jsx" | "middleware.mts" | "middleware.mjs"
+        "middleware.ts"
+            | "middleware.tsx"
+            | "middleware.js"
+            | "middleware.jsx"
+            | "middleware.mts"
+            | "middleware.mjs"
     ) {
         return true;
     }
