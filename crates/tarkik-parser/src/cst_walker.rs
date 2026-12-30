@@ -139,6 +139,7 @@ impl LanguageKindTable {
                 ("type_spec", KindTag::ClassOrStruct),
                 ("type_alias", KindTag::TypeAlias),
                 ("const_spec", KindTag::ConstOrStatic),
+                ("var_spec", KindTag::ConstOrStatic),
                 ("import_spec", KindTag::Import),
                 ("comment", KindTag::Comment),
             ],
@@ -492,7 +493,53 @@ pub fn walk_cst_cursor(
                 }
             }
             KindTag::ConstOrStatic => {
-                if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
+                if kind_table.language == SupportedLanguage::Go {
+                    let symbol_kind = if node.kind() == "var_spec" {
+                        SymbolKind::Variable
+                    } else {
+                        SymbolKind::Constant
+                    };
+                    let span = node_to_span(&node);
+                    let docstring = adapter.extract_doc_comment(&node, source);
+                    let mut spec_cursor = node.walk();
+                    let name_field_id = kind_table.fields.name;
+                    let emit = |name_node: Node<'_>, declarations: &mut Vec<ParsedDeclaration>| {
+                        if name_node.kind() != "identifier" {
+                            return;
+                        }
+                        let Some(name) = safe_utf8_text(&name_node, source).map(str::trim) else {
+                            return;
+                        };
+                        if name.is_empty() {
+                            return;
+                        }
+                        let qualified_name = match current_scope {
+                            Some(scope) => format!("{scope}{delimiter}{name}"),
+                            None => name.to_string(),
+                        };
+                        let visibility = go_visibility(name);
+                        declarations.push(ParsedDeclaration::new(
+                            symbol_kind,
+                            name,
+                            qualified_name,
+                            span,
+                            visibility,
+                            SmallVec::new(),
+                            None,
+                            docstring.clone(),
+                        ));
+                    };
+                    if let Some(fid) = name_field_id {
+                        for name_node in node.children_by_field_id(fid, &mut spec_cursor) {
+                            emit(name_node, &mut declarations);
+                        }
+                    } else {
+                        for name_node in node.children_by_field_name("name", &mut spec_cursor) {
+                            emit(name_node, &mut declarations);
+                        }
+                    }
+                } else if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields)
+                {
                     let qualified_name = match current_scope {
                         Some(scope) => format!("{scope}{delimiter}{name}"),
                         None => name.to_string(),
@@ -627,6 +674,58 @@ pub fn walk_cst_cursor(
                             }
                         }
                     }
+                } else if current_scope.is_none()
+                    && kind_table.language == SupportedLanguage::Python
+                    && node.kind() == "expression_statement"
+                    && node.parent().is_some_and(|p| p.kind() == "module")
+                {
+                    let mut first_child = None;
+                    for i in 0..node.named_child_count() {
+                        if let Some(child) = node.named_child(i) {
+                            if child.kind() == "assignment" {
+                                first_child = Some(child);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(first_child) = first_child {
+                        let mut assign_opt = Some(first_child);
+                        while let Some(assign) = assign_opt {
+                            if assign.kind() != "assignment" {
+                                break;
+                            }
+                            if let Some(left) = assign.child_by_field_name("left") {
+                                if left.kind() == "identifier" {
+                                    if let Some(name) = safe_utf8_text(&left, source).map(str::trim)
+                                    {
+                                        if !name.is_empty() {
+                                            let symbol_kind = if is_python_constant_name(name) {
+                                                SymbolKind::Constant
+                                            } else {
+                                                SymbolKind::Variable
+                                            };
+                                            let visibility = python_visibility(name);
+                                            let docstring =
+                                                adapter.extract_doc_comment(&node, source);
+                                            declarations.push(ParsedDeclaration::new(
+                                                symbol_kind,
+                                                name,
+                                                name,
+                                                node_to_span(&left),
+                                                visibility,
+                                                SmallVec::new(),
+                                                None,
+                                                docstring,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            assign_opt = assign
+                                .child_by_field_name("right")
+                                .filter(|r| r.kind() == "assignment");
+                        }
+                    }
                 }
             }
         }
@@ -730,6 +829,36 @@ pub(crate) fn extract_go_receiver_type(node: &Node<'_>, source: &[u8]) -> Option
         }
     }
     None
+}
+
+#[inline]
+fn go_visibility(name: &str) -> tarkik_core::Visibility {
+    if name.chars().next().is_some_and(char::is_uppercase) {
+        tarkik_core::Visibility::Public
+    } else {
+        tarkik_core::Visibility::Private
+    }
+}
+
+#[inline]
+fn python_visibility(name: &str) -> tarkik_core::Visibility {
+    if name.starts_with("__") && !name.ends_with("__") {
+        tarkik_core::Visibility::Private
+    } else if name.starts_with('_') && !name.starts_with("__") {
+        tarkik_core::Visibility::Restricted
+    } else {
+        tarkik_core::Visibility::Public
+    }
+}
+
+#[inline]
+fn is_python_constant_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 2
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+        && bytes.iter().any(|b| b.is_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -858,5 +987,145 @@ export const fnItem = () => 1, valItem = 2;
         let val_item = decls.iter().find(|d| d.name == "valItem").unwrap();
         assert_eq!(val_item.kind, SymbolKind::Constant);
         assert_eq!(val_item.visibility, Visibility::Public);
+    }
+
+    #[test]
+    fn test_go_var_and_const_specs() {
+        let source = r#"
+package cfg
+
+const SingleConst = 1
+const lowerConst = 2
+var ServerTimeout = 30
+var defaultPort = 8080
+
+const (
+    GroupedA = "a"
+    groupedB = "b"
+    MultiX, multiY = 10, 20
+)
+
+var (
+    VarOne = 100
+    varTwo = 200
+    varA, VarB = "x", "y"
+)
+"#;
+        let Some(decls) = parse_decls(SupportedLanguage::Go, source) else {
+            return;
+        };
+
+        let expected: &[(&str, SymbolKind, Visibility)] = &[
+            ("SingleConst", SymbolKind::Constant, Visibility::Public),
+            ("lowerConst", SymbolKind::Constant, Visibility::Private),
+            ("ServerTimeout", SymbolKind::Variable, Visibility::Public),
+            ("defaultPort", SymbolKind::Variable, Visibility::Private),
+            ("GroupedA", SymbolKind::Constant, Visibility::Public),
+            ("groupedB", SymbolKind::Constant, Visibility::Private),
+            ("MultiX", SymbolKind::Constant, Visibility::Public),
+            ("multiY", SymbolKind::Constant, Visibility::Private),
+            ("VarOne", SymbolKind::Variable, Visibility::Public),
+            ("varTwo", SymbolKind::Variable, Visibility::Private),
+            ("varA", SymbolKind::Variable, Visibility::Private),
+            ("VarB", SymbolKind::Variable, Visibility::Public),
+        ];
+
+        assert_eq!(
+            decls.len(),
+            expected.len(),
+            "unexpected Go declarations (possible missing or duplicate symbols): {decls:?}"
+        );
+
+        for &(name, kind, vis) in expected {
+            let matches: Vec<_> = decls.iter().filter(|d| d.name == name).collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "expected exactly 1 declaration for Go '{name}', got {}: {:?}",
+                matches.len(),
+                matches
+            );
+            assert_eq!(matches[0].kind, kind, "wrong kind for Go '{name}'");
+            assert_eq!(
+                matches[0].visibility, vis,
+                "wrong visibility for Go '{name}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_python_top_level_assignments() {
+        let source = r#"
+__all__ = ["MAX_CONNECTIONS"]
+
+MAX_CONNECTIONS = 100
+_SECRET = "x"
+__PRIVATE_KEY = "k"
+internal_timeout = 30
+A = B = 10
+
+def compute():
+    x = 10
+    LOCAL_CONST = 99
+    return x + LOCAL_CONST
+
+class Service:
+    def run(self):
+        y = 20
+        return y
+"#;
+        let Some(decls) = parse_decls(SupportedLanguage::Python, source) else {
+            return;
+        };
+
+        let find_all = |name: &str| decls.iter().filter(|d| d.name == name).collect::<Vec<_>>();
+
+        let max_conn = find_all("MAX_CONNECTIONS");
+        assert_eq!(max_conn.len(), 1);
+        assert_eq!(max_conn[0].kind, SymbolKind::Constant);
+        assert_eq!(max_conn[0].visibility, Visibility::Public);
+
+        let secret = find_all("_SECRET");
+        assert_eq!(secret.len(), 1);
+        assert_eq!(secret[0].kind, SymbolKind::Constant);
+        assert_eq!(secret[0].visibility, Visibility::Restricted);
+
+        let priv_key = find_all("__PRIVATE_KEY");
+        assert_eq!(priv_key.len(), 1);
+        assert_eq!(priv_key[0].kind, SymbolKind::Constant);
+        assert_eq!(priv_key[0].visibility, Visibility::Private);
+
+        let timeout = find_all("internal_timeout");
+        assert_eq!(timeout.len(), 1);
+        assert_eq!(timeout[0].kind, SymbolKind::Variable);
+        assert_eq!(timeout[0].visibility, Visibility::Public);
+
+        let a = find_all("A");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].kind, SymbolKind::Variable);
+        assert_eq!(a[0].visibility, Visibility::Public);
+
+        let b = find_all("B");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].kind, SymbolKind::Variable);
+        assert_eq!(b[0].visibility, Visibility::Public);
+
+        let dunder_all = find_all("__all__");
+        assert_eq!(dunder_all.len(), 1);
+        assert_eq!(dunder_all[0].kind, SymbolKind::Variable);
+        assert_eq!(dunder_all[0].visibility, Visibility::Public);
+
+        assert!(
+            find_all("x").is_empty(),
+            "function-local x must not be indexed as module symbol"
+        );
+        assert!(
+            find_all("LOCAL_CONST").is_empty(),
+            "function-local LOCAL_CONST must not be indexed as module constant"
+        );
+        assert!(
+            find_all("y").is_empty(),
+            "method-local y must not be indexed as module symbol"
+        );
     }
 }

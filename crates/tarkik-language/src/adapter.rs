@@ -56,8 +56,20 @@ pub struct ImportInfo {
     pub alias: Option<String>,
     /// Specific symbols imported (e.g. `from foo import a, b` -> `["a", "b"]`).
     pub imported_symbols: SmallVec<[String; 4]>,
+    /// Per-symbol rename mappings: `(local_alias, original_symbol_or_full_path)`.
+    pub symbol_aliases: SmallVec<[(String, String); 2]>,
     /// Whether this is a wildcard/glob import (e.g. `from foo import *` or `use foo::*`).
     pub is_glob: bool,
+}
+
+impl ImportInfo {
+    /// Returns the original symbol name or full path for a locally aliased symbol, if present.
+    pub fn original_for_local(&self, local: &str) -> Option<&str> {
+        self.symbol_aliases
+            .iter()
+            .find(|(l, _)| l == local)
+            .map(|(_, orig)| orig.as_str())
+    }
 }
 
 impl fmt::Display for ParameterInfo {

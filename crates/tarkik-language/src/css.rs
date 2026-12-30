@@ -114,6 +114,7 @@ impl LanguageAdapter for CssAdapter {
                         module_path: cleaned.to_string(),
                         alias: None,
                         imported_symbols: SmallVec::new(),
+                        symbol_aliases: SmallVec::new(),
                         is_glob: false,
                     });
                 }

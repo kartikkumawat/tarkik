@@ -203,6 +203,7 @@ impl LanguageAdapter for GoAdapter {
             module_path,
             alias,
             imported_symbols: SmallVec::new(),
+            symbol_aliases: SmallVec::new(),
             is_glob,
         })
     }

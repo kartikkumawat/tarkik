@@ -178,15 +178,69 @@ impl LanguageAdapter for RustAdapter {
         }
 
         let arg = node.child_by_field_name("argument")?;
-        let text = Self::text(&arg, source)?;
+        let text = Self::text(&arg, source)?.trim();
 
-        let is_glob = text.ends_with("::*");
-        Some(ImportInfo {
-            module_path: text.to_string(),
-            alias: None,
-            imported_symbols: SmallVec::new(),
-            is_glob,
-        })
+        match arg.kind() {
+            "use_as_clause" => {
+                let module_path = arg
+                    .child_by_field_name("path")
+                    .and_then(|p| Self::text(&p, source))
+                    .map(|s| s.trim().to_string())?;
+                let alias = arg
+                    .child_by_field_name("alias")
+                    .and_then(|a| Self::text(&a, source))
+                    .map(|s| s.trim().to_string());
+                Some(ImportInfo {
+                    module_path,
+                    alias,
+                    imported_symbols: SmallVec::new(),
+                    symbol_aliases: SmallVec::new(),
+                    is_glob: false,
+                })
+            }
+            "use_wildcard" => Some(ImportInfo {
+                module_path: text.to_string(),
+                alias: None,
+                imported_symbols: SmallVec::new(),
+                symbol_aliases: SmallVec::new(),
+                is_glob: true,
+            }),
+            "scoped_use_list" | "use_list" => {
+                let mut imported_symbols = SmallVec::new();
+                let mut symbol_aliases = SmallVec::new();
+                let mut is_glob = false;
+                collect_rust_use_tree(
+                    arg,
+                    "",
+                    source,
+                    &mut imported_symbols,
+                    &mut symbol_aliases,
+                    &mut is_glob,
+                );
+                let module_path = if arg.kind() == "scoped_use_list" {
+                    arg.child_by_field_name("path")
+                        .and_then(|p| Self::text(&p, source))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_else(|| text.to_string())
+                } else {
+                    text.to_string()
+                };
+                Some(ImportInfo {
+                    module_path,
+                    alias: None,
+                    imported_symbols,
+                    symbol_aliases,
+                    is_glob,
+                })
+            }
+            _ => Some(ImportInfo {
+                module_path: text.to_string(),
+                alias: None,
+                imported_symbols: SmallVec::new(),
+                symbol_aliases: SmallVec::new(),
+                is_glob: text.ends_with("::*"),
+            }),
+        }
     }
 
     fn is_async<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> bool {
@@ -232,6 +286,103 @@ impl LanguageAdapter for RustAdapter {
     }
 }
 
+fn join_path(prefix: &str, seg: &str) -> String {
+    if prefix.is_empty() {
+        seg.to_string()
+    } else if seg.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}::{seg}")
+    }
+}
+
+fn collect_rust_use_tree(
+    node: Node<'_>,
+    prefix: &str,
+    source: &[u8],
+    imported_symbols: &mut SmallVec<[String; 4]>,
+    symbol_aliases: &mut SmallVec<[(String, String); 2]>,
+    is_glob: &mut bool,
+) {
+    match node.kind() {
+        "scoped_use_list" => {
+            let next_prefix = node
+                .child_by_field_name("path")
+                .and_then(|p| RustAdapter::text(&p, source))
+                .map(|p| join_path(prefix, p.trim()))
+                .unwrap_or_else(|| prefix.to_string());
+            if let Some(list) = node.child_by_field_name("list") {
+                let mut cursor = list.walk();
+                for child in list.named_children(&mut cursor) {
+                    collect_rust_use_tree(
+                        child,
+                        &next_prefix,
+                        source,
+                        imported_symbols,
+                        symbol_aliases,
+                        is_glob,
+                    );
+                }
+            }
+        }
+        "use_list" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_rust_use_tree(
+                    child,
+                    prefix,
+                    source,
+                    imported_symbols,
+                    symbol_aliases,
+                    is_glob,
+                );
+            }
+        }
+        "use_as_clause" => {
+            let raw_path = node
+                .child_by_field_name("path")
+                .and_then(|p| RustAdapter::text(&p, source))
+                .map(str::trim);
+            let alias = node
+                .child_by_field_name("alias")
+                .and_then(|a| RustAdapter::text(&a, source))
+                .map(str::trim);
+            if let Some(path) = raw_path {
+                let full = if path == "self" {
+                    prefix.to_string()
+                } else {
+                    join_path(prefix, path)
+                };
+                if !full.is_empty() {
+                    imported_symbols.push(full.clone());
+                    if let Some(local) = alias {
+                        if !local.is_empty() && local != "_" {
+                            symbol_aliases.push((local.to_string(), full));
+                        }
+                    }
+                }
+            }
+        }
+        "use_wildcard" => {
+            *is_glob = true;
+        }
+        "self" => {
+            if !prefix.is_empty() {
+                imported_symbols.push(prefix.to_string());
+            }
+        }
+        "identifier" | "scoped_identifier" | "crate" | "super" | "metavariable" => {
+            if let Some(seg) = RustAdapter::text(&node, source).map(str::trim) {
+                let full = join_path(prefix, seg);
+                if !full.is_empty() {
+                    imported_symbols.push(full);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +402,81 @@ mod tests {
         let fn_node = root.child(0).unwrap();
 
         assert!(adapter.is_async(&fn_node, code.as_bytes()));
+    }
+
+    #[test]
+    fn test_rust_use_tree_extraction() {
+        let adapter = RustAdapter::new();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&adapter.tree_sitter_language())
+            .expect("Error loading rust grammar");
+
+        let code = r#"
+use foo::bar as baz;
+use foo::{alpha, beta as b};
+use foo::{self, bar};
+use foo::*;
+use foo::{nested::{first, second as s}};
+"#;
+        let tree = parser.parse(code, None).expect("failed to parse");
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+
+        let imports: Vec<ImportInfo> = root
+            .children(&mut cursor)
+            .filter_map(|child| adapter.extract_import(&child, code.as_bytes()))
+            .collect();
+
+        assert_eq!(imports.len(), 5);
+
+        // use foo::bar as baz;
+        assert_eq!(imports[0].module_path, "foo::bar");
+        assert_eq!(imports[0].alias.as_deref(), Some("baz"));
+        assert!(imports[0].imported_symbols.is_empty());
+        assert!(imports[0].symbol_aliases.is_empty());
+        assert!(!imports[0].is_glob);
+
+        // use foo::{alpha, beta as b};
+        assert_eq!(imports[1].module_path, "foo");
+        assert_eq!(imports[1].alias, None);
+        assert_eq!(
+            imports[1].imported_symbols.as_slice(),
+            &["foo::alpha", "foo::beta"]
+        );
+        assert_eq!(
+            imports[1].symbol_aliases.as_slice(),
+            &[("b".to_string(), "foo::beta".to_string())]
+        );
+        assert_eq!(imports[1].original_for_local("b"), Some("foo::beta"));
+        assert!(!imports[1].is_glob);
+
+        // use foo::{self, bar};
+        assert_eq!(imports[2].module_path, "foo");
+        assert_eq!(imports[2].alias, None);
+        assert_eq!(imports[2].imported_symbols.as_slice(), &["foo", "foo::bar"]);
+        assert!(imports[2].symbol_aliases.is_empty());
+        assert!(!imports[2].is_glob);
+
+        // use foo::*;
+        assert_eq!(imports[3].module_path, "foo::*");
+        assert!(imports[3].is_glob);
+
+        // use foo::{nested::{first, second as s}};
+        assert_eq!(imports[4].module_path, "foo");
+        assert_eq!(
+            imports[4].imported_symbols.as_slice(),
+            &["foo::nested::first", "foo::nested::second"]
+        );
+        assert_eq!(
+            imports[4].symbol_aliases.as_slice(),
+            &[("s".to_string(), "foo::nested::second".to_string())]
+        );
+        assert_eq!(
+            imports[4].original_for_local("s"),
+            Some("foo::nested::second")
+        );
+        assert!(!imports[4].is_glob);
     }
 
     #[test]

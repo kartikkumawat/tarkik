@@ -190,15 +190,36 @@ impl SemanticAnalyzer {
             };
 
             // Find enclosing scope based on declaration span start
-            let enclosing_scope = scope_tree
+            let mut enclosing_scope = scope_tree
                 .find_innermost_scope(decl.span.start)
                 .unwrap_or_else(|| scope_tree.root());
 
+            // If Phase 3.0 already discovered this exact class container scope, register the
+            // class symbol in its parent scope and avoid creating a duplicate child scope.
+            let mut existing_container_scope = false;
+            if scope_kind == ScopeKind::ClassOrStruct {
+                if let Some(scope) = scope_tree.get(enclosing_scope) {
+                    if scope.kind == ScopeKind::ClassOrStruct
+                        && scope.name == Some(name_id)
+                        && (scope.span == decl.span
+                            || (scope.span.start.byte_offset >= decl.span.start.byte_offset
+                                && scope.span.end.byte_offset == decl.span.end.byte_offset))
+                    {
+                        existing_container_scope = true;
+                        if let Some(parent) = scope.parent {
+                            enclosing_scope = parent;
+                        }
+                    }
+                }
+            }
+
             // If this declaration defines an enclosing container, create its child scope
-            if matches!(
-                scope_kind,
-                ScopeKind::ClassOrStruct | ScopeKind::FunctionOrMethod
-            ) {
+            if !existing_container_scope
+                && matches!(
+                    scope_kind,
+                    ScopeKind::ClassOrStruct | ScopeKind::FunctionOrMethod
+                )
+            {
                 scope_tree.add_child_scope(enclosing_scope, scope_kind, Some(name_id), decl.span);
             }
 
@@ -390,8 +411,10 @@ impl SemanticAnalyzer {
         }
     }
 
-    /// Discovers container scopes defined directly in the AST that are not discrete declarations
-    /// (e.g. Rust `impl_item` blocks) to ensure correct lexical scoping and method resolution.
+    /// Discovers container scopes defined directly in the AST (Rust `impl_item` blocks,
+    /// Python `class_definition`, and JS/TS/TSX `class_declaration` / `abstract_class_declaration`)
+    /// to preserve `Module -> Class -> Method -> Local` lexical scoping for nested classes and
+    /// identically named methods across classes.
     fn discover_ast_container_scopes(
         &self,
         root: &Node<'_>,
@@ -404,14 +427,19 @@ impl SemanticAnalyzer {
         while visiting {
             let node = cursor.node();
             let kind = node.kind();
-            if kind == "impl_item" {
+            if kind == "impl_item"
+                || kind == "class_definition"
+                || kind == "class_declaration"
+                || kind == "abstract_class_declaration"
+            {
                 let span = node_span(&node);
                 let parent_scope = scope_tree
                     .find_innermost_scope(span.start)
                     .unwrap_or_else(|| scope_tree.root());
 
+                let name_field = if kind == "impl_item" { "type" } else { "name" };
                 let target_name = node
-                    .child_by_field_name("type")
+                    .child_by_field_name(name_field)
                     .and_then(|n| n.utf8_text(source).ok())
                     .map(|text| self.interner.intern(text.trim()));
 
@@ -423,9 +451,8 @@ impl SemanticAnalyzer {
                 );
             }
 
-            // High-speed optimization: container scopes are item-level declarations.
-            // Function bodies, statements, and expressions cannot declare container scopes.
-            // Skipping function bodies avoids visiting 95%+ of AST nodes on large files.
+            // High-speed optimization: skip regular function bodies while STILL traversing
+            // class bodies so nested classes and their methods preserve their exact hierarchy.
             let skip_children = kind == "function_item" || kind == "function_definition";
 
             if !skip_children && cursor.goto_first_child() {
@@ -1341,6 +1368,7 @@ pub(crate) fn collect_ecmascript_reexports(root: &Node<'_>, source: &[u8]) -> Ve
             module_path,
             alias,
             imported_symbols,
+            symbol_aliases: SmallVec::new(),
             is_glob,
         });
     }
@@ -1363,4 +1391,196 @@ fn node_span(node: &Node<'_>) -> Span {
             node.end_byte(),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarkik_language::LanguageRegistry;
+    use tarkik_parser::ParserPool;
+
+    fn find_class_scopes(summary: &SemanticFileSummary, interner: &StringInterner) -> Vec<String> {
+        let mut names = Vec::new();
+        for idx in 0..summary.scope_tree.len() {
+            let id = crate::scope::ScopeId::new(idx as u32);
+            if let Some(scope) = summary.scope_tree.get(id) {
+                if scope.kind == ScopeKind::ClassOrStruct {
+                    if let Some(name_id) = scope.name {
+                        if let Some(name) = interner.resolve(name_id) {
+                            names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn test_python_nested_classes_and_same_method_scopes() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(Arc::clone(&registry));
+        let interner = Arc::new(StringInterner::new());
+        let symbol_table = Arc::new(SymbolTable::new());
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+
+        let code = r#"
+class Outer:
+    class Inner:
+        def run(self):
+            return 1
+
+class Alpha:
+    def process(self):
+        return 10
+
+    def trigger(self):
+        return self.process()
+
+class Beta:
+    def process(self):
+        return 20
+
+    def trigger(self):
+        return self.process()
+"#;
+        let parsed = pool
+            .parse_source(SupportedLanguage::Python, code)
+            .expect("parse python");
+        let summary = analyzer
+            .analyze_file(FileId::new(500), &parsed, code.as_bytes())
+            .expect("analyze python");
+
+        let class_scopes = find_class_scopes(&summary, &interner);
+        for expected in ["Outer", "Inner", "Alpha", "Beta"] {
+            assert!(
+                class_scopes.iter().any(|n| n == expected),
+                "expected class scope '{expected}', got: {class_scopes:?}"
+            );
+        }
+
+        // Verify Inner's parent scope is Outer (Module -> Outer -> Inner hierarchy).
+        let inner_scope = (0..summary.scope_tree.len())
+            .filter_map(|i| summary.scope_tree.get(crate::scope::ScopeId::new(i as u32)))
+            .find(|s| {
+                s.kind == ScopeKind::ClassOrStruct
+                    && s.name.and_then(|n| interner.resolve(n)).as_deref() == Some("Inner")
+            })
+            .expect("Inner scope");
+        let inner_parent = summary
+            .scope_tree
+            .get(inner_scope.parent.expect("Inner parent"))
+            .expect("parent scope");
+        assert_eq!(
+            inner_parent
+                .name
+                .and_then(|n| interner.resolve(n))
+                .as_deref(),
+            Some("Outer")
+        );
+
+        // Verify Alpha.trigger resolves process() to Alpha.process and Beta.trigger to Beta.process.
+        let mut resolved_qnames: Vec<String> = summary
+            .references
+            .iter()
+            .filter(|r| interner.resolve(r.name).as_deref() == Some("process"))
+            .filter_map(|r| {
+                let sym = symbol_table.get(r.resolved_symbol?)?;
+                interner.resolve(sym.qualified_name).map(|s| s.to_string())
+            })
+            .collect();
+        resolved_qnames.sort();
+        assert_eq!(
+            resolved_qnames,
+            vec!["Alpha.process".to_string(), "Beta.process".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_js_ts_nested_and_abstract_class_scopes() {
+        let registry = Arc::new(LanguageRegistry::new());
+        if registry.get(SupportedLanguage::TypeScript).is_none() {
+            eprintln!(
+                "skipping JS/TS class scope test: SupportedLanguage::TypeScript not registered \
+                 (run with `--features bundled-extra-langs` to execute)"
+            );
+            return;
+        }
+        let pool = ParserPool::new(Arc::clone(&registry));
+        let interner = Arc::new(StringInterner::new());
+        let symbol_table = Arc::new(SymbolTable::new());
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+
+        let ts_code = r#"
+export abstract class BaseService {
+    abstract handle(): void;
+}
+
+export class ServiceA extends BaseService {
+    handle(): void {
+        this.work();
+    }
+    work(): number {
+        return 1;
+    }
+}
+
+export class ServiceB extends BaseService {
+    handle(): void {
+        this.work();
+    }
+    work(): number {
+        return 2;
+    }
+}
+"#;
+        let parsed = pool
+            .parse_source(SupportedLanguage::TypeScript, ts_code)
+            .expect("parse ts");
+        let summary = analyzer
+            .analyze_file(FileId::new(501), &parsed, ts_code.as_bytes())
+            .expect("analyze ts");
+
+        let class_scopes = find_class_scopes(&summary, &interner);
+        for expected in ["BaseService", "ServiceA", "ServiceB"] {
+            assert_eq!(
+                class_scopes
+                    .iter()
+                    .filter(|n| n.as_str() == expected)
+                    .count(),
+                1,
+                "expected single class scope '{expected}', got: {class_scopes:?}"
+            );
+        }
+
+        // Verify nested JS class scope hierarchy (Outer -> Inner).
+        if registry.get(SupportedLanguage::JavaScript).is_some() {
+            let js_code = r#"
+class Outer {
+    method() {
+        return 1;
+    }
+}
+class Sibling {
+    method() {
+        return 2;
+    }
+}
+"#;
+            let parsed_js = pool
+                .parse_source(SupportedLanguage::JavaScript, js_code)
+                .expect("parse js");
+            let summary_js = analyzer
+                .analyze_file(FileId::new(502), &parsed_js, js_code.as_bytes())
+                .expect("analyze js");
+            let js_classes = find_class_scopes(&summary_js, &interner);
+            for expected in ["Outer", "Sibling"] {
+                assert_eq!(
+                    js_classes.iter().filter(|n| n.as_str() == expected).count(),
+                    1,
+                    "expected single JS class scope '{expected}', got: {js_classes:?}"
+                );
+            }
+        }
+    }
 }

@@ -101,23 +101,36 @@ impl<'a> ReferenceResolver<'a> {
 
         // Step 2: Explicit File Imports Check
         if !imports.is_empty() {
-            let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
-            if let Some(first_cross) = candidates
-                .iter()
-                .find(|(_, cand_file_id, _)| *cand_file_id != reference.file_id)
-            {
-                if let Some(name_str) = interner.resolve_cow(reference.name) {
-                    if let Some(sym_id) = resolve_via_imports(
-                        candidates.iter().map(|&(id, fid, qid)| (id, fid, qid)),
-                        first_cross.0,
-                        reference.file_id,
-                        name_str.as_ref(),
-                        imports,
-                        interner,
-                        qname_scratch,
-                    ) {
-                        reference.resolve(sym_id, Confidence::Confirmed);
+            if let Some(name_str) = interner.resolve_cow(reference.name) {
+                if let Some((sym_id, conf)) = resolve_aliased_import_live(
+                    self.symbol_table,
+                    reference.file_id,
+                    name_str.as_ref(),
+                    imports,
+                    interner,
+                ) {
+                    if conf == Confidence::Confirmed {
+                        reference.resolve(sym_id, conf);
                         return;
+                    }
+                } else {
+                    let candidates = self.symbol_table.find_candidates_with_meta(reference.name);
+                    if let Some(first_cross) = candidates
+                        .iter()
+                        .find(|(_, cand_file_id, _)| *cand_file_id != reference.file_id)
+                    {
+                        if let Some(sym_id) = resolve_via_imports(
+                            candidates.iter().map(|&(id, fid, qid)| (id, fid, qid)),
+                            first_cross.0,
+                            reference.file_id,
+                            name_str.as_ref(),
+                            imports,
+                            interner,
+                            qname_scratch,
+                        ) {
+                            reference.resolve(sym_id, Confidence::Confirmed);
+                            return;
+                        }
                     }
                 }
             }
@@ -154,6 +167,20 @@ impl<'a> ReferenceResolver<'a> {
     ) {
         let candidates = index.candidates_for_name(reference.name);
         if candidates.is_empty() {
+            if !imports.is_empty() {
+                if let Some(name_str) = interner.resolve_cow(reference.name) {
+                    if let Some((sym_id, conf)) = resolve_aliased_import_indexed(
+                        index,
+                        reference.file_id,
+                        name_str.as_ref(),
+                        imports,
+                        interner,
+                    ) {
+                        reference.resolve(sym_id, conf);
+                        return;
+                    }
+                }
+            }
             if let Some((sym_id, conf)) =
                 resolve_qualified_name(reference.name, index, imports, interner)
             {
@@ -203,8 +230,19 @@ impl<'a> ReferenceResolver<'a> {
 
         // Step 2: Explicit File Imports Check
         if !imports.is_empty() {
-            if let Some(first_cross_id) = first_cross_file {
-                if let Some(name_str) = interner.resolve_cow(reference.name) {
+            if let Some(name_str) = interner.resolve_cow(reference.name) {
+                if let Some((sym_id, conf)) = resolve_aliased_import_indexed(
+                    index,
+                    reference.file_id,
+                    name_str.as_ref(),
+                    imports,
+                    interner,
+                ) {
+                    if conf == Confidence::Confirmed {
+                        reference.resolve(sym_id, conf);
+                        return;
+                    }
+                } else if let Some(first_cross_id) = first_cross_file {
                     if let Some(sym_id) = resolve_via_imports(
                         candidates
                             .iter()
@@ -260,12 +298,148 @@ impl<'a> ReferenceResolver<'a> {
     }
 }
 
+fn import_symbol_tail(sym: &str) -> &str {
+    sym.rsplit("::")
+        .next()
+        .and_then(|s| s.rsplit('.').next())
+        .unwrap_or(sym)
+}
+
 fn import_matches_direct(import: &ImportInfo, name_str: &str) -> bool {
-    import
-        .imported_symbols
-        .iter()
-        .any(|sym| sym.as_str() == name_str)
-        || import.alias.as_deref() == Some(name_str)
+    if import.original_for_local(name_str).is_some() {
+        return true;
+    }
+    if import.alias.as_deref() == Some(name_str) {
+        return true;
+    }
+    import.imported_symbols.iter().any(|sym| {
+        let matches = sym.as_str() == name_str || import_symbol_tail(sym.as_str()) == name_str;
+        if !matches {
+            return false;
+        }
+        // Do not conflate an original symbol name with its local alias as an independent import.
+        !import
+            .symbol_aliases
+            .iter()
+            .any(|(local, orig)| orig == sym && local != name_str)
+    })
+}
+
+fn match_aliased_candidates(
+    candidates: &[(SymbolId, FileId, StringId)],
+    ref_file_id: FileId,
+    import: &ImportInfo,
+    orig: &str,
+    interner: &tarkik_core::StringInterner,
+) -> Option<(SymbolId, Confidence)> {
+    let orig_is_qualified = orig.contains("::") || orig.contains('.');
+    let orig_norm = orig.replace('.', "::");
+    let orig_suffix = format!("::{orig_norm}");
+    let imported_module = import_module_segment(import);
+    let mod_norm = import.module_path.replace('.', "::");
+
+    let mut exact_matches: SmallVec<[SymbolId; 2]> = SmallVec::new();
+    let mut mod_matches: SmallVec<[SymbolId; 2]> = SmallVec::new();
+    let mut cross_file_ids: SmallVec<[SymbolId; 4]> = SmallVec::new();
+
+    for &(cand_id, cand_file_id, qname_id) in candidates {
+        if cand_file_id == ref_file_id {
+            continue;
+        }
+        cross_file_ids.push(cand_id);
+        let Some(qname) = interner.resolve_cow(qname_id) else {
+            continue;
+        };
+        let qnorm = qname.replace('.', "::");
+        if orig_is_qualified {
+            if qnorm == orig_norm || qnorm.ends_with(&orig_suffix) {
+                exact_matches.push(cand_id);
+            }
+        } else if qnorm.starts_with(&mod_norm)
+            || qnorm.starts_with(imported_module)
+            || qnorm.contains(&format!("::{imported_module}::"))
+        {
+            mod_matches.push(cand_id);
+        }
+    }
+
+    if orig_is_qualified {
+        if exact_matches.len() == 1 {
+            return Some((exact_matches[0], Confidence::Confirmed));
+        }
+        if exact_matches.len() > 1 {
+            return None;
+        }
+        return None;
+    }
+
+    if mod_matches.len() == 1 {
+        return Some((mod_matches[0], Confidence::Confirmed));
+    }
+    if mod_matches.len() > 1 {
+        return None;
+    }
+    if cross_file_ids.len() == 1 {
+        return Some((cross_file_ids[0], Confidence::Confirmed));
+    }
+    None
+}
+
+fn resolve_aliased_import_live(
+    symbol_table: &SymbolTable,
+    ref_file_id: FileId,
+    name_str: &str,
+    imports: &[ImportInfo],
+    interner: &tarkik_core::StringInterner,
+) -> Option<(SymbolId, Confidence)> {
+    for import in imports {
+        let Some(orig) = import.original_for_local(name_str) else {
+            continue;
+        };
+        let tail = import_symbol_tail(orig);
+        let Some(tail_id) = interner.lookup(tail) else {
+            continue;
+        };
+        let candidates = symbol_table.find_candidates_with_meta(tail_id);
+        if let Some(res) =
+            match_aliased_candidates(&candidates, ref_file_id, import, orig, interner)
+        {
+            return Some(res);
+        }
+    }
+    None
+}
+
+fn resolve_aliased_import_indexed(
+    index: &SymbolNameIndex,
+    ref_file_id: FileId,
+    name_str: &str,
+    imports: &[ImportInfo],
+    interner: &tarkik_core::StringInterner,
+) -> Option<(SymbolId, Confidence)> {
+    for import in imports {
+        let Some(orig) = import.original_for_local(name_str) else {
+            continue;
+        };
+        let tail = import_symbol_tail(orig);
+        let Some(tail_id) = interner.lookup(tail) else {
+            continue;
+        };
+        let entries = index.candidates_for_name(tail_id);
+        if entries.is_empty() {
+            continue;
+        }
+        let candidates: SmallVec<[(SymbolId, FileId, StringId); 8]> = entries
+            .iter()
+            .map(|c| (c.symbol_id, c.file_id, c.qualified_name))
+            .collect();
+        if let Some(res) =
+            match_aliased_candidates(&candidates, ref_file_id, import, orig, interner)
+        {
+            return Some(res);
+        }
+    }
+    None
 }
 
 fn import_module_segment(import: &ImportInfo) -> &str {
@@ -341,6 +515,46 @@ where
     None
 }
 
+/// Checks whether a candidate's qualified name matches a Go slash-delimited import path
+/// using full path match, declared package identity (via `symbol_aliases`), or path basename
+/// fallback — without blindly replacing `/` or `.` with `::`.
+fn go_qname_matches_import(
+    qname: &str,
+    import: &ImportInfo,
+    local_alias: &str,
+    rest_sym: &str,
+) -> bool {
+    let dot_suffix = format!(".{rest_sym}");
+    let colon_suffix = format!("::{rest_sym}");
+    let pkg_prefix = qname
+        .strip_suffix(&dot_suffix)
+        .or_else(|| qname.strip_suffix(&colon_suffix))
+        .unwrap_or("");
+    if pkg_prefix.is_empty() {
+        return false;
+    }
+
+    // 1. Exact import path match (e.g. `net/http.ListenAndServe`).
+    if pkg_prefix == import.module_path {
+        return true;
+    }
+
+    // 2. Declared package identity when provided via `original_for_local(local_alias)`.
+    if let Some(declared_pkg) = import.original_for_local(local_alias) {
+        if pkg_prefix == declared_pkg || pkg_prefix.ends_with(&format!("/{declared_pkg}")) {
+            return true;
+        }
+    }
+
+    // 3. Path basename fallback (e.g. `http.ListenAndServe` for `import h "net/http"`).
+    let basename = import
+        .module_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(&import.module_path);
+    pkg_prefix == basename || pkg_prefix.ends_with(&format!("/{basename}"))
+}
+
 /// Precision-first qualified-name resolution (`Type::method`, `mod.fn`, `alias.fn`).
 ///
 /// Follows Principle 5 strictly: promotes ONLY when a single unambiguous in-repo
@@ -371,10 +585,15 @@ fn resolve_qualified_name(
     let head = segments[0];
     let rest = segments[1..].join("::");
     let mut alias_normalized: Option<String> = None;
+    let mut go_alias_import: Option<&ImportInfo> = None;
     for imp in imports {
         if imp.alias.as_deref() == Some(head) {
-            let expanded_mod = imp.module_path.replace('.', "::");
-            alias_normalized = Some(format!("{expanded_mod}::{rest}"));
+            if imp.module_path.contains('/') {
+                go_alias_import = Some(imp);
+            } else {
+                let expanded_mod = imp.module_path.replace('.', "::");
+                alias_normalized = Some(format!("{expanded_mod}::{rest}"));
+            }
             break;
         }
     }
@@ -387,6 +606,11 @@ fn resolve_qualified_name(
         let Some(qname) = interner.resolve_cow(c.qualified_name) else {
             continue;
         };
+        if let Some(go_imp) = go_alias_import {
+            if go_qname_matches_import(qname.as_ref(), go_imp, head, &rest) {
+                alias_matches.push(c.symbol_id);
+            }
+        }
         let qnorm = qname.replace('.', "::");
         if let Some(ref aliased) = alias_normalized {
             let alias_suffix = format!("::{aliased}");
@@ -581,6 +805,7 @@ mod tests {
             module_path: "pkg.mod_a".to_string(),
             alias: Some("ma".to_string()),
             imported_symbols: SmallVec::new(),
+            symbol_aliases: SmallVec::new(),
             is_glob: false,
         }];
         let mut r2 = Reference::unresolved(
@@ -689,6 +914,7 @@ mod tests {
             module_path: "pkg.mod_b".to_string(),
             imported_symbols: smallvec::smallvec!["helper".to_string()],
             alias: None,
+            symbol_aliases: SmallVec::new(),
             is_glob: false,
         }];
 
@@ -757,5 +983,309 @@ mod tests {
         assert_eq!(idx_refs[2].confidence, Confidence::Inferred);
         assert_eq!(idx_refs[3].resolved_symbol, None);
         assert_eq!(idx_refs[3].confidence, Confidence::Unresolved);
+    }
+
+    fn insert_test_symbol(
+        table: &SymbolTable,
+        interner: &StringInterner,
+        file_id: u32,
+        scope_id: crate::scope::ScopeId,
+        span: Span,
+        name: &str,
+        qname: &str,
+        kind: SymbolKind,
+    ) -> SymbolId {
+        let id = table.next_symbol_id();
+        table.insert(SymbolRecord {
+            id,
+            name: interner.intern(name),
+            qualified_name: interner.intern(qname),
+            kind,
+            visibility: Visibility::Public,
+            file_id: FileId::new(file_id),
+            scope_id,
+            span,
+            confidence: Confidence::Confirmed,
+            is_async: false,
+            signature: None,
+            docstring: None,
+        });
+        id
+    }
+
+    #[test]
+    fn test_python_symbol_alias_and_module_alias() {
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let root_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 1000));
+        let scope_tree = ScopeTree::new(root_span);
+
+        let s_orig = insert_test_symbol(
+            &table,
+            &interner,
+            2,
+            scope_tree.root(),
+            root_span,
+            "Original",
+            "pkg.mod.Original",
+            SymbolKind::Function,
+        );
+        // Second unrelated symbol named `Original` to verify module scoping disambiguates.
+        let _s_other = insert_test_symbol(
+            &table,
+            &interner,
+            3,
+            scope_tree.root(),
+            root_span,
+            "Original",
+            "other.Original",
+            SymbolKind::Function,
+        );
+        let s_array = insert_test_symbol(
+            &table,
+            &interner,
+            4,
+            scope_tree.root(),
+            root_span,
+            "array",
+            "numpy.array",
+            SymbolKind::Function,
+        );
+
+        let imports = vec![
+            ImportInfo {
+                module_path: "pkg.mod".to_string(),
+                alias: None,
+                imported_symbols: smallvec::smallvec!["Original".to_string()],
+                symbol_aliases: smallvec::smallvec![("Alias".to_string(), "Original".to_string())],
+                is_glob: false,
+            },
+            ImportInfo {
+                module_path: "numpy".to_string(),
+                alias: Some("np".to_string()),
+                imported_symbols: SmallVec::new(),
+                symbol_aliases: SmallVec::new(),
+                is_glob: false,
+            },
+        ];
+
+        // Alias `Alias` resolves to `pkg.mod.Original` with Confirmed (both live & indexed).
+        let alias_name = interner.intern("Alias");
+        let mut r_live = Reference::unresolved(
+            1,
+            alias_name,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        ReferenceResolver::new(&table).resolve_reference(
+            &mut r_live,
+            &scope_tree,
+            &imports,
+            &interner,
+        );
+        assert_eq!(r_live.resolved_symbol, Some(s_orig));
+        assert_eq!(r_live.confidence, Confidence::Confirmed);
+
+        let name_index = table.build_name_index();
+        let idx_resolver = ReferenceResolver::with_index(&table, &name_index);
+        let mut r_idx = Reference::unresolved(
+            2,
+            alias_name,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        idx_resolver.resolve_reference(&mut r_idx, &scope_tree, &imports, &interner);
+        assert_eq!(r_idx.resolved_symbol, Some(s_orig));
+        assert_eq!(r_idx.confidence, Confidence::Confirmed);
+
+        // Unaliased `Original` must NOT be treated as directly imported from pkg.mod.
+        assert!(!import_matches_direct(&imports[0], "Original"));
+        assert!(import_matches_direct(&imports[0], "Alias"));
+
+        // `import numpy as np`: `np.array` resolves to `numpy.array`.
+        let np_array = interner.intern("np.array");
+        let mut r_np = Reference::unresolved(
+            3,
+            np_array,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        idx_resolver.resolve_reference(&mut r_np, &scope_tree, &imports, &interner);
+        assert_eq!(r_np.resolved_symbol, Some(s_array));
+        assert_eq!(r_np.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn test_rust_use_tree_self_and_nested_alias() {
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let root_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 1000));
+        let scope_tree = ScopeTree::new(root_span);
+
+        let s_nested_a = insert_test_symbol(
+            &table,
+            &interner,
+            2,
+            scope_tree.root(),
+            root_span,
+            "a",
+            "foo::nested::a",
+            SymbolKind::Function,
+        );
+        let _s_other_a = insert_test_symbol(
+            &table,
+            &interner,
+            3,
+            scope_tree.root(),
+            root_span,
+            "a",
+            "other::nested::a",
+            SymbolKind::Function,
+        );
+        let s_bar = insert_test_symbol(
+            &table,
+            &interner,
+            2,
+            scope_tree.root(),
+            root_span,
+            "bar",
+            "foo::bar",
+            SymbolKind::Function,
+        );
+
+        let imports = vec![
+            ImportInfo {
+                module_path: "foo".to_string(),
+                alias: None,
+                imported_symbols: smallvec::smallvec!["foo".to_string(), "foo::bar".to_string()],
+                symbol_aliases: SmallVec::new(),
+                is_glob: false,
+            },
+            ImportInfo {
+                module_path: "foo::nested".to_string(),
+                alias: None,
+                imported_symbols: smallvec::smallvec!["foo::nested::a".to_string()],
+                symbol_aliases: smallvec::smallvec![(
+                    "x".to_string(),
+                    "foo::nested::a".to_string()
+                )],
+                is_glob: false,
+            },
+        ];
+
+        // `use foo::{self, bar};` imports prefix `foo` and `foo::bar`, NOT literal `"self"`.
+        assert!(import_matches_direct(&imports[0], "foo"));
+        assert!(import_matches_direct(&imports[0], "bar"));
+        assert!(!import_matches_direct(&imports[0], "self"));
+
+        // `use foo::{nested::{a as x}};` resolves `x` to `foo::nested::a` specifically.
+        let name_index = table.build_name_index();
+        let idx_resolver = ReferenceResolver::with_index(&table, &name_index);
+
+        let x_name = interner.intern("x");
+        let mut r_x = Reference::unresolved(
+            1,
+            x_name,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        idx_resolver.resolve_reference(&mut r_x, &scope_tree, &imports, &interner);
+        assert_eq!(r_x.resolved_symbol, Some(s_nested_a));
+        assert_eq!(r_x.confidence, Confidence::Confirmed);
+
+        let bar_name = interner.intern("bar");
+        let mut r_bar = Reference::unresolved(
+            2,
+            bar_name,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        idx_resolver.resolve_reference(&mut r_bar, &scope_tree, &imports, &interner);
+        assert_eq!(r_bar.resolved_symbol, Some(s_bar));
+        assert_eq!(r_bar.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn test_go_import_alias_and_custom_package_identity() {
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let root_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 1000));
+        let scope_tree = ScopeTree::new(root_span);
+
+        let s_listen = insert_test_symbol(
+            &table,
+            &interner,
+            2,
+            scope_tree.root(),
+            root_span,
+            "ListenAndServe",
+            "http.ListenAndServe",
+            SymbolKind::Function,
+        );
+        let s_custom = insert_test_symbol(
+            &table,
+            &interner,
+            3,
+            scope_tree.root(),
+            root_span,
+            "Serve",
+            "httputil.Serve",
+            SymbolKind::Function,
+        );
+
+        let name_index = table.build_name_index();
+        let idx_resolver = ReferenceResolver::with_index(&table, &name_index);
+
+        // Standard Go alias: `import h "net/http"` -> `h.ListenAndServe` matches `http.ListenAndServe`.
+        let go_std_imports = vec![ImportInfo {
+            module_path: "net/http".to_string(),
+            alias: Some("h".to_string()),
+            imported_symbols: SmallVec::new(),
+            symbol_aliases: SmallVec::new(),
+            is_glob: false,
+        }];
+        let h_listen = interner.intern("h.ListenAndServe");
+        let mut r1 = Reference::unresolved(
+            1,
+            h_listen,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        idx_resolver.resolve_reference(&mut r1, &scope_tree, &go_std_imports, &interner);
+        assert_eq!(r1.resolved_symbol, Some(s_listen));
+        assert_eq!(r1.confidence, Confidence::Confirmed);
+
+        // Custom Go package name where declared name (`httputil`) != path basename (`v2`).
+        let go_custom_imports = vec![ImportInfo {
+            module_path: "github.com/org/my-http/v2".to_string(),
+            alias: Some("u".to_string()),
+            imported_symbols: SmallVec::new(),
+            symbol_aliases: smallvec::smallvec![("u".to_string(), "httputil".to_string())],
+            is_glob: false,
+        }];
+        let u_serve = interner.intern("u.Serve");
+        let mut r2 = Reference::unresolved(
+            2,
+            u_serve,
+            ReferenceKind::Call,
+            FileId::new(1),
+            scope_tree.root(),
+            root_span,
+        );
+        idx_resolver.resolve_reference(&mut r2, &scope_tree, &go_custom_imports, &interner);
+        assert_eq!(r2.resolved_symbol, Some(s_custom));
+        assert_eq!(r2.confidence, Confidence::Confirmed);
     }
 }

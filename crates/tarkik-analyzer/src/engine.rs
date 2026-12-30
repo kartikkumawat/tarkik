@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use rayon::prelude::*;
 use tarkik_filesystem::{validate_repo_path, ContentHasher, RepositoryScanner};
 use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tarkik_parser::ParserPool;
@@ -15,6 +16,12 @@ use tarkik_parser::ParserPool;
 use crate::sql_analyzer::{DdlCatalog, SqlAnalyzer, SqlCallGraph, SqlFinding};
 use crate::types::{AnalysisReport, OptimizationSuggestion};
 use crate::visitor::AstOptimizationVisitor;
+
+struct FileAnalysisInternal {
+    lines: usize,
+    suggestions: Vec<OptimizationSuggestion>,
+    rules_applicable: bool,
+}
 
 /// Type alias for [`StaticAnalyzer`] exposed as `AnalyzerEngine`.
 pub type AnalyzerEngine = StaticAnalyzer;
@@ -95,6 +102,75 @@ impl StaticAnalyzer {
             .analyze_code_file(&self.pool, relative_path, source, call_graph)
     }
 
+    fn analyze_code_file_internal(
+        &self,
+        relative_path: &str,
+        source: &str,
+        lang: Option<SupportedLanguage>,
+        sql_analyzer: Option<&SqlAnalyzer>,
+    ) -> FileAnalysisInternal {
+        let lines = source.lines().count();
+        let Some(lang) = lang else {
+            return FileAnalysisInternal {
+                lines,
+                suggestions: Vec::new(),
+                rules_applicable: false,
+            };
+        };
+
+        let rules_applicable = matches!(lang, SupportedLanguage::Rust | SupportedLanguage::Python);
+        if !rules_applicable && sql_analyzer.is_none() {
+            return FileAnalysisInternal {
+                lines,
+                suggestions: Vec::new(),
+                rules_applicable: false,
+            };
+        }
+
+        let mut suggestions = Vec::new();
+
+        if rules_applicable {
+            match self.pool.with_parser(lang, |parser| parser.parse(source)) {
+                Ok(Ok(parse_result)) => {
+                    let mut visitor = AstOptimizationVisitor::new(
+                        relative_path,
+                        source.as_bytes(),
+                        &self.recursive_cycle_symbols,
+                    );
+                    visitor.visit_node(parse_result.tree.root_node());
+                    suggestions = visitor.finish();
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        file = %relative_path,
+                        error = %err,
+                        "Failed to parse source file for optimization analysis"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        file = %relative_path,
+                        error = %err,
+                        "Failed to acquire parser for optimization analysis"
+                    );
+                }
+            }
+        }
+
+        if let Some(active_sql) = sql_analyzer {
+            for sql_finding in active_sql.analyze_code_file(&self.pool, relative_path, source, None)
+            {
+                suggestions.push(sql_finding.to_optimization_suggestion());
+            }
+        }
+
+        FileAnalysisInternal {
+            lines,
+            suggestions,
+            rules_applicable,
+        }
+    }
+
     /// Analyzes a single in-memory source string with parser reuse from the thread-safe pool.
     pub fn analyze_source(&self, relative_path: &str, source: &str) -> Vec<OptimizationSuggestion> {
         if relative_path.to_ascii_lowercase().ends_with(".sql") {
@@ -106,33 +182,17 @@ impl StaticAnalyzer {
                 .collect();
         }
 
-        let path = Path::new(relative_path);
-        let lang = match SupportedLanguage::from_path(path) {
-            Some(l) => l,
-            None => return Vec::new(),
-        };
-
-        let parse_result = match self.pool.with_parser(lang, |parser| parser.parse(source)) {
-            Ok(Ok(res)) => res,
-            _ => return Vec::new(),
-        };
-
-        let mut visitor = AstOptimizationVisitor::new(
-            relative_path,
-            source.as_bytes(),
-            &self.recursive_cycle_symbols,
-        );
-        visitor.visit_node(parse_result.tree.root_node());
-        let mut suggestions = visitor.finish();
-
-        for sql_finding in
-            self.sql_analyzer
-                .analyze_code_file(&self.pool, relative_path, source, None)
+        let lang = SupportedLanguage::from_path(Path::new(relative_path));
+        let sql_opt = if lang
+            .is_some_and(|l| matches!(l, SupportedLanguage::Rust | SupportedLanguage::Python))
+            || !self.sql_analyzer.catalog().tables.is_empty()
         {
-            suggestions.push(sql_finding.to_optimization_suggestion());
-        }
-
-        suggestions
+            Some(&self.sql_analyzer)
+        } else {
+            None
+        };
+        self.analyze_code_file_internal(relative_path, source, lang, sql_opt)
+            .suggestions
     }
 
     /// Analyzes an entire repository directory on disk in parallel across CPU cores.
@@ -142,21 +202,19 @@ impl StaticAnalyzer {
 
         let start = Instant::now();
 
-        struct FileAnalysis {
-            lines: usize,
-            suggestions: Vec<OptimizationSuggestion>,
-            rules_applicable: bool,
-        }
-
         // Collect .sql files first when building the repository DDL catalog automatically.
         let scanner = RepositoryScanner::new();
         let sql_files_mutex = Mutex::new(Vec::<(String, String)>::new());
-        let code_files_mutex = Mutex::new(Vec::<(String, String)>::new());
+        let code_files_mutex = Mutex::new(Vec::<(String, String, SupportedLanguage)>::new());
 
         scanner.scan_and_process_streaming(&canonical_root, |file, bytes| {
             let is_sql = file.relative_path.to_ascii_lowercase().ends_with(".sql");
-            let is_code = SupportedLanguage::from_path(Path::new(&file.relative_path)).is_some();
-            if !is_sql && !is_code {
+            let code_lang = if is_sql {
+                None
+            } else {
+                SupportedLanguage::from_path(Path::new(&file.relative_path))
+            };
+            if !is_sql && code_lang.is_none() {
                 return;
             }
             let Ok(source) = ContentHasher::validate_utf8(bytes) else {
@@ -166,8 +224,10 @@ impl StaticAnalyzer {
                 if let Ok(mut guard) = sql_files_mutex.lock() {
                     guard.push((file.relative_path.clone(), source.to_string()));
                 }
-            } else if let Ok(mut guard) = code_files_mutex.lock() {
-                guard.push((file.relative_path.clone(), source.to_string()));
+            } else if let Some(lang) = code_lang {
+                if let Ok(mut guard) = code_files_mutex.lock() {
+                    guard.push((file.relative_path.clone(), source.to_string(), lang));
+                }
             }
         })?;
 
@@ -182,9 +242,12 @@ impl StaticAnalyzer {
             } else {
                 None
             };
+        let has_ddl_catalog =
+            repo_sql_analyzer.is_some() || !self.sql_analyzer.catalog().tables.is_empty();
         let active_sql = repo_sql_analyzer.as_ref().unwrap_or(&self.sql_analyzer);
 
-        let mut results = Vec::with_capacity(sql_files.len() + code_files.len());
+        let mut results: Vec<FileAnalysisInternal> =
+            Vec::with_capacity(sql_files.len() + code_files.len());
         for (rel_path, source) in &sql_files {
             let line_count = source.lines().count();
             let suggestions = active_sql
@@ -192,33 +255,27 @@ impl StaticAnalyzer {
                 .into_iter()
                 .map(|f| f.to_optimization_suggestion())
                 .collect();
-            results.push(FileAnalysis {
+            results.push(FileAnalysisInternal {
                 lines: line_count,
                 suggestions,
                 rules_applicable: true,
             });
         }
-        for (rel_path, source) in &code_files {
-            let line_count = source.lines().count();
-            let rules_applicable =
-                SupportedLanguage::from_path(Path::new(rel_path)).is_some_and(|lang| {
-                    matches!(lang, SupportedLanguage::Rust | SupportedLanguage::Python)
-                });
-            let mut suggestions = self.analyze_source(rel_path, source);
-            if repo_sql_analyzer.is_some() {
-                suggestions.extend(
-                    active_sql
-                        .analyze_code_file(&self.pool, rel_path, source, None)
-                        .into_iter()
-                        .map(|f| f.to_optimization_suggestion()),
-                );
-            }
-            results.push(FileAnalysis {
-                lines: line_count,
-                suggestions,
-                rules_applicable,
-            });
-        }
+
+        let code_results: Vec<FileAnalysisInternal> = code_files
+            .par_iter()
+            .map(|(rel_path, source, lang)| {
+                let rules_applicable =
+                    matches!(lang, SupportedLanguage::Rust | SupportedLanguage::Python);
+                let sql_opt = if rules_applicable || has_ddl_catalog {
+                    Some(active_sql)
+                } else {
+                    None
+                };
+                self.analyze_code_file_internal(rel_path, source, Some(*lang), sql_opt)
+            })
+            .collect();
+        results.extend(code_results);
 
         let mut total_files = 0;
         let mut total_lines = 0;
@@ -244,6 +301,9 @@ impl StaticAnalyzer {
                 .cmp(&a.severity)
                 .then_with(|| a.file_path.cmp(&b.file_path))
                 .then_with(|| a.start_line.cmp(&b.start_line))
+                .then_with(|| a.start_col.cmp(&b.start_col))
+                .then_with(|| a.rule_id.cmp(&b.rule_id))
+                .then_with(|| a.message.cmp(&b.message))
         });
 
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;

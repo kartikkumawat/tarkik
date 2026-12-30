@@ -285,6 +285,7 @@ impl LanguageAdapter for EcmaScriptAdapter {
         }
 
         let mut imported_symbols = SmallVec::new();
+        let mut symbol_aliases = SmallVec::new();
         let mut alias = None;
         let mut is_glob = false;
 
@@ -312,9 +313,9 @@ impl LanguageAdapter for EcmaScriptAdapter {
                     if let Some(txt) = name_text {
                         imported_symbols.push(txt.to_string());
                     }
-                    if let Some(txt) = alias_text {
-                        if name_text != Some(txt) {
-                            imported_symbols.push(txt.to_string());
+                    if let (Some(orig), Some(local)) = (name_text, alias_text) {
+                        if orig != local {
+                            symbol_aliases.push((local.to_string(), orig.to_string()));
                         }
                     }
                 }
@@ -351,6 +352,7 @@ impl LanguageAdapter for EcmaScriptAdapter {
             module_path,
             alias,
             imported_symbols,
+            symbol_aliases,
             is_glob,
         })
     }
@@ -443,7 +445,8 @@ class Client {
         }
         assert!(imports.iter().any(|i| i.module_path == "vite"
             && i.imported_symbols.contains(&"createServer".to_string())
-            && i.imported_symbols.contains(&"startServer".to_string())));
+            && !i.imported_symbols.contains(&"startServer".to_string())
+            && i.original_for_local("startServer") == Some("createServer")));
         assert!(imports
             .iter()
             .any(|i| i.module_path == "path" && i.is_glob && i.alias.as_deref() == Some("path")));

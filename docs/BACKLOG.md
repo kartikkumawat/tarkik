@@ -45,3 +45,33 @@ Tested against `tokio`, `django`, `cpython`, `rust`, `linux`, `go`, `kubernetes`
   - `[x]` Slab vs Zstd label fixed: default `--persist` now prints `On-Disk Graph Slab: ... KB (uncompressed mmap)` instead of `Zstd Compressed L7 (100.0%)`.
   - `[x]` `Phase 1+2 (Scan+Parse)` now prints as a single combined line in fused streaming mode (`pipeline.rs` reuses a single `parse_start.elapsed()` value).
 - [x] **`nextjs` warm incremental hang/timeout:** Resolved by the dynamic grammar fix above (warm re-run now completes cleanly with `files=29475, dirty=0`).
+
+---
+
+## Cross-Language Aliases, Variables, Scopes, Audit Perf & Benchmarks (v0.3.7)
+
+Benchmarked apples-to-apples using `scripts/bench_repos.py` with official signed Linux `.so` grammar bundles (`go`, `javascript`, `tsx`, `typescript`), isolated temp repo copies, `--runs 1`:
+
+| Repo | Metric | Baseline (`0.3.6`) | Candidate (`0.3.7`) | Delta | Warm `dirty=0` |
+| --- | --- | ---: | ---: | ---: | :---: |
+| `go` | `cold_scan` | 22,863.75 ms | 22,365.57 ms | -2.2% | — |
+| `go` | `warm_scan` | 691.05 ms | 716.02 ms | +3.6% | yes |
+| `go` | `symbols_limit_5` | 15,707.17 ms | 16,518.68 ms | +5.2% | — |
+| `go` | `audit_no_tests` | 59,418.11 ms | 61,510.17 ms | +3.5% | — |
+| `nextjs` | `cold_scan` | 9,139.70 ms | 9,362.81 ms | +2.4% | — |
+| `nextjs` | `warm_scan` | 459.39 ms | 446.27 ms | -2.9% | yes |
+| `nextjs` | `symbols_limit_5` | 6,991.37 ms | 7,802.56 ms | +11.6% | — |
+| `nextjs` | `audit_no_tests` | 46,036.76 ms | 36,644.15 ms | -20.4% (-9.39 s) | — |
+
+| Repo | Role | Symbols | Confirmed | Inferred | Unresolved | Applicable | `R_strict` | `R_inclusive` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `go` | baseline | 348,569 | 131,705 | 150,744 | 538,860 | 821,309 | 16.04% | 34.39% |
+| `go` | candidate | 441,287 (+92.7k) | 150,099 (+18.4k) | 150,451 | 522,029 (-16.8k) | 822,579 | 18.25% (+2.21 pp) | 36.54% (+2.15 pp) |
+| `nextjs` | baseline | — | 101,019 | 32,646 | 265,709 | 399,374 | 25.29% | 33.47% |
+| `nextjs` | candidate | — | 140,151 (+38.7%) | 46,538 (+42.6%) | 406,193 | 592,882 (+48.5%) | 23.64% (-1.65 pp) | 31.49% (-1.98 pp) |
+
+### Follow-Ups Surfaced During Verification
+- [ ] **`run_audit` dead-code/semantic pass dominates Go audit latency:** `engine.rs` itself was only ~5.5s on `go` baseline; ~55s of `audit_no_tests` is spent in `compute_audit_dead_code_and_guardrails` (now covering +92.7k new Go `var_spec` symbols).
+- [ ] **Pre-existing `dead_code` JSON non-determinism on `tokio`:** `engine.rs` optimization findings matched identically across runs, while `dead_code` output differed (`1,119,621` vs `1,118,257` bytes).
+- [ ] **`tarkik lang list` version-mismatch UX:** on `0.3.7`, `lang list` reported `v0.3.6` dynamic grammars as `active` even though `dynamic.rs`/`installer.rs` fail closed when `manifests/v0.3.7/` is missing.
+

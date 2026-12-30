@@ -213,6 +213,9 @@ impl LanguageAdapter for PythonAdapter {
     fn extract_import<'a>(&self, node: &Node<'a>, source: &'a [u8]) -> Option<ImportInfo> {
         match node.kind() {
             "import_statement" => {
+                // Note: Because `extract_import` returns `Option<ImportInfo>` (a single
+                // record per CST node), multi-module statements such as
+                // `import a as x, b as y` only return the first imported module.
                 let mut cursor = node.walk();
                 for child in node.children(&mut cursor) {
                     if child.kind() == "dotted_name" {
@@ -221,6 +224,7 @@ impl LanguageAdapter for PythonAdapter {
                                 module_path: mod_name.to_string(),
                                 alias: None,
                                 imported_symbols: SmallVec::new(),
+                                symbol_aliases: SmallVec::new(),
                                 is_glob: false,
                             });
                         }
@@ -236,6 +240,7 @@ impl LanguageAdapter for PythonAdapter {
                                 module_path: m.to_string(),
                                 alias: alias.map(|s| s.to_string()),
                                 imported_symbols: SmallVec::new(),
+                                symbol_aliases: SmallVec::new(),
                                 is_glob: false,
                             });
                         }
@@ -261,6 +266,7 @@ impl LanguageAdapter for PythonAdapter {
                     .unwrap_or("");
 
                 let mut symbols = SmallVec::new();
+                let mut symbol_aliases = SmallVec::new();
                 let mut is_glob = false;
                 let mut cursor = node.walk();
 
@@ -278,11 +284,19 @@ impl LanguageAdapter for PythonAdapter {
                             }
                         }
                         "aliased_import" => {
-                            if let Some(n) = child
+                            let orig = child
                                 .child_by_field_name("name")
-                                .and_then(|n| Self::text(&n, source))
-                            {
+                                .and_then(|n| Self::text(&n, source));
+                            let local = child
+                                .child_by_field_name("alias")
+                                .and_then(|n| Self::text(&n, source));
+                            if let Some(n) = orig {
                                 symbols.push(n.to_string());
+                                if let Some(a) = local {
+                                    if a != n {
+                                        symbol_aliases.push((a.to_string(), n.to_string()));
+                                    }
+                                }
                             }
                         }
                         _ => {}
@@ -293,6 +307,7 @@ impl LanguageAdapter for PythonAdapter {
                     module_path: mod_name.to_string(),
                     alias: None,
                     imported_symbols: symbols,
+                    symbol_aliases,
                     is_glob,
                 })
             }
@@ -410,5 +425,67 @@ class DataEngine:
             declarations[1].2.as_deref(),
             Some("Manages index operations.")
         );
+    }
+
+    #[test]
+    fn test_python_import_extraction() {
+        let adapter = PythonAdapter::new();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&adapter.tree_sitter_language())
+            .expect("Error loading python grammar");
+
+        let code = r#"
+import numpy as np
+from pkg.mod import Original as Alias
+from pkg import a, b as b_alias
+from pkg import *
+"#;
+        let tree = parser.parse(code, None).expect("failed to parse");
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+
+        let imports: Vec<ImportInfo> = root
+            .children(&mut cursor)
+            .filter_map(|child| adapter.extract_import(&child, code.as_bytes()))
+            .collect();
+
+        assert_eq!(imports.len(), 4);
+
+        // import numpy as np
+        assert_eq!(imports[0].module_path, "numpy");
+        assert_eq!(imports[0].alias.as_deref(), Some("np"));
+        assert!(imports[0].imported_symbols.is_empty());
+        assert!(imports[0].symbol_aliases.is_empty());
+        assert!(!imports[0].is_glob);
+
+        // from pkg.mod import Original as Alias
+        assert_eq!(imports[1].module_path, "pkg.mod");
+        assert_eq!(imports[1].alias, None);
+        assert_eq!(imports[1].imported_symbols.as_slice(), &["Original"]);
+        assert_eq!(
+            imports[1].symbol_aliases.as_slice(),
+            &[("Alias".to_string(), "Original".to_string())]
+        );
+        assert_eq!(imports[1].original_for_local("Alias"), Some("Original"));
+        assert!(!imports[1].is_glob);
+
+        // from pkg import a, b as b_alias
+        assert_eq!(imports[2].module_path, "pkg");
+        assert_eq!(imports[2].alias, None);
+        assert_eq!(imports[2].imported_symbols.as_slice(), &["a", "b"]);
+        assert_eq!(
+            imports[2].symbol_aliases.as_slice(),
+            &[("b_alias".to_string(), "b".to_string())]
+        );
+        assert_eq!(imports[2].original_for_local("b_alias"), Some("b"));
+        assert!(!imports[2].is_glob);
+
+        // from pkg import *
+        assert_eq!(imports[3].module_path, "pkg");
+        assert_eq!(imports[3].alias, None);
+        assert!(imports[3].imported_symbols.is_empty());
+        assert!(imports[3].symbol_aliases.is_empty());
+        assert!(imports[3].is_glob);
     }
 }

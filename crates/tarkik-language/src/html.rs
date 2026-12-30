@@ -136,6 +136,7 @@ impl LanguageAdapter for HtmlAdapter {
                     module_path: src.to_string(),
                     alias: None,
                     imported_symbols: SmallVec::new(),
+                    symbol_aliases: SmallVec::new(),
                     is_glob: false,
                 })
             }
@@ -144,6 +145,7 @@ impl LanguageAdapter for HtmlAdapter {
                     module_path: href.to_string(),
                     alias: None,
                     imported_symbols: SmallVec::new(),
+                    symbol_aliases: SmallVec::new(),
                     is_glob: false,
                 })
             }
