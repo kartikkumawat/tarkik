@@ -284,6 +284,30 @@ pub(crate) fn is_known_grammar_false_positive(
             if text.is_empty() && !node.is_missing() {
                 return false;
             }
+            let prev_byte_is_amp = node
+                .start_byte()
+                .checked_sub(1)
+                .and_then(|idx| source.get(idx))
+                .is_some_and(|&b| b == b'&');
+            let next_two_are_entity = source
+                .get(node.end_byte()..node.end_byte().saturating_add(2))
+                .is_some_and(|s| s == b"&#");
+            // When a JSX self-closing/opening tag has multiple `&#` sequences inside a
+            // double-quoted attribute (e.g. HTML regex `pattern="...&#...&#..."`),
+            // tree-sitter-javascript 0.23 wraps the entire `<tag ... />` in an ERROR node
+            // and flags the `#` after `&` (or the single char immediately before `&#`).
+            if !node.is_missing() {
+                if (text == "#" && prev_byte_is_amp) || (text.len() == 1 && next_two_are_entity) {
+                    return true;
+                }
+                if text.starts_with('<')
+                    && text.ends_with('>')
+                    && text.contains("=\"")
+                    && text.contains("&#")
+                {
+                    return true;
+                }
+            }
             let in_jsx_context = has_ancestor_kind(
                 node,
                 &[
@@ -304,15 +328,9 @@ pub(crate) fn is_known_grammar_false_positive(
                         .prev_sibling()
                         .is_some_and(|p| p.utf8_text(source).is_ok_and(|t| t.contains('&')));
             }
-            let prev_byte_is_amp = node
-                .start_byte()
-                .checked_sub(1)
-                .and_then(|idx| source.get(idx))
-                .is_some_and(|&b| b == b'&');
             text == "&"
                 || text == "&#"
                 || text == "&;"
-                || (text == "#" && prev_byte_is_amp)
                 || (text.starts_with('&') && !text.contains(['<', '>', '{', '}']))
                 || (has_ancestor_kind(node, &["jsx_attribute", "string"], 4)
                     && (text.contains('&') || prev_byte_is_amp))
@@ -1351,6 +1369,7 @@ export default config;
         let pool = crate::ParserPool::new(reg);
         for jsx in [
             r#"export function Demo() { return <input pattern="^(?=.*[@$!%*?&#]).+$" />; }"#,
+            r#"export function Demo() { return <input pattern="^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#])[A-Za-z\d@$!%*?&#]{6,12}$" />; }"#,
             r#"export function Demo() { return <h2 className="text-lg">Step 4: Review & Confirm</h2>; }"#,
             r#"export function Demo() { return <span>Message & Email</span>; }"#,
         ] {
