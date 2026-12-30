@@ -99,8 +99,15 @@ pub struct DeadCodeFinding {
     pub line: u32,
     /// Why this SCC is considered unreachable.
     pub reason: DeadCodeReason,
-    /// Confidence (`Confirmed` after lazy AST root verification, `Inferred` if AST unavailable).
+    /// Confidence (`Confirmed` after lazy AST root verification, `Inferred` if AST unavailable,
+    /// internal export, or unresolved same-name references exist).
     pub confidence: Confidence,
+    /// Deterministic evidence explaining why this finding was reported.
+    #[serde(default)]
+    pub why: Vec<String>,
+    /// Number of inspected files containing unresolved import/top-level references to this symbol's name.
+    #[serde(default)]
+    pub unresolved_reference_count: usize,
 }
 
 /// Summary report returned by [`analyze_dead_code_sccs`].
@@ -114,6 +121,12 @@ pub struct DeadCodeReport {
     pub findings: Vec<DeadCodeFinding>,
     /// Number of Phase 1 unreachable candidates exempted after Phase 2 AST/callback confirmation.
     pub exempted_count: usize,
+    /// Number of findings classified as `Confirmed`.
+    #[serde(default)]
+    pub confirmed_count: usize,
+    /// Number of findings classified as `Inferred`.
+    #[serde(default)]
+    pub inferred_count: usize,
 }
 
 /// Returns `true` if `kind` carries execution/data/import reachability for dead-code traversal.
@@ -1402,14 +1415,36 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     }
     propagate_reachability(graph, &mut reachable, &mut phase2_roots);
 
+    // Track distinct inspected files that import or reference a bare symbol name without
+    // establishing graph reachability (signals potential unresolved alias/dynamic edges).
+    let mut unresolved_ref_counts: HashMap<String, usize> = HashMap::new();
+    for ex in ast_cache.values().flatten() {
+        let mut seen_in_file: HashSet<&str> = HashSet::new();
+        for (local, (_, imported)) in &ex.import_bindings {
+            if imported != "*" {
+                seen_in_file.insert(imported.as_str());
+            } else {
+                seen_in_file.insert(local.as_str());
+            }
+        }
+        for name in &ex.top_level_ref_names {
+            seen_in_file.insert(name.as_str());
+        }
+        for name in seen_in_file {
+            *unresolved_ref_counts.entry(name.to_string()).or_insert(0) += 1;
+        }
+    }
+
     // Collect remaining unreachable SCCs that have no incoming edges from reachable nodes.
     let mut findings = Vec::new();
+    let mut confirmed_count = 0usize;
+    let mut inferred_count = 0usize;
     for scc in sccs {
         let syms: Vec<SymbolId> = scc.into_iter().map(|ni| digraph[ni]).collect();
         if syms.iter().all(|s| reachable.contains(s)) {
             continue;
         }
-        let mut entries: Vec<(String, String, u32, bool, bool)> = syms
+        let mut entries: Vec<(String, String, u32, bool, bool, String)> = syms
             .iter()
             .filter_map(|s| {
                 sym_meta
@@ -1428,6 +1463,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                                 *line,
                                 parsed,
                                 is_internal_export,
+                                name.clone(),
                             ))
                         } else {
                             None
@@ -1444,7 +1480,42 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         } else {
             DeadCodeReason::UnreachablePrivateSymbol
         };
-        let (root_symbol, file_path, line, parsed, is_internal_export) = entries[0].clone();
+        let (root_symbol, file_path, line, parsed, is_internal_export, simple_name) =
+            entries[0].clone();
+        let unresolved_reference_count = unresolved_ref_counts
+            .get(&simple_name)
+            .copied()
+            .unwrap_or(0);
+        let mut why = Vec::with_capacity(4);
+        why.push(match reason {
+            DeadCodeReason::IsolatedSccIsland => "isolated_scc_cycle".to_string(),
+            DeadCodeReason::UnreachablePrivateSymbol => {
+                "no_incoming_reachability_edges".to_string()
+            }
+        });
+        if parsed {
+            why.push("ast_parsed_cleanly".to_string());
+        } else {
+            why.push("ast_unavailable_or_grammar_missing".to_string());
+        }
+        if is_internal_export {
+            why.push("exported_not_in_package_entrypoint".to_string());
+        }
+        if project_ctx.has_next_js {
+            why.push("nextjs_entrypoints_active".to_string());
+        }
+        if unresolved_reference_count > 0 {
+            why.push(format!(
+                "unresolved_same_name_refs:{unresolved_reference_count}"
+            ));
+        }
+        let confidence = if parsed && !is_internal_export && unresolved_reference_count == 0 {
+            confirmed_count += 1;
+            Confidence::Confirmed
+        } else {
+            inferred_count += 1;
+            Confidence::Inferred
+        };
         let names = entries.into_iter().map(|e| e.0).collect();
         findings.push(DeadCodeFinding {
             root_symbol,
@@ -1452,11 +1523,9 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
             file_path,
             line,
             reason,
-            confidence: if parsed && !is_internal_export {
-                Confidence::Confirmed
-            } else {
-                Confidence::Inferred
-            },
+            confidence,
+            why,
+            unresolved_reference_count,
         });
     }
 
@@ -1473,6 +1542,8 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         total_sccs,
         findings,
         exempted_count,
+        confirmed_count,
+        inferred_count,
     }
 }
 
@@ -2258,6 +2329,66 @@ pub fn main() {
         assert!(
             !ctx.is_app_entry("src/app/helpers.ts"),
             "Arbitrary helper files inside app/ must not be treated as Next.js routes"
+        );
+    }
+
+    #[test]
+    fn test_dead_code_report_evidence_and_confidence_counts() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("mod.py"),
+            "def main():\n    return 1\n\ndef dead_helper():\n    return 2\n",
+        )
+        .unwrap();
+
+        let interner = StringInterner::new();
+        let table = SymbolTable::new();
+        let reg = LanguageRegistry::new();
+
+        let s_main = insert_mock_sym(&table, &interner, 1, "main", 1, Visibility::Private, 0);
+        let s_dead = insert_mock_sym(
+            &table,
+            &interner,
+            2,
+            "dead_helper",
+            1,
+            Visibility::Private,
+            3,
+        );
+        let mut file_map = HashMap::new();
+        file_map.insert(1, "mod.py".to_string());
+        let graph = MockDeadCodeGraph {
+            nodes: vec![s_main, s_dead],
+            edges: HashMap::new(),
+        };
+
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            &table,
+            &interner,
+            &file_map,
+            &HashSet::new(),
+            &reg,
+        );
+
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.confirmed_count, 1);
+        assert_eq!(report.inferred_count, 0);
+        let f = &report.findings[0];
+        assert_eq!(f.root_symbol, "dead_helper");
+        assert_eq!(f.confidence, Confidence::Confirmed);
+        assert_eq!(f.unresolved_reference_count, 0);
+        assert!(
+            f.why
+                .contains(&"no_incoming_reachability_edges".to_string()),
+            "{:?}",
+            f.why
+        );
+        assert!(
+            f.why.contains(&"ast_parsed_cleanly".to_string()),
+            "{:?}",
+            f.why
         );
     }
 }
