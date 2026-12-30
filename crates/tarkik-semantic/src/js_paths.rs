@@ -1057,7 +1057,13 @@ fn normalize_repo_rel_path(raw: &str) -> Option<String> {
 }
 
 fn relative_posix_within(repo_root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(repo_root).ok()?;
+    let rel = if let Ok(r) = path.strip_prefix(repo_root) {
+        r.to_path_buf()
+    } else {
+        let canon_root = repo_root.canonicalize().ok()?;
+        let canon_path = path.canonicalize().ok()?;
+        canon_path.strip_prefix(&canon_root).ok()?.to_path_buf()
+    };
     let s = rel.to_string_lossy().replace('\\', "/");
     Some(s.trim_matches('/').to_string())
 }
@@ -1536,9 +1542,10 @@ mod tests {
         .unwrap();
 
         let cfg = JsPathAliasConfig::load(dir.path());
+        // Relative `paths` inside a `node_modules` preset resolve against the preset's directory.
         assert_eq!(
             cfg.expand_specifier_candidates("@pkg/util"),
-            vec!["src/pkg/util".to_string()]
+            vec!["node_modules/@tsconfig/base/src/pkg/util".to_string()]
         );
 
         let cyc = tempfile::tempdir().unwrap();
