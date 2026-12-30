@@ -485,6 +485,7 @@ impl SemanticPipeline {
         let total_start = Instant::now();
         let parse_start = Instant::now();
         let shared_results = Mutex::new(Vec::new());
+        let shared_default_exports: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
         let total_scanned = self
             .scanner
@@ -509,10 +510,13 @@ impl SemanticPipeline {
                 {
                     let mut imports = parsed.imports;
                     if is_ecmascript_language(lang) {
-                        imports.extend(collect_ecmascript_reexports(
-                            &parsed.tree.root_node(),
-                            bytes,
-                        ));
+                        let root_node = parsed.tree.root_node();
+                        imports.extend(collect_ecmascript_reexports(&root_node, bytes));
+                        if let Some(def_name) = find_js_default_export_name(&root_node, bytes) {
+                            shared_default_exports
+                                .lock()
+                                .push((discovered.relative_path.clone(), def_name));
+                        }
                     }
                     let report = ProcessedFileReport {
                         relative_path: discovered.relative_path,
@@ -533,10 +537,46 @@ impl SemanticPipeline {
         let scan_duration = scan_parse_duration;
         let parse_duration = scan_parse_duration;
         let mut processed_files = shared_results.into_inner();
+        let default_exports = shared_default_exports.into_inner();
 
         // Sort deterministically by relative path
         let sort_start = Instant::now();
         processed_files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        if !default_exports.is_empty() {
+            let mut by_stem: std::collections::HashMap<String, String> =
+                std::collections::HashMap::with_capacity(default_exports.len() * 2);
+            for (rel, name) in default_exports {
+                let stem = strip_js_extension(&rel);
+                if let Some(dir_stem) = stem.strip_suffix("/index") {
+                    by_stem
+                        .entry(dir_stem.to_string())
+                        .or_insert_with(|| name.clone());
+                }
+                by_stem.insert(stem, name);
+            }
+            for report in &mut processed_files {
+                if !is_ecmascript_language(report.language) {
+                    continue;
+                }
+                for imp in &mut report.imports {
+                    if imp.is_glob || imp.imported_symbols.len() != 1 {
+                        continue;
+                    }
+                    if !imp.module_path.starts_with("./") && !imp.module_path.starts_with("../") {
+                        continue;
+                    }
+                    let target_stem =
+                        resolve_relative_js_stem(&report.relative_path, &imp.module_path);
+                    if let Some(orig_name) = by_stem.get(&target_stem) {
+                        let local = &imp.imported_symbols[0];
+                        if local != orig_name && !imp.symbol_aliases.iter().any(|(l, _)| l == local)
+                        {
+                            imp.symbol_aliases.push((local.clone(), orig_name.clone()));
+                        }
+                    }
+                }
+            }
+        }
         let sort_duration = sort_start.elapsed();
 
         // Phase 3.2: Parallel Cross-File Reference Resolution using ephemeral sorted name index
@@ -704,6 +744,78 @@ fn collect_external_import_names<'a>(
     out
 }
 
+/// Finds the identifier name of a top-level JS/TS default export:
+/// `export default config;`, `export default function App() {}`, or `export default class Client {}`.
+fn find_js_default_export_name(root: &tree_sitter::Node<'_>, source: &[u8]) -> Option<String> {
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor) {
+        if child.kind() != "export_statement" {
+            continue;
+        }
+        let mut has_default = false;
+        let mut cc = child.walk();
+        for ch in child.children(&mut cc) {
+            if ch.kind() == "default" {
+                has_default = true;
+                break;
+            }
+        }
+        if !has_default {
+            continue;
+        }
+        if let Some(value) = child.child_by_field_name("value") {
+            if value.kind() == "identifier" {
+                if let Ok(text) = value.utf8_text(source) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(decl) = child.child_by_field_name("declaration") {
+            if let Some(name_node) = decl.child_by_field_name("name") {
+                if let Ok(text) = name_node.utf8_text(source) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn strip_js_extension(path: &str) -> String {
+    let norm = path.replace('\\', "/");
+    for ext in [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts"] {
+        if let Some(stripped) = norm.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    norm
+}
+
+fn resolve_relative_js_stem(from_rel: &str, import_spec: &str) -> String {
+    let norm_from = from_rel.replace('\\', "/");
+    let mut parts: Vec<&str> = match norm_from.rsplit_once('/') {
+        Some((dir, _)) => dir.split('/').filter(|s| !s.is_empty()).collect(),
+        None => Vec::new(),
+    };
+    let norm_spec = import_spec.replace('\\', "/");
+    for seg in norm_spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    strip_js_extension(&parts.join("/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,5 +920,92 @@ export function App() {
         assert!(summary.internal_unresolved_references() >= 1);
         // Removing external bare-package refs raises internal resolution rate above raw rate.
         assert!(summary.internal_resolution_rate() >= summary.resolution_rate());
+    }
+
+    #[test]
+    fn test_issue_11_default_exported_config_and_renamed_default_import() {
+        let registry = Arc::new(LanguageRegistry::new());
+        if registry
+            .get(tarkik_language::SupportedLanguage::JavaScript)
+            .is_none()
+        {
+            return;
+        }
+        let dir = tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src/pages")).expect("mkdir");
+        std::fs::write(
+            dir.path().join("src/config.js"),
+            r#"const BASE_URL = "https://api.example.com";
+const config = {
+    API: {
+        BASE_URL,
+    },
+};
+export default config;
+"#,
+        )
+        .expect("write config.js");
+        std::fs::write(
+            dir.path().join("src/apiClient.js"),
+            r#"const apiClient = { get: () => {} };
+export default apiClient;
+"#,
+        )
+        .expect("write apiClient.js");
+        std::fs::write(
+            dir.path().join("src/pages/Home.jsx"),
+            r#"import appConfig from '../config';
+import http from '../apiClient';
+
+export function Home() {
+    http.get(appConfig.API.BASE_URL);
+    return null;
+}
+"#,
+        )
+        .expect("write Home.jsx");
+
+        let pipeline = SemanticPipeline::new(registry);
+        let summary = pipeline.ingest_repository(dir.path()).expect("ingest");
+
+        // config and apiClient are both indexed as top-level Public symbols.
+        let sym_names: Vec<String> = {
+            let mut v = Vec::new();
+            pipeline.symbol_table().for_each_record(|r| {
+                if let Some(n) = pipeline.interner().resolve(r.name) {
+                    v.push(n.to_string());
+                }
+            });
+            v
+        };
+        assert!(
+            sym_names.iter().any(|n| n == "config"),
+            "config missing: {sym_names:?}"
+        );
+        assert!(
+            sym_names.iter().any(|n| n == "apiClient"),
+            "apiClient missing: {sym_names:?}"
+        );
+
+        let home = summary
+            .files
+            .iter()
+            .find(|f| f.relative_path.ends_with("Home.jsx"))
+            .expect("Home.jsx");
+        let app_config_ref = home
+            .semantic
+            .references
+            .iter()
+            .find(|r| pipeline.interner().resolve(r.name).as_deref() == Some("appConfig"))
+            .expect("appConfig ref");
+        assert_eq!(app_config_ref.confidence, Confidence::Confirmed);
+
+        let http_ref = home
+            .semantic
+            .references
+            .iter()
+            .find(|r| pipeline.interner().resolve(r.name).as_deref() == Some("http"))
+            .expect("http ref");
+        assert_eq!(http_ref.confidence, Confidence::Confirmed);
     }
 }

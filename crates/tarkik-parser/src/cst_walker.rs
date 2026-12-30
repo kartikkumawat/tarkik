@@ -280,6 +280,14 @@ pub fn walk_cst_cursor(
     let mut syntax_errors = Vec::new();
 
     let delimiter = language_scope_delimiter(kind_table.language);
+    let js_exported_idents = if matches!(
+        kind_table.language,
+        SupportedLanguage::TypeScript | SupportedLanguage::Tsx | SupportedLanguage::JavaScript
+    ) {
+        collect_js_exported_idents(&tree.root_node(), source)
+    } else {
+        std::collections::HashSet::new()
+    };
 
     let mut cursor = tree.walk();
     let mut depth: usize = 0;
@@ -597,14 +605,16 @@ pub fn walk_cst_cursor(
                         let is_var_decl =
                             matches!(decl_kind, "lexical_declaration" | "variable_declaration");
                         let parent_kind = decl_node.parent().map(|p| p.kind());
-                        let is_exported = parent_kind == Some("export_statement");
-                        let is_top_level = is_exported || parent_kind == Some("program");
+                        let is_inline_exported = parent_kind == Some("export_statement");
+                        let is_top_level = is_inline_exported || parent_kind == Some("program");
                         if is_var_decl && is_top_level {
                             if let Some(name_node) = node.child_by_field_name("name") {
                                 if name_node.kind() == "identifier" {
                                     if let Ok(name) = name_node.utf8_text(source) {
                                         let name = name.trim();
                                         if !name.is_empty() {
+                                            let is_exported = is_inline_exported
+                                                || js_exported_idents.contains(name);
                                             let val_node = node.child_by_field_name("value");
                                             if let Some(val_node) = val_node.filter(|v| {
                                                 matches!(
@@ -772,6 +782,56 @@ pub(crate) fn language_scope_delimiter(lang: SupportedLanguage) -> &'static str 
         | SupportedLanguage::Css
         | SupportedLanguage::Html => ".",
     }
+}
+
+/// Collects identifier names exported by separate top-level JS/TS statements:
+/// `export default config;` and `export { apiClient, foo as bar };` (local exports only).
+fn collect_js_exported_idents<'a>(
+    root: &Node<'a>,
+    source: &'a [u8],
+) -> std::collections::HashSet<&'a str> {
+    let mut exported = std::collections::HashSet::new();
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor) {
+        if child.kind() != "export_statement" {
+            continue;
+        }
+        // Skip re-exports (`export { a } from './b'`).
+        if child.child_by_field_name("source").is_some() {
+            continue;
+        }
+        // `export default ident;`
+        if let Some(value) = child.child_by_field_name("value") {
+            if value.kind() == "identifier" {
+                if let Some(name) = safe_utf8_text(&value, source) {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        exported.insert(trimmed);
+                    }
+                }
+            }
+        }
+        // `export { ident, other as alias };`
+        let mut ec = child.walk();
+        for ch in child.named_children(&mut ec) {
+            if ch.kind() == "export_clause" {
+                let mut sc = ch.walk();
+                for spec in ch.named_children(&mut sc) {
+                    if spec.kind() == "export_specifier" {
+                        if let Some(name_node) = spec.child_by_field_name("name") {
+                            if let Some(name) = safe_utf8_text(&name_node, source) {
+                                let trimmed = name.trim();
+                                if !trimmed.is_empty() && trimmed != "default" {
+                                    exported.insert(trimmed);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    exported
 }
 
 #[inline]
@@ -1126,6 +1186,50 @@ class Service:
         assert!(
             find_all("y").is_empty(),
             "method-local y must not be indexed as module symbol"
+        );
+    }
+
+    #[test]
+    fn test_js_default_and_named_separate_exports() {
+        let source = r#"
+const BASE_URL = "https://api.example.com";
+const INTERNAL_FLAG = true;
+const config = {
+    API: {
+        BASE_URL,
+        DOWNLOAD_URL: "https://cdn.example.com",
+    },
+};
+const apiClient = createClient(config);
+const useData = () => apiClient.get("/data");
+
+export { apiClient };
+export default config;
+"#;
+        let Some(decls) = parse_decls(SupportedLanguage::JavaScript, source) else {
+            return;
+        };
+        let find = |name: &str| decls.iter().find(|d| d.name == name);
+
+        let config = find("config").expect("default-exported config must be indexed");
+        assert_eq!(config.kind, SymbolKind::Constant);
+        assert_eq!(config.visibility, tarkik_core::Visibility::Public);
+
+        let api_client = find("apiClient").expect("named-exported apiClient must be indexed");
+        assert_eq!(api_client.kind, SymbolKind::Constant);
+        assert_eq!(api_client.visibility, tarkik_core::Visibility::Public);
+
+        let use_data = find("useData").expect("useData arrow fn should still be indexed");
+        assert_eq!(use_data.kind, SymbolKind::Function);
+        assert_eq!(use_data.visibility, tarkik_core::Visibility::Private);
+
+        assert!(
+            find("BASE_URL").is_none(),
+            "non-exported BASE_URL must remain unindexed"
+        );
+        assert!(
+            find("INTERNAL_FLAG").is_none(),
+            "non-exported INTERNAL_FLAG must remain unindexed"
         );
     }
 }
