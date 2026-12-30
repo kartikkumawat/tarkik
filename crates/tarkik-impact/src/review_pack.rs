@@ -345,6 +345,15 @@ pub fn build_review_pack(
     consecutive_hard_failures: u32,
     policy: &ControlPlanePolicy,
 ) -> ReviewPack {
+    let mut symbol_counts_by_path: HashMap<&str, usize> = HashMap::new();
+    for &sym_id in modified_symbols {
+        if let Some(node) = graph.get_node(sym_id) {
+            if let Some(path) = file_paths_by_id.get(&node.file_id.as_u32()) {
+                *symbol_counts_by_path.entry(path.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+
     let mut files: Vec<ReviewFileSummary> = modified_files
         .iter()
         .map(|path| {
@@ -363,10 +372,14 @@ pub fn build_review_pack(
                 ReviewBucket::CoreLogic
             };
             let churn = file_churn.get(path).copied().unwrap_or((0, 0));
+            let symbol_count = symbol_counts_by_path
+                .get(path.as_str())
+                .copied()
+                .unwrap_or(0);
             ReviewFileSummary {
                 file_path: path.clone(),
                 bucket,
-                symbol_count: 0,
+                symbol_count,
                 churn,
             }
         })

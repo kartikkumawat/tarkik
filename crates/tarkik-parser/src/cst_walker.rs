@@ -267,6 +267,98 @@ fn extract_name_fast<'a>(
     PreResolvedFields::child_by_id(node, fields.name).and_then(|n| safe_utf8_text(&n, source))
 }
 
+/// Filters known upstream Tree-sitter 0.23 grammar false positives on valid JSX/CSS syntax
+/// without hiding real syntax errors (e.g. `} finaly {` or broken CSS declarations):
+///
+/// 1. `tree-sitter-javascript` 0.23 rejects bare `&` / `&#` inside JSX text and double-quoted
+///    JSX attribute strings (valid in React/Babel/Vite).
+/// 2. `tree-sitter-css` 0.23 rejects comma-separated `@keyframes` selectors such as `0%, 100%`.
+pub(crate) fn is_known_grammar_false_positive(
+    node: &Node<'_>,
+    source: &[u8],
+    language: SupportedLanguage,
+) -> bool {
+    let text = node.utf8_text(source).unwrap_or("").trim();
+    match language {
+        SupportedLanguage::JavaScript | SupportedLanguage::Tsx => {
+            if text.is_empty() && !node.is_missing() {
+                return false;
+            }
+            let in_jsx_context = has_ancestor_kind(
+                node,
+                &[
+                    "jsx_element",
+                    "jsx_self_closing_element",
+                    "jsx_opening_element",
+                    "jsx_attribute",
+                    "jsx_text",
+                ],
+                6,
+            );
+            if !in_jsx_context {
+                return false;
+            }
+            if node.is_missing() {
+                return node.kind() == ";"
+                    || node
+                        .prev_sibling()
+                        .is_some_and(|p| p.utf8_text(source).is_ok_and(|t| t.contains('&')));
+            }
+            let prev_byte_is_amp = node
+                .start_byte()
+                .checked_sub(1)
+                .and_then(|idx| source.get(idx))
+                .is_some_and(|&b| b == b'&');
+            text == "&"
+                || text == "&#"
+                || text == "&;"
+                || (text == "#" && prev_byte_is_amp)
+                || (text.starts_with('&') && !text.contains(['<', '>', '{', '}']))
+                || (has_ancestor_kind(node, &["jsx_attribute", "string"], 4)
+                    && (text.contains('&') || prev_byte_is_amp))
+        }
+        SupportedLanguage::Css => {
+            if !has_ancestor_kind(node, &["keyframes_statement", "keyframe_block_list"], 4) {
+                return false;
+            }
+            if node.is_missing() {
+                return false;
+            }
+            let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == ',');
+            text.contains(',')
+                && (trimmed.is_empty()
+                    || trimmed
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .all(|part| {
+                            part == "from"
+                                || part == "to"
+                                || part.strip_suffix('%').is_some_and(|num| {
+                                    !num.is_empty() && num.parse::<f32>().is_ok()
+                                })
+                        }))
+        }
+        _ => false,
+    }
+}
+
+fn has_ancestor_kind(node: &Node<'_>, kinds: &[&str], max_hops: usize) -> bool {
+    let mut cur = node.parent();
+    let mut hops = 0;
+    while let Some(p) = cur {
+        if kinds.contains(&p.kind()) {
+            return true;
+        }
+        hops += 1;
+        if hops >= max_hops {
+            break;
+        }
+        cur = p.parent();
+    }
+    false
+}
+
 /// Walks a Tree-sitter `Tree` using `TreeCursor`, `Box<[KindTag]>`, and pre-resolved `NonZeroU16` field IDs.
 pub fn walk_cst_cursor(
     tree: &Tree,
@@ -307,12 +399,16 @@ pub fn walk_cst_cursor(
         let tag = kind_table.tag_for_node(&node);
 
         if node.is_error() {
-            syntax_errors.push(SyntaxError::new(
-                node_to_span(&node),
-                format!("Syntax error at '{}'", node.kind()),
-                false,
-            ));
-        } else if node.is_missing() {
+            if !is_known_grammar_false_positive(&node, source, kind_table.language) {
+                syntax_errors.push(SyntaxError::new(
+                    node_to_span(&node),
+                    format!("Syntax error at '{}'", node.kind()),
+                    false,
+                ));
+            }
+        } else if node.is_missing()
+            && !is_known_grammar_false_positive(&node, source, kind_table.language)
+        {
             syntax_errors.push(SyntaxError::new(
                 node_to_span(&node),
                 format!("Missing expected token '{}'", node.kind()),
@@ -1230,6 +1326,52 @@ export default config;
         assert!(
             find("INTERNAL_FLAG").is_none(),
             "non-exported INTERNAL_FLAG must remain unindexed"
+        );
+    }
+
+    #[test]
+    fn test_issue12_css_comma_keyframes_has_zero_syntax_errors() {
+        let reg = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = crate::ParserPool::new(reg);
+        let css = "@keyframes blink {\n  0%,\n  100% {\n    opacity: 0.2;\n  }\n  50% {\n    opacity: 1;\n  }\n}\n";
+        let parsed = pool
+            .parse_source(SupportedLanguage::Css, css)
+            .expect("parse css");
+        assert!(
+            parsed.syntax_errors.is_empty(),
+            "expected 0 errors for comma-separated @keyframes, got: {:?}",
+            parsed.syntax_errors
+        );
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_issue12_jsx_bare_ampersand_filtered_and_real_typo_kept() {
+        let reg = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = crate::ParserPool::new(reg);
+        for jsx in [
+            r#"export function Demo() { return <input pattern="^(?=.*[@$!%*?&#]).+$" />; }"#,
+            r#"export function Demo() { return <h2 className="text-lg">Step 4: Review & Confirm</h2>; }"#,
+            r#"export function Demo() { return <span>Message & Email</span>; }"#,
+        ] {
+            let parsed = pool
+                .parse_source(SupportedLanguage::JavaScript, jsx)
+                .expect("parse jsx");
+            assert!(
+                parsed.syntax_errors.is_empty(),
+                "expected 0 errors for `{jsx}`, got: {:?}",
+                parsed.syntax_errors
+            );
+        }
+
+        // Real typo in unimported JS MUST still be reported.
+        let bad_js = "export function f() { try { return 1; } finaly { return 2; } }";
+        let parsed = pool
+            .parse_source(SupportedLanguage::JavaScript, bad_js)
+            .expect("parse bad js");
+        assert!(
+            !parsed.syntax_errors.is_empty(),
+            "real typo `}} finaly {{` MUST still be reported as a syntax error"
         );
     }
 }

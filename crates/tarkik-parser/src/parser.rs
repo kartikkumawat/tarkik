@@ -207,12 +207,24 @@ impl TarkikParser {
 
             // Record syntax errors
             if node.is_error() {
-                syntax_errors.push(SyntaxError::new(
-                    node_to_span(&node),
-                    format!("Syntax error at '{kind}'"),
-                    false,
-                ));
-            } else if node.is_missing() {
+                if !crate::cst_walker::is_known_grammar_false_positive(
+                    &node,
+                    source,
+                    self.adapter.language(),
+                ) {
+                    syntax_errors.push(SyntaxError::new(
+                        node_to_span(&node),
+                        format!("Syntax error at '{kind}'"),
+                        false,
+                    ));
+                }
+            } else if node.is_missing()
+                && !crate::cst_walker::is_known_grammar_false_positive(
+                    &node,
+                    source,
+                    self.adapter.language(),
+                )
+            {
                 syntax_errors.push(SyntaxError::new(
                     node_to_span(&node),
                     format!("Missing expected token '{kind}'"),
