@@ -692,6 +692,7 @@ mod tests {
                 confirmed_references: 0,
                 inferred_references: 0,
                 unresolved_references: 0,
+                external_references: 0,
             },
             imports: Vec::new(),
             syntax_errors_count: 0,
