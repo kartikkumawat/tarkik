@@ -5068,6 +5068,23 @@ fn print_pipeline_summary(stats: &PipelineStats<'_>) {
         " - Unresolved:         {} (external/unknown, Principle 5)",
         summary.unresolved_references
     );
+    if summary.external_references > 0 {
+        let internal_app = summary.internal_applicable_references();
+        let internal_unres = summary.internal_unresolved_references();
+        println!(
+            "   - External pkgs:    {} (bare-package imports; internal unresolved: {})",
+            summary.external_references, internal_unres
+        );
+        println!(
+            "   - Internal applic.: {} (reconciled: {} + {} = {})",
+            internal_app, internal_app, summary.external_references, summary.total_references
+        );
+        println!(
+            "   - Internal R_strict/R_inclusive: {:.2}% / {:.2}%",
+            summary.internal_strict_resolution_rate() * 100.0,
+            summary.internal_resolution_rate() * 100.0
+        );
+    }
     println!(
         "Resolution rate:       {:.2}%",
         summary.resolution_rate() * 100.0

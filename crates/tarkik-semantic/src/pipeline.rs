@@ -68,6 +68,8 @@ pub struct SemanticIngestionSummary {
     pub inferred_references: usize,
     /// References unresolved due to missing target or external library (`Confidence::Unresolved`).
     pub unresolved_references: usize,
+    /// Subset of `unresolved_references` attributed to explicit external bare-package imports.
+    pub external_references: usize,
     /// Total syntax errors encountered across all files.
     pub total_syntax_errors: usize,
     /// Per-file processed results.
@@ -90,6 +92,40 @@ impl SemanticIngestionSummary {
         } else {
             (self.confirmed_references + self.inferred_references) as f32
                 / self.total_references as f32
+        }
+    }
+
+    /// In-repo applicable references (`total_references - external_references`).
+    #[inline]
+    pub fn internal_applicable_references(&self) -> usize {
+        self.total_references
+            .saturating_sub(self.external_references)
+    }
+
+    /// In-repo unresolved references excluding explicit external bare-package imports.
+    #[inline]
+    pub fn internal_unresolved_references(&self) -> usize {
+        self.unresolved_references
+            .saturating_sub(self.external_references)
+    }
+
+    /// Strict in-repo resolution rate (`confirmed / internal_applicable`).
+    pub fn internal_strict_resolution_rate(&self) -> f32 {
+        let denom = self.internal_applicable_references();
+        if denom == 0 {
+            1.0
+        } else {
+            self.confirmed_references as f32 / denom as f32
+        }
+    }
+
+    /// Inclusive in-repo resolution rate (`(confirmed + inferred) / internal_applicable`).
+    pub fn internal_resolution_rate(&self) -> f32 {
+        let denom = self.internal_applicable_references();
+        if denom == 0 {
+            1.0
+        } else {
+            (self.confirmed_references + self.inferred_references) as f32 / denom as f32
         }
     }
 
@@ -499,10 +535,12 @@ impl SemanticPipeline {
         let mut processed_files = shared_results.into_inner();
 
         // Sort deterministically by relative path
+        let sort_start = Instant::now();
         processed_files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        let sort_duration = sort_start.elapsed();
 
         // Phase 3.2: Parallel Cross-File Reference Resolution using ephemeral sorted name index
-        let res_start = Instant::now();
+        let idx_start = Instant::now();
         let file_ranks: std::collections::HashMap<u32, usize> = processed_files
             .iter()
             .enumerate()
@@ -511,6 +549,9 @@ impl SemanticPipeline {
         let name_index = self
             .symbol_table
             .build_name_index_with_file_ranks(&file_ranks);
+        let name_index_duration = idx_start.elapsed();
+
+        let res_start = Instant::now();
         let resolver = ReferenceResolver::with_index(&self.symbol_table, &name_index);
         let interner = &self.interner;
 
@@ -522,27 +563,42 @@ impl SemanticPipeline {
                 interner,
             );
 
+            let external_names =
+                collect_external_import_names(file_report.language, &file_report.imports);
+
             // Re-tabulate metrics post-resolution
             let mut conf = 0;
             let mut inf = 0;
             let mut unres = 0;
+            let mut ext = 0;
 
             for r in &file_report.semantic.references {
                 match r.confidence {
                     Confidence::Confirmed => conf += 1,
                     Confidence::Inferred => inf += 1,
-                    Confidence::Unresolved => unres += 1,
+                    Confidence::Unresolved => {
+                        unres += 1;
+                        if !external_names.is_empty() {
+                            if let Some(name) = interner.resolve_cow(r.name) {
+                                if external_names.contains(name.as_ref()) {
+                                    ext += 1;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             file_report.semantic.confirmed_references = conf;
             file_report.semantic.inferred_references = inf;
             file_report.semantic.unresolved_references = unres;
+            file_report.semantic.external_references = ext;
         });
 
         let resolution_duration = res_start.elapsed();
 
         // Compute aggregate metrics
+        let agg_start = Instant::now();
         let source_files_analyzed = processed_files.len();
         let mut total_source_lines = 0;
         let mut total_source_bytes = 0;
@@ -551,6 +607,7 @@ impl SemanticPipeline {
         let mut confirmed_references = 0;
         let mut inferred_references = 0;
         let mut unresolved_references = 0;
+        let mut external_references = 0;
         let mut total_syntax_errors = 0;
 
         for f in &processed_files {
@@ -561,6 +618,7 @@ impl SemanticPipeline {
             confirmed_references += f.semantic.confirmed_references;
             inferred_references += f.semantic.inferred_references;
             unresolved_references += f.semantic.unresolved_references;
+            external_references += f.semantic.external_references;
             total_syntax_errors += f.syntax_errors_count;
         }
 
@@ -569,6 +627,21 @@ impl SemanticPipeline {
         // This frees massive heap memory on large projects.
         for f in &mut processed_files {
             f.semantic.scope_tree = Default::default();
+        }
+        let aggregate_duration = agg_start.elapsed();
+        let total_duration = total_start.elapsed();
+
+        if std::env::var_os("TARKIK_PHASE_TIMINGS").is_some_and(|v| v == "1") {
+            eprintln!(
+                "[tarkik-ingest] files={} scan_parse={:.2}ms sort={:.2}ms name_index={:.2}ms resolution={:.2}ms aggregate={:.2}ms total={:.2}ms",
+                source_files_analyzed,
+                scan_parse_duration.as_secs_f64() * 1000.0,
+                sort_duration.as_secs_f64() * 1000.0,
+                name_index_duration.as_secs_f64() * 1000.0,
+                resolution_duration.as_secs_f64() * 1000.0,
+                aggregate_duration.as_secs_f64() * 1000.0,
+                total_duration.as_secs_f64() * 1000.0,
+            );
         }
 
         Ok(SemanticIngestionSummary {
@@ -582,14 +655,53 @@ impl SemanticPipeline {
             confirmed_references,
             inferred_references,
             unresolved_references,
+            external_references,
             total_syntax_errors,
             files: processed_files,
             scan_duration,
             parse_duration,
             resolution_duration,
-            total_duration: total_start.elapsed(),
+            total_duration,
         })
     }
+}
+
+/// Collects local symbol names explicitly imported from external bare packages in JS/TS/TSX.
+///
+/// Relative paths (`./`, `../`), root-absolute paths (`/`), and common in-repo alias prefixes
+/// (`@/`, `~/`) are intentionally excluded so only genuine external package imports are tagged.
+fn collect_external_import_names<'a>(
+    lang: tarkik_language::SupportedLanguage,
+    imports: &'a [tarkik_language::ImportInfo],
+) -> std::collections::HashSet<&'a str> {
+    let mut out = std::collections::HashSet::new();
+    if !is_ecmascript_language(lang) {
+        return out;
+    }
+    for imp in imports {
+        let p = imp.module_path.as_str();
+        let is_internal = p.is_empty()
+            || p.starts_with("./")
+            || p.starts_with("../")
+            || p.starts_with('/')
+            || p.starts_with("@/")
+            || p.starts_with("~/")
+            || p == "."
+            || p == "..";
+        if is_internal {
+            continue;
+        }
+        if let Some(ref alias) = imp.alias {
+            out.insert(alias.as_str());
+        }
+        for sym in &imp.imported_symbols {
+            out.insert(sym.as_str());
+        }
+        for (local, _) in &imp.symbol_aliases {
+            out.insert(local.as_str());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -637,5 +749,64 @@ mod tests {
             .expect("freeze v2");
         assert!(cold_v1.is_superseded());
         assert!(cold_dir.join("cold_2.bin").exists());
+    }
+
+    #[test]
+    fn test_external_ref_classification_and_denominator_reconciliation() {
+        let registry = Arc::new(LanguageRegistry::new());
+        if registry
+            .get(tarkik_language::SupportedLanguage::Tsx)
+            .is_none()
+        {
+            return;
+        }
+        let dir = tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+        std::fs::write(
+            dir.path().join("src/Button.tsx"),
+            "export function Button() { return <button />; }\n",
+        )
+        .expect("write Button");
+        std::fs::write(
+            dir.path().join("src/App.tsx"),
+            r#"import React, { useState as useLocalState } from 'react';
+import { createBrowserRouter } from 'react-router-dom';
+import { Button } from './Button';
+
+export function App() {
+    const [count] = useLocalState(0);
+    createBrowserRouter([]);
+    missingLocalHelper();
+    return <div>{React && <Button />}</div>;
+}
+"#,
+        )
+        .expect("write App");
+
+        let pipeline = SemanticPipeline::new(registry);
+        let summary = pipeline.ingest_repository(dir.path()).expect("ingest");
+
+        // External bare-package refs (React, useLocalState, createBrowserRouter) are separated.
+        assert!(
+            summary.external_references >= 3,
+            "expected >= 3 external refs, got {}",
+            summary.external_references
+        );
+        // Exact reconciliation invariants.
+        assert_eq!(
+            summary.internal_applicable_references() + summary.external_references,
+            summary.total_references
+        );
+        assert_eq!(
+            summary.confirmed_references
+                + summary.inferred_references
+                + summary.internal_unresolved_references()
+                + summary.external_references,
+            summary.total_references
+        );
+        // missingLocalHelper remains internally unresolved.
+        assert!(summary.internal_unresolved_references() >= 1);
+        // Removing external bare-package refs raises internal resolution rate above raw rate.
+        assert!(summary.internal_resolution_rate() >= summary.resolution_rate());
     }
 }

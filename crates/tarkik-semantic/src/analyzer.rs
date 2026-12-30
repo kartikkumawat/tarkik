@@ -44,6 +44,8 @@ pub struct SemanticFileSummary {
     pub inferred_references: usize,
     /// Count of unresolved references (external libraries or unknown identifiers).
     pub unresolved_references: usize,
+    /// Subset of `unresolved_references` matching an explicit external bare-package import.
+    pub external_references: usize,
 }
 
 impl SemanticFileSummary {
@@ -327,6 +329,7 @@ impl SemanticAnalyzer {
             confirmed_references: confirmed,
             inferred_references: inferred,
             unresolved_references: unresolved,
+            external_references: 0,
         })
     }
 
