@@ -3216,6 +3216,7 @@ impl ExplorerEngine {
                         confirmed_references: 0,
                         inferred_references: 0,
                         unresolved_references: 0,
+                        external_references: 0,
                     },
                     imports: Default::default(),
                     syntax_errors_count: f.syntax_errors_count,

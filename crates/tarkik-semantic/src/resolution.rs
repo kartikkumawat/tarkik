@@ -985,6 +985,7 @@ mod tests {
         assert_eq!(idx_refs[3].confidence, Confidence::Unresolved);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_test_symbol(
         table: &SymbolTable,
         interner: &StringInterner,

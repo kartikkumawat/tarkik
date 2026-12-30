@@ -710,10 +710,10 @@ impl SemanticPipeline {
 ///
 /// Relative paths (`./`, `../`), root-absolute paths (`/`), and common in-repo alias prefixes
 /// (`@/`, `~/`) are intentionally excluded so only genuine external package imports are tagged.
-fn collect_external_import_names<'a>(
+fn collect_external_import_names(
     lang: tarkik_language::SupportedLanguage,
-    imports: &'a [tarkik_language::ImportInfo],
-) -> std::collections::HashSet<&'a str> {
+    imports: &[tarkik_language::ImportInfo],
+) -> std::collections::HashSet<&str> {
     let mut out = std::collections::HashSet::new();
     if !is_ecmascript_language(lang) {
         return out;
