@@ -543,8 +543,42 @@ impl SemanticPipeline {
         // Sort deterministically by relative path
         let sort_start = Instant::now();
         processed_files.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+        // Load tsconfig/jsconfig aliases once and normalize ECMAScript import specifiers
+        // (named, default, namespace, `#imports`, conditional `exports`, extension sub)
+        // so downstream resolution, graphs, impact, and dead-code all share resolved paths.
+        let js_paths = JsPathAliasConfig::load(repo_root);
+        let has_ecmascript = processed_files
+            .iter()
+            .any(|r| is_ecmascript_language(r.language));
+        if has_ecmascript {
+            let mut known_norm_paths: std::collections::HashMap<String, String> =
+                std::collections::HashMap::with_capacity(processed_files.len());
+            for report in &processed_files {
+                if !report.relative_path.is_empty() {
+                    known_norm_paths.insert(
+                        report.relative_path.replace('\\', "/").to_ascii_lowercase(),
+                        report.relative_path.clone(),
+                    );
+                }
+            }
+            for report in &mut processed_files {
+                if !is_ecmascript_language(report.language) {
+                    continue;
+                }
+                for imp in &mut report.imports {
+                    if let Some(resolved_rel) = js_paths.resolve_module_specifier(
+                        &report.relative_path,
+                        &imp.module_path,
+                        &known_norm_paths,
+                    ) {
+                        imp.module_path = resolved_rel;
+                    }
+                }
+            }
+        }
+
         if !default_exports.is_empty() {
-            let js_paths = JsPathAliasConfig::load(repo_root);
             let mut by_stem: std::collections::HashMap<String, String> =
                 std::collections::HashMap::with_capacity(default_exports.len() * 2);
             for (rel, name) in default_exports {
@@ -571,10 +605,15 @@ impl SemanticPipeline {
                             &report.relative_path,
                             &imp.module_path,
                         )]
-                    } else if !js_paths.is_empty() {
-                        js_paths.resolve_to_stem(&report.relative_path, &imp.module_path)
                     } else {
-                        continue;
+                        let norm = strip_js_extension(&imp.module_path);
+                        let mut stems = vec![norm];
+                        if !js_paths.is_empty() {
+                            stems.extend(
+                                js_paths.resolve_to_stem(&report.relative_path, &imp.module_path),
+                            );
+                        }
+                        stems
                     };
                     if let Some(orig_name) = target_stems.iter().find_map(|s| by_stem.get(s)) {
                         let local = &imp.imported_symbols[0];
