@@ -598,6 +598,39 @@ impl SymbolTable {
         SymbolNameIndex { entries }
     }
 
+    /// Builds a [`SymbolNameIndex`] ordered deterministically by `(name, file_rank, symbol_id)`.
+    ///
+    /// In parallel ingestion pipelines, `FileId` and `SymbolId` are assigned in worker-completion
+    /// order. Passing a rank map derived from sorted relative paths guarantees that
+    /// `candidates_for_name` always returns identical ordering across runs (within a single file,
+    /// `SymbolId` is strictly monotonic).
+    pub fn build_name_index_with_file_ranks(
+        &self,
+        file_ranks: &HashMap<u32, usize>,
+    ) -> SymbolNameIndex {
+        let inner = self.inner.read();
+        let mut entries = Vec::with_capacity(inner.by_id.len());
+        for rec in &inner.records {
+            if !rec.is_deleted() {
+                entries.push(SymbolNameEntry {
+                    name: rec.name,
+                    file_id: rec.file_id(),
+                    scope_id: rec.scope_id(),
+                    symbol_id: rec.symbol_id(),
+                    qualified_name: rec.qualified_name_id(),
+                });
+            }
+        }
+        entries.sort_unstable_by_key(|e| {
+            let rank = file_ranks
+                .get(&e.file_id.as_u32())
+                .copied()
+                .unwrap_or(usize::MAX);
+            (e.name, rank, e.symbol_id.as_u64())
+        });
+        SymbolNameIndex { entries }
+    }
+
     /// Iterates over all live registered symbol records under a single read lock.
     pub fn for_each_record<F>(&self, mut f: F)
     where

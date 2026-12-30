@@ -71,7 +71,8 @@ Benchmarked apples-to-apples using `scripts/bench_repos.py` with official signed
 | `nextjs` | candidate | — | 140,151 (+38.7%) | 46,538 (+42.6%) | 406,193 | 592,882 (+48.5%) | 23.64% (-1.65 pp) | 31.49% (-1.98 pp) |
 
 ### Follow-Ups Surfaced During Verification
-- [ ] **`run_audit` dead-code/semantic pass dominates Go audit latency:** `engine.rs` itself was only ~5.5s on `go` baseline; ~55s of `audit_no_tests` is spent in `compute_audit_dead_code_and_guardrails` (now covering +92.7k new Go `var_spec` symbols).
-- [ ] **Pre-existing `dead_code` JSON non-determinism on `tokio`:** `engine.rs` optimization findings matched identically across runs, while `dead_code` output differed (`1,119,621` vs `1,118,257` bytes).
-- [ ] **`tarkik lang list` version-mismatch UX:** on `0.3.7`, `lang list` reported `v0.3.6` dynamic grammars as `active` even though `dynamic.rs`/`installer.rs` fail closed when `manifests/v0.3.7/` is missing.
+- [x] **`run_audit` dead-code/semantic pass latency:** Parallelized `inspect_file_exemptions` in `dead_code.rs` via `rayon::par_iter()` (`48e622a`). `engine.rs` dropped **5,525.18 ms → 1,386.76 ms** (**4.0× faster**) and total `go` `audit --no-tests` wall time dropped **61.51 s → 40.78 s** (**-33.7%**). Remaining ~39s is inside `SemanticPipeline::ingest_repository` (~22s) and graph/dead-code analysis over `441,287` Go symbols.
+- [x] **`dead_code` JSON non-determinism on `tokio`:** Added `SymbolTable::build_name_index_with_file_ranks` and passed sorted relative-path file ranks from `SemanticPipeline::ingest_repository` so duplicate-name candidate ordering no longer depends on parallel worker completion order. Verified `3/3` identical `tokio` `dead_code` JSON runs (`live=10229 sccs=10177 findings=1239 exempted=1710`, `all_equal: True`).
+- [x] **`tarkik lang list` version-mismatch UX:** Updated `run_lang_list` (`48e622a`) to check both `ver == version_dir` and signed manifest presence (`SHA256SUMS.txt` + `.sig`), reporting `outdated (<ver>)` or `unverified` instead of falsely displaying `active`.
+
 

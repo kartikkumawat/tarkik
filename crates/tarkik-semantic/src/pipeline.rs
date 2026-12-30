@@ -503,7 +503,14 @@ impl SemanticPipeline {
 
         // Phase 3.2: Parallel Cross-File Reference Resolution using ephemeral sorted name index
         let res_start = Instant::now();
-        let name_index = self.symbol_table.build_name_index();
+        let file_ranks: std::collections::HashMap<u32, usize> = processed_files
+            .iter()
+            .enumerate()
+            .map(|(rank, report)| (report.semantic.file_id.as_u32(), rank))
+            .collect();
+        let name_index = self
+            .symbol_table
+            .build_name_index_with_file_ranks(&file_ranks);
         let resolver = ReferenceResolver::with_index(&self.symbol_table, &name_index);
         let interner = &self.interner;
 
