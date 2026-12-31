@@ -1,0 +1,167 @@
+# Machine-Readable Language-Agnostic Conformance Test Manifest
+# Drives automated construct x language coverage checks and report generation.
+# Zero hardcoded language lists: harness cross-checks against capability/languages.toml,
+# capability/constructs.toml, and capability/construct_support.toml.
+schema_version = 1
+
+# --- Grammar & Parser Contract (executed dynamically across all active languages) ---
+[[cases]]
+id = "LNG-001"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "syntax"
+description = "Valid minimal source parses cleanly without panicking"
+assertions = ["parse_ok", "no_panic"]
+
+[[cases]]
+id = "LNG-002"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "syntax"
+description = "Empty source returns valid empty AST with zero declarations"
+assertions = ["parse_ok", "zero_declarations"]
+
+[[cases]]
+id = "LNG-003"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "syntax"
+description = "Comment-only source produces zero false declarations"
+assertions = ["zero_declarations"]
+
+[[cases]]
+id = "LNG-012"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "determinism"
+description = "LF and CRLF line endings yield identical declaration counts"
+assertions = ["lf_crlf_equivalent"]
+
+[[cases]]
+id = "LNG-013"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "recovery"
+description = "Malformed syntax recovers gracefully without panicking"
+assertions = ["no_panic"]
+
+[[cases]]
+id = "LNG-014"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "recovery"
+description = "Truncated source recovers gracefully without panicking"
+assertions = ["no_panic"]
+
+[[cases]]
+id = "LNG-022"
+construct = "adv.modules_imports_exports"
+language = "all"
+profile = "determinism"
+description = "Repeated parsing of identical source yields deterministic output"
+assertions = ["deterministic_declarations"]
+
+# --- Verified Construct-Specific Cases ---
+[[cases]]
+id = "LOP-001-RUST-001"
+construct = "loop.for_foreach_range"
+language = "rust"
+profile = "control_flow"
+test_ref = "construct_baseline_matrix::baseline_rust_and_python_cfg_dfg_and_scopes"
+assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+
+[[cases]]
+id = "LOP-001-PYTHON-001"
+construct = "loop.for_foreach_range"
+language = "python"
+profile = "control_flow"
+test_ref = "construct_baseline_matrix::baseline_rust_and_python_cfg_dfg_and_scopes"
+assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+
+[[cases]]
+id = "LOP-001-JS-001"
+construct = "loop.for_foreach_range"
+language = "javascript"
+profile = "control_flow"
+test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
+assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+
+[[cases]]
+id = "LOP-001-TS-001"
+construct = "loop.for_foreach_range"
+language = "typescript"
+profile = "control_flow"
+test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
+assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+
+[[cases]]
+id = "LOP-001-TSX-001"
+construct = "loop.for_foreach_range"
+language = "tsx"
+profile = "control_flow"
+test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
+assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+
+[[cases]]
+id = "LOP-001-GO-001"
+construct = "loop.for_foreach_range"
+language = "go"
+profile = "control_flow"
+test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
+assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+
+[[cases]]
+id = "ERR-003-JS-001"
+construct = "err.try_catch_finally"
+language = "javascript"
+profile = "control_flow"
+test_ref = "cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"
+assertions = ["exception_handler", "finally_block", "exception_raise_edge", "exception_finally_edge", "async_suspend"]
+
+[[cases]]
+id = "ERR-003-TS-001"
+construct = "err.try_catch_finally"
+language = "typescript"
+profile = "control_flow"
+test_ref = "cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"
+assertions = ["exception_handler", "finally_block", "exception_raise_edge", "exception_finally_edge", "async_suspend"]
+
+[[cases]]
+id = "OOP-014-PY-001"
+construct = "oop.inheritance"
+language = "python"
+profile = "semantic"
+test_ref = "oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"
+assertions = ["extends_base", "extends_mixin", "ignores_metaclass_kwarg"]
+
+[[cases]]
+id = "OOP-017-RS-001"
+construct = "oop.interface_trait_impl"
+language = "rust"
+profile = "semantic"
+test_ref = "oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"
+assertions = ["implements_trait", "ignores_inherent_impl"]
+
+[[cases]]
+id = "OOP-018-GO-001"
+construct = "oop.composition_embedding"
+language = "go"
+profile = "semantic"
+test_ref = "oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"
+assertions = ["embeds_value_field", "embeds_pointer_field", "ignores_named_field"]
+
+[[cases]]
+id = "DFG-020-PY-001"
+construct = "sec.sql_injection"
+language = "python"
+profile = "data_flow"
+test_ref = "taint::tests::test_multi_hop_taint_propagation_and_sanitizer_barrier"
+assertions = ["multi_hop_flow", "sanitizer_blocks_flow", "untainted_arg_clean"]
+
+[[cases]]
+id = "SEC-001-ALL-001"
+construct = "sec.sql_injection"
+language = "all"
+profile = "security"
+test_ref = "security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"
+assertions = ["positive_finding", "negative_parameterized_clean"]
