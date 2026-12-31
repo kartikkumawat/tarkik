@@ -160,41 +160,24 @@ pub struct SupportFile {
     pub support: Vec<SupportCell>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ConstructEntry {
     pub id: String,
     pub domain: String,
     pub name: String,
     pub engine_module: String,
-    #[serde(default)]
     pub applicable_languages: Vec<String>,
-    pub required_verification: VerificationStatus,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConstructsFile {
-    pub schema_version: u32,
-    pub constructs: Vec<ConstructEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ConstructSupportCell {
     pub construct: String,
     pub language: String,
     pub implementation: ImplementationStatus,
     pub verification: VerificationStatus,
-    #[serde(default)]
     pub test_ids: Vec<String>,
-    #[serde(default)]
     pub last_verified_commit: Option<String>,
-    #[serde(default)]
     pub limitations: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConstructSupportFile {
-    pub schema_version: u32,
-    pub construct_support: Vec<ConstructSupportCell>,
 }
 
 #[derive(Debug, Clone)]
@@ -242,25 +225,111 @@ fn load_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
         .with_context(|| format!("Failed to parse TOML in capability file {}", path.display()))
 }
 
-/// Loads all four canonical registry files from `<repo_root>/capability/`.
+fn parse_impl_status(s: &str) -> Result<ImplementationStatus> {
+    match s {
+        "supported" => Ok(ImplementationStatus::Supported),
+        "partial" => Ok(ImplementationStatus::Partial),
+        "planned" => Ok(ImplementationStatus::Planned),
+        "missing" => Ok(ImplementationStatus::Missing),
+        "unsupported" => Ok(ImplementationStatus::Unsupported),
+        "not_applicable" => Ok(ImplementationStatus::NotApplicable),
+        other => bail!("Invalid implementation status '{other}'"),
+    }
+}
+
+fn parse_verif_status(s: &str) -> Result<VerificationStatus> {
+    match s {
+        "not_tested" => Ok(VerificationStatus::NotTested),
+        "unit_verified" => Ok(VerificationStatus::UnitVerified),
+        "integration_verified" => Ok(VerificationStatus::IntegrationVerified),
+        "e2e_verified" => Ok(VerificationStatus::E2eVerified),
+        "real_project_verified" => Ok(VerificationStatus::RealProjectVerified),
+        "failed" => Ok(VerificationStatus::Failed),
+        "stale" => Ok(VerificationStatus::Stale),
+        other => bail!("Invalid verification status '{other}'"),
+    }
+}
+
+fn req_str(tbl: &toml::map::Map<String, toml::Value>, key: &str) -> Result<String> {
+    tbl.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .with_context(|| format!("Missing or non-string field '{key}'"))
+}
+
+fn opt_str_vec(tbl: &toml::map::Map<String, toml::Value>, key: &str) -> Vec<String> {
+    tbl.get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn load_constructs(path: &Path) -> Result<Vec<ConstructEntry>> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let val: toml::Value = load_toml(path)?;
+    let Some(items) = val.get("constructs").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    items
+        .iter()
+        .map(|item| {
+            let t = item.as_table().context("construct entry must be a table")?;
+            Ok(ConstructEntry {
+                id: req_str(t, "id")?,
+                domain: req_str(t, "domain")?,
+                name: req_str(t, "name")?,
+                engine_module: req_str(t, "engine_module")?,
+                applicable_languages: opt_str_vec(t, "applicable_languages"),
+            })
+        })
+        .collect()
+}
+
+fn load_construct_support(path: &Path) -> Result<Vec<ConstructSupportCell>> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let val: toml::Value = load_toml(path)?;
+    let Some(items) = val.get("construct_support").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    items
+        .iter()
+        .map(|item| {
+            let t = item
+                .as_table()
+                .context("construct_support entry must be a table")?;
+            Ok(ConstructSupportCell {
+                construct: req_str(t, "construct")?,
+                language: req_str(t, "language")?,
+                implementation: parse_impl_status(&req_str(t, "implementation")?)?,
+                verification: parse_verif_status(&req_str(t, "verification")?)?,
+                test_ids: opt_str_vec(t, "test_ids"),
+                last_verified_commit: t
+                    .get("last_verified_commit")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                limitations: opt_str_vec(t, "limitations"),
+            })
+        })
+        .collect()
+}
+
+/// Loads all canonical registry files from `<repo_root>/capability/`.
 pub fn load_registry(repo_root: &Path) -> Result<CapabilityRegistry> {
     let dir = repo_root.join("capability");
     let features: FeaturesFile = load_toml(&dir.join("features.toml"))?;
     let languages: LanguagesFile = load_toml(&dir.join("languages.toml"))?;
     let extensions: ExtensionsFile = load_toml(&dir.join("extensions.toml"))?;
     let support: SupportFile = load_toml(&dir.join("support.toml"))?;
-    let constructs_path = dir.join("constructs.toml");
-    let constructs = if constructs_path.is_file() {
-        load_toml::<ConstructsFile>(&constructs_path)?.constructs
-    } else {
-        Vec::new()
-    };
-    let construct_support_path = dir.join("construct_support.toml");
-    let construct_support = if construct_support_path.is_file() {
-        load_toml::<ConstructSupportFile>(&construct_support_path)?.construct_support
-    } else {
-        Vec::new()
-    };
+    let constructs = load_constructs(&dir.join("constructs.toml"))?;
+    let construct_support = load_construct_support(&dir.join("construct_support.toml"))?;
     Ok(CapabilityRegistry {
         features: features.features,
         languages: languages.languages,
@@ -961,11 +1030,39 @@ pub fn run_capability_command(
         }
         "constructs" => {
             if json_mode {
+                let cs: Vec<_> = reg
+                    .constructs
+                    .iter()
+                    .map(|c| {
+                        serde_json::json!({
+                            "id": c.id,
+                            "domain": c.domain,
+                            "name": c.name,
+                            "engine_module": c.engine_module,
+                            "applicable_languages": c.applicable_languages,
+                        })
+                    })
+                    .collect();
+                let cells: Vec<_> = reg
+                    .construct_support
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "construct": s.construct,
+                            "language": s.language,
+                            "implementation": s.implementation.as_str(),
+                            "verification": s.verification.as_str(),
+                            "test_ids": s.test_ids,
+                            "last_verified_commit": s.last_verified_commit,
+                            "limitations": s.limitations,
+                        })
+                    })
+                    .collect();
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
-                        "constructs": reg.constructs,
-                        "construct_support": reg.construct_support,
+                        "constructs": cs,
+                        "construct_support": cells,
                     }))?
                 );
             } else {
