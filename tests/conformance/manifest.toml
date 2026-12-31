@@ -1,242 +1,230 @@
-# Machine-Readable Language-Agnostic Conformance Test Manifest
-# Drives automated construct x language coverage checks and report generation.
-# Zero hardcoded language lists: harness cross-checks against capability/languages.toml,
-# capability/constructs.toml, and capability/construct_support.toml.
+# Executable Language-Agnostic Conformance Test Manifest (P0, issue #30).
+# Every case with `source` (or safe repo-relative `fixture`) is ACTUALLY EXECUTED by
+# `conformance_harness.rs` and every assertion is evaluated against Tarkik's real engines.
 schema_version = 1
 
-# --- Grammar & Parser Contract (executed dynamically across all active languages) ---
+# --- Declarations & Functions (ParserPool) ---
 [[cases]]
-id = "LNG-001"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "syntax"
-description = "Valid minimal source parses cleanly without panicking"
-assertions = ["parse_ok", "no_panic"]
+id = "FUN-001-RUST-001"
+construct = "fn.declaration_method"
+language = "rust"
+profile = "declaration"
+source = "pub async fn fetch_user() -> i32 { 1 }\n"
+assertions = [{ kind = "declaration_present", expected = "fetch_user" }]
 
 [[cases]]
-id = "LNG-002"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "syntax"
-description = "Empty source returns valid empty AST with zero declarations"
-assertions = ["parse_ok", "zero_declarations"]
+id = "FUN-001-PYTHON-001"
+construct = "fn.declaration_method"
+language = "python"
+profile = "declaration"
+source = "async def fetch_user():\n    return 1\n"
+assertions = [{ kind = "declaration_present", expected = "fetch_user" }]
 
 [[cases]]
-id = "LNG-003"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "syntax"
-description = "Comment-only source produces zero false declarations"
-assertions = ["zero_declarations"]
+id = "FUN-001-JS-001"
+construct = "fn.declaration_method"
+language = "javascript"
+profile = "declaration"
+source = "export const fetchUser = () => 1;\n"
+assertions = [{ kind = "declaration_present", expected = "fetchUser" }]
 
 [[cases]]
-id = "LNG-012"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "determinism"
-description = "LF and CRLF line endings yield identical declaration counts"
-assertions = ["lf_crlf_equivalent"]
+id = "FUN-001-TS-001"
+construct = "fn.declaration_method"
+language = "typescript"
+profile = "declaration"
+source = "export const fetchUser = (): number => 1;\n"
+assertions = [{ kind = "declaration_present", expected = "fetchUser" }]
 
 [[cases]]
-id = "LNG-013"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "recovery"
-description = "Malformed syntax recovers gracefully without panicking"
-assertions = ["no_panic"]
+id = "FUN-001-TSX-001"
+construct = "adv.jsx_components"
+language = "tsx"
+profile = "declaration"
+source = "export const UserCard = () => <div />;\n"
+assertions = [{ kind = "declaration_present", expected = "UserCard" }]
 
 [[cases]]
-id = "LNG-014"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "recovery"
-description = "Truncated source recovers gracefully without panicking"
-assertions = ["no_panic"]
+id = "FUN-001-GO-001"
+construct = "fn.declaration_method"
+language = "go"
+profile = "declaration"
+source = "package app\nfunc FetchUser() int { return 1 }\n"
+assertions = [{ kind = "declaration_present", expected = "FetchUser" }]
 
-[[cases]]
-id = "LNG-022"
-construct = "adv.modules_imports_exports"
-language = "all"
-profile = "determinism"
-description = "Repeated parsing of identical source yields deterministic output"
-assertions = ["deterministic_declarations"]
-
-# --- Verified Construct-Specific Cases ---
+# --- Loops & Control Flow (CFG) ---
 [[cases]]
 id = "LOP-001-RUST-001"
 construct = "loop.for_foreach_range"
 language = "rust"
 profile = "control_flow"
-test_ref = "construct_baseline_matrix::baseline_rust_and_python_cfg_dfg_and_scopes"
-assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+source = "pub fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { if *x < 0 { continue; } if s > 5 { break; } s += x; } s }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_branch", expected = "1" },
+]
 
 [[cases]]
 id = "LOP-001-PYTHON-001"
 construct = "loop.for_foreach_range"
 language = "python"
 profile = "control_flow"
-test_ref = "construct_baseline_matrix::baseline_rust_and_python_cfg_dfg_and_scopes"
-assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+source = "def f(xs):\n    s = 0\n    for x in xs:\n        if x < 0:\n            continue\n        s = s + x\n    return s\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_branch", expected = "1" },
+]
 
 [[cases]]
 id = "LOP-001-JS-001"
 construct = "loop.for_foreach_range"
 language = "javascript"
 profile = "control_flow"
-test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
-assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+source = "export function f(xs) { let s = 0; for (const x of xs) { if (x < 0) { return -1; } s += x; } return s; }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_early_return", expected = "1" },
+]
 
 [[cases]]
 id = "LOP-001-TS-001"
 construct = "loop.for_foreach_range"
 language = "typescript"
 profile = "control_flow"
-test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
-assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
-
-[[cases]]
-id = "LOP-001-TSX-001"
-construct = "loop.for_foreach_range"
-language = "tsx"
-profile = "control_flow"
-test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
-assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+source = "export function f(xs: number[]): number { let s = 0; for (const x of xs) { if (x < 0) { return -1; } s += x; } return s; }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_early_return", expected = "1" },
+]
 
 [[cases]]
 id = "LOP-001-GO-001"
 construct = "loop.for_foreach_range"
 language = "go"
 profile = "control_flow"
-test_ref = "construct_baseline_matrix::baseline_js_ts_tsx_go_cfg_dfg_and_scopes"
-assertions = ["loop_header_gte_2", "branch_present", "break_edge", "continue_edge", "return_node"]
+source = "package app\nfunc f(xs []int) int { s := 0; for _, x := range xs { if x < 0 { return -1 }; s += x }; return s }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_early_return", expected = "1" },
+]
 
+# --- Exception Flow & Async Iteration (CFG) ---
 [[cases]]
 id = "ERR-003-JS-001"
 construct = "err.try_catch_finally"
 language = "javascript"
 profile = "control_flow"
-test_ref = "cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"
-assertions = ["exception_handler", "finally_block", "exception_raise_edge", "exception_finally_edge", "async_suspend"]
+source = "export async function s(src) { try { for await (const x of src) { if (!x) throw new Error(); } } catch (e) {} finally { done(); } }\n"
+assertions = [
+  { kind = "cfg_exception_handler", expected = "1" },
+  { kind = "cfg_finally_block", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
 
 [[cases]]
 id = "ERR-003-TS-001"
 construct = "err.try_catch_finally"
 language = "typescript"
 profile = "control_flow"
-test_ref = "cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"
-assertions = ["exception_handler", "finally_block", "exception_raise_edge", "exception_finally_edge", "async_suspend"]
+source = "export async function s(src: any) { try { for await (const x of src) { if (!x) throw new Error(); } } catch (e) {} finally { done(); } }\n"
+assertions = [
+  { kind = "cfg_exception_handler", expected = "1" },
+  { kind = "cfg_finally_block", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
 
 [[cases]]
-id = "OOP-014-PY-001"
-construct = "oop.inheritance"
+id = "ERR-003-PYTHON-001"
+construct = "err.try_catch_finally"
 language = "python"
-profile = "semantic"
-test_ref = "oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"
-assertions = ["extends_base", "extends_mixin", "ignores_metaclass_kwarg"]
+profile = "control_flow"
+source = "def s():\n    try:\n        work()\n    except Exception:\n        fail()\n    finally:\n        done()\n"
+assertions = [
+  { kind = "cfg_exception_handler", expected = "1" },
+  { kind = "cfg_finally_block", expected = "1" },
+]
+
+# --- Data Flow: Reassignment, Unused & Closure Capture (DFG) ---
+[[cases]]
+id = "DFG-003-RUST-001"
+construct = "decl.reassignment"
+language = "rust"
+profile = "data_flow"
+source = "pub fn r() -> i32 { let mut v = 1; let a = v; v = 2; let b = v; a + b }\n"
+assertions = [
+  { kind = "dfg_binding_present", expected = "v" },
+  { kind = "dfg_reassigned", expected = "v" },
+]
 
 [[cases]]
-id = "OOP-017-RS-001"
+id = "DFG-003-PYTHON-001"
+construct = "decl.reassignment"
+language = "python"
+profile = "data_flow"
+source = "def r():\n    v = 1\n    a = v\n    v = 2\n    b = v\n    return a + b\n"
+assertions = [
+  { kind = "dfg_binding_present", expected = "v" },
+  { kind = "dfg_reassigned", expected = "v" },
+]
+
+[[cases]]
+id = "DEC-023-RUST-001"
+construct = "decl.unused_uninitialized"
+language = "rust"
+profile = "data_flow"
+source = "pub fn u() -> i32 { let _skip = 1; let dead = 2; let ok = 3; ok }\n"
+assertions = [{ kind = "dfg_unused_contains", expected = "dead" }]
+
+[[cases]]
+id = "SCP-009-GO-001"
+construct = "scope.closure_capture"
+language = "go"
+profile = "scope"
+source = "package app\nfunc c(factor int) func(int) int { return func(x int) int { return x * factor } }\n"
+assertions = [{ kind = "dfg_captured_escapes", expected = "factor" }]
+
+# --- OOP Relationships ---
+[[cases]]
+id = "OOP-017-RUST-001"
 construct = "oop.interface_trait_impl"
 language = "rust"
 profile = "semantic"
-test_ref = "oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"
-assertions = ["implements_trait", "ignores_inherent_impl"]
+source = "trait Handler {}\nstruct Svc;\nimpl Handler for Svc {}\n"
+assertions = [{ kind = "oop_relation", expected = "implements:Svc->Handler" }]
+
+[[cases]]
+id = "OOP-014-PYTHON-001"
+construct = "oop.inheritance"
+language = "python"
+profile = "semantic"
+source = "class Base: pass\nclass Sub(Base): pass\n"
+assertions = [{ kind = "oop_relation", expected = "extends:Sub->Base" }]
+
+[[cases]]
+id = "OOP-014-JS-001"
+construct = "oop.inheritance"
+language = "javascript"
+profile = "semantic"
+source = "class Sub extends Base {}\n"
+assertions = [{ kind = "oop_relation", expected = "extends:Sub->Base" }]
+
+[[cases]]
+id = "OOP-016-TS-001"
+construct = "oop.interface_trait_impl"
+language = "typescript"
+profile = "semantic"
+source = "interface Log {}\nclass Svc implements Log {}\n"
+assertions = [{ kind = "oop_relation", expected = "implements:Svc->Log" }]
 
 [[cases]]
 id = "OOP-018-GO-001"
 construct = "oop.composition_embedding"
 language = "go"
 profile = "semantic"
-test_ref = "oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"
-assertions = ["embeds_value_field", "embeds_pointer_field", "ignores_named_field"]
-
-[[cases]]
-id = "DFG-020-PY-001"
-construct = "sec.sql_injection"
-language = "python"
-profile = "data_flow"
-test_ref = "taint::tests::test_multi_hop_taint_propagation_and_sanitizer_barrier"
-assertions = ["multi_hop_flow", "sanitizer_blocks_flow", "untainted_arg_clean"]
-
-[[cases]]
-id = "SEC-001-ALL-001"
-construct = "sec.sql_injection"
-language = "all"
-profile = "security"
-test_ref = "security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"
-assertions = ["positive_finding", "negative_parameterized_clean"]
-
-# --- Real 6-Language DFG Reassignment, Branch & Taint Cases ---
-[[cases]]
-id = "DFG-003-ALL-001"
-construct = "decl.reassignment"
-language = "all"
-profile = "data_flow"
-test_ref = "conformance_dfg_and_decls::conformance_dfg_reassignment_branch_and_taint"
-assertions = ["reassigned_lines_non_empty", "two_uses_across_reassignment", "result_and_final_bound"]
-
-[[cases]]
-id = "DFG-011-ALL-001"
-construct = "cf.if_else_nested"
-language = "all"
-profile = "data_flow"
-test_ref = "conformance_dfg_and_decls::conformance_dfg_reassignment_branch_and_taint"
-assertions = ["zero_false_dead_overwrite_on_branch_override"]
-
-[[cases]]
-id = "DFG-020-ALL-001"
-construct = "decl.variables"
-language = "all"
-profile = "data_flow"
-test_ref = "conformance_dfg_and_decls::conformance_dfg_reassignment_branch_and_taint"
-assertions = ["taint_flow_propagates", "sanitizer_blocks_flow"]
-
-# --- Real 6-Language Unused Bindings, Closure Capture & Declarations ---
-[[cases]]
-id = "DEC-023-ALL-001"
-construct = "decl.unused_uninitialized"
-language = "all"
-profile = "data_flow"
-test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
-assertions = ["unused_local_detected", "underscore_discard_suppressed", "used_local_clean"]
-
-[[cases]]
-id = "SCP-009-ALL-001"
-construct = "scope.closure_capture"
-language = "all"
-profile = "scope"
-test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
-assertions = ["captured_binding_marks_escapes_or_returned"]
-
-[[cases]]
-id = "FUN-004-ALL-001"
-construct = "fn.arrow_lambda_anonymous"
-language = "all"
-profile = "declaration"
-test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
-assertions = ["arrow_and_class_declarations_extracted"]
-
-# --- Real 6-Language While/Do-While, Guard Return, Nested If & Switch/Match ---
-[[cases]]
-id = "LOP-002-ALL-001"
-construct = "loop.while_dowhile"
-language = "all"
-profile = "control_flow"
-test_ref = "conformance_loops_and_control_flow::conformance_while_guard_and_branches"
-assertions = ["loop_header", "loop_back_edge", "do_while_supported_ecmascript"]
-
-[[cases]]
-id = "CFG-012-ALL-001"
-construct = "cf.guard_early_return"
-language = "all"
-profile = "control_flow"
-test_ref = "conformance_loops_and_control_flow::conformance_while_guard_and_branches"
-assertions = ["early_return_edge"]
-
-[[cases]]
-id = "CFG-005-ALL-001"
-construct = "cf.switch_match_pattern"
-language = "all"
-profile = "control_flow"
-test_ref = "conformance_loops_and_control_flow::conformance_while_guard_and_branches"
-assertions = ["nested_branch_nodes", "true_and_false_branch_edges"]
+source = "package app\ntype Svc struct { BaseLogger }\n"
+assertions = [{ kind = "oop_relation", expected = "embeds:Svc->BaseLogger" }]
