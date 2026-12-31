@@ -105,6 +105,8 @@ struct ConformanceReport {
     extensions_checked: usize,
     total_applicable_pairs: usize,
     test_inventory_covered_pairs: usize,
+    required_suite_ids: usize,
+    required_suite_missing: Vec<String>,
     per_language: Vec<LanguageGapSummary>,
     executions: Vec<CaseExecutionRecord>,
 }
@@ -593,6 +595,39 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         }
     }
 
+    // 3b. Enforce mandatory [[required_test_suites]] IDs exist and passed.
+    let mut required_suite_ids = 0usize;
+    let mut required_suite_missing = Vec::new();
+    let passed_ids: BTreeSet<&str> = executions
+        .iter()
+        .filter(|e| e.status == "passed")
+        .map(|e| e.id.as_str())
+        .collect();
+    if let Some(suites) = manifest_toml
+        .get("required_test_suites")
+        .and_then(|v| v.as_array())
+    {
+        for suite in suites {
+            let s_construct = suite["construct"].as_str().expect("suite construct");
+            assert!(
+                construct_ids.contains(s_construct),
+                "required_test_suites references unknown construct '{s_construct}'"
+            );
+            for req in suite["required_test_ids"]
+                .as_array()
+                .expect("required_test_ids")
+            {
+                let rid = req.as_str().expect("required test id");
+                required_suite_ids += 1;
+                if !seen_case_ids.contains(rid) {
+                    required_suite_missing.push(format!("{rid} (missing from manifest)"));
+                } else if cfg!(feature = "bundled-extra-langs") && !passed_ids.contains(rid) {
+                    required_suite_missing.push(format!("{rid} (not passed)"));
+                }
+            }
+        }
+    }
+
     // 4. Compute Languages x Constructs gap summary strictly (no stale/unknown counted as verified).
     let mut support_map: BTreeMap<(&str, &str), (&str, &str)> = BTreeMap::new();
     for s in support_toml["construct_support"]
@@ -661,6 +696,8 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         extensions_checked,
         total_applicable_pairs,
         test_inventory_covered_pairs,
+        required_suite_ids,
+        required_suite_missing: required_suite_missing.clone(),
         per_language,
         executions,
     };
@@ -726,6 +763,11 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         failures.is_empty(),
         "conformance manifest failures:\n{}",
         failures.join("\n")
+    );
+    assert!(
+        required_suite_missing.is_empty(),
+        "required_test_suites missing/unpassed IDs:\n{}",
+        required_suite_missing.join("\n")
     );
 }
 

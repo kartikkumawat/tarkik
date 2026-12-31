@@ -146,11 +146,19 @@ applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go
 required_verification = "unit_verified"
 
 [[constructs]]
-id = "loop.while_dowhile"
+id = "loop.while"
 domain = "loops"
-name = "While, Do-While & Infinite Loops"
+name = "While Loops"
 engine_module = "crates/tarkik-parser/src/cfg.rs"
 applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.do_while"
+domain = "loops"
+name = "Do-While Post-Condition Loops"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["javascript", "typescript", "tsx"]
 required_verification = "unit_verified"
 
 [[constructs]]
@@ -178,11 +186,19 @@ applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go
 required_verification = "unit_verified"
 
 [[constructs]]
-id = "loop.async_generator"
+id = "loop.async_iteration"
 domain = "loops"
-name = "Async Iteration & Generator Yield"
+name = "Async Iteration (for await / async for)"
 engine_module = "crates/tarkik-parser/src/cfg.rs"
 applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.generator_iteration"
+domain = "loops"
+name = "Generator Yield Iteration"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx"]
 required_verification = "unit_verified"
 
 [[constructs]]

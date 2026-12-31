@@ -62,7 +62,7 @@ assertions = [{ kind = "declaration_present", expected = "FetchUser" }]
 
 # --- Loops & Control Flow (CFG) ---
 [[cases]]
-id = "LOP-001-RUST-001"
+id = "LOOP-001-RUST-001"
 construct = "loop.for_foreach_range"
 language = "rust"
 profile = "control_flow"
@@ -74,7 +74,7 @@ assertions = [
 ]
 
 [[cases]]
-id = "LOP-001-PYTHON-001"
+id = "LOOP-001-PYTHON-001"
 construct = "loop.for_foreach_range"
 language = "python"
 profile = "control_flow"
@@ -86,7 +86,7 @@ assertions = [
 ]
 
 [[cases]]
-id = "LOP-001-JS-001"
+id = "LOOP-001-JS-001"
 construct = "loop.for_foreach_range"
 language = "javascript"
 profile = "control_flow"
@@ -98,7 +98,7 @@ assertions = [
 ]
 
 [[cases]]
-id = "LOP-001-TS-001"
+id = "LOOP-001-TS-001"
 construct = "loop.for_foreach_range"
 language = "typescript"
 profile = "control_flow"
@@ -110,7 +110,7 @@ assertions = [
 ]
 
 [[cases]]
-id = "LOP-001-GO-001"
+id = "LOOP-001-GO-001"
 construct = "loop.for_foreach_range"
 language = "go"
 profile = "control_flow"
@@ -242,7 +242,7 @@ assertions = [{ kind = "oop_relation", expected = "embeds:Svc->BaseLogger" }]
 # --- Expanded Loop Conformance Suite (LOOP-* across all 6 executable languages) ---
 [[cases]]
 id = "LOOP-007-RUST-001"
-construct = "loop.while_dowhile"
+construct = "loop.while"
 language = "rust"
 profile = "control_flow"
 source = "pub fn w(mut n: i32) -> i32 { while n > 0 { n -= 1; } n }\n"
@@ -255,7 +255,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-007-PYTHON-001"
-construct = "loop.while_dowhile"
+construct = "loop.while"
 language = "python"
 profile = "control_flow"
 source = "def w(n):\n    while n > 0:\n        n = n - 1\n    return n\n"
@@ -268,7 +268,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-008-JS-001"
-construct = "loop.while_dowhile"
+construct = "loop.do_while"
 language = "javascript"
 profile = "control_flow"
 source = "export function d(n) { do { n = n - 1; } while (n > 0); return n; }\n"
@@ -280,7 +280,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-008-TS-001"
-construct = "loop.while_dowhile"
+construct = "loop.do_while"
 language = "typescript"
 profile = "control_flow"
 source = "export function d(n: number): number { do { n = n - 1; } while (n > 0); return n; }\n"
@@ -292,7 +292,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-008-TSX-001"
-construct = "loop.while_dowhile"
+construct = "loop.do_while"
 language = "tsx"
 profile = "control_flow"
 source = "export function d(n: number): number { do { n = n - 1; } while (n > 0); return n; }\n"
@@ -401,7 +401,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-019-JS-001"
-construct = "loop.async_generator"
+construct = "loop.async_iteration"
 language = "javascript"
 profile = "control_flow"
 source = "export async function stream(src) { for await (const item of src) { handle(item); } }\n"
@@ -412,7 +412,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-019-TS-001"
-construct = "loop.async_generator"
+construct = "loop.async_iteration"
 language = "typescript"
 profile = "control_flow"
 source = "export async function stream(src: AsyncIterable<number>) { for await (const item of src) { handle(item); } }\n"
@@ -423,7 +423,7 @@ assertions = [
 
 [[cases]]
 id = "LOOP-019-TSX-001"
-construct = "loop.async_generator"
+construct = "loop.async_iteration"
 language = "tsx"
 profile = "control_flow"
 source = "export async function stream(src: AsyncIterable<number>) { for await (const item of src) { handle(item); } }\n"
@@ -431,3 +431,27 @@ assertions = [
   { kind = "cfg_loop_header", expected = "1" },
   { kind = "cfg_async_suspend", expected = "1" },
 ]
+
+# --- Mandatory Required Test Suites (CI fails if any ID is missing or unexecuted) ---
+[[required_test_suites]]
+construct = "loop.nested"
+required_test_ids = [
+  "LOOP-010-RUST-001",
+  "LOOP-010-PYTHON-001",
+  "LOOP-010-JS-001",
+  "LOOP-010-TS-001",
+  "LOOP-010-TSX-001",
+  "LOOP-010-GO-001",
+]
+
+[[required_test_suites]]
+construct = "loop.do_while"
+required_test_ids = ["LOOP-008-JS-001", "LOOP-008-TS-001", "LOOP-008-TSX-001"]
+
+[[required_test_suites]]
+construct = "loop.async_iteration"
+required_test_ids = ["LOOP-019-JS-001", "LOOP-019-TS-001", "LOOP-019-TSX-001"]
+
+[[required_test_suites]]
+construct = "decl.reassignment"
+required_test_ids = ["DFG-003-RUST-001", "DFG-003-PYTHON-001"]
