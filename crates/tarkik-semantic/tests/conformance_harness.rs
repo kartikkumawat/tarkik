@@ -45,9 +45,21 @@ fn load_safe_fixture(rel_fixture: &str) -> String {
                 .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_))),
         "unsafe fixture path rejected: '{rel_fixture}'"
     );
-    let full = workspace_root().join("tests").join("conformance").join(p);
-    fs::read_to_string(&full)
-        .unwrap_or_else(|e| panic!("missing conformance fixture '{}': {e}", full.display()))
+    let base = workspace_root()
+        .join("tests")
+        .join("conformance")
+        .canonicalize()
+        .expect("canonicalize conformance root");
+    let full = base.join(p);
+    let canon = full
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("missing conformance fixture '{}': {e}", full.display()));
+    assert!(
+        canon.starts_with(&base),
+        "symlink/path escape rejected for fixture '{rel_fixture}'"
+    );
+    fs::read_to_string(&canon)
+        .unwrap_or_else(|e| panic!("failed reading fixture '{}': {e}", canon.display()))
 }
 
 fn is_strict_verified_status(status: &str) -> bool {
@@ -175,14 +187,17 @@ fn eval_assertion(
                 ))
             }
         }
-        "cfg_loop_count" | "cfg_loop_back_edge_count" => {
+        "cfg_loop_count"
+        | "cfg_loop_count_exact"
+        | "cfg_loop_back_edge_count"
+        | "cfg_loop_back_edge_count_exact" => {
             let want_n: usize = expected
                 .parse()
                 .map_err(|_| format!("invalid count in '{expected}'"))?;
             let cfgs = extract_function_cfgs_with_language(lang, ts_lang, source.as_bytes())
                 .map_err(|e| format!("CFG error: {e}"))?;
             let got = match kind {
-                "cfg_loop_count" => cfgs
+                "cfg_loop_count" | "cfg_loop_count_exact" => cfgs
                     .iter()
                     .map(|c| {
                         c.nodes
@@ -203,11 +218,16 @@ fn eval_assertion(
                     .max()
                     .unwrap_or(0),
             };
-            if got >= want_n {
+            let ok = if kind.ends_with("_exact") {
+                got == want_n
+            } else {
+                got >= want_n
+            };
+            if ok {
                 Ok(())
             } else {
                 Err(format!(
-                    "CFG assertion '{kind}' expected >= {want_n}, got {got}"
+                    "CFG assertion '{kind}' expected {want_n}, got {got}"
                 ))
             }
         }
@@ -542,24 +562,24 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         };
 
         manifest_executed += 1;
-        let mut case_err = None;
+        let mut case_errs = Vec::new();
         for a in assertions {
             let akind = a["kind"].as_str().expect("assertion kind");
             let aexp = a["expected"].as_str().expect("assertion expected");
             if let Err(e) = eval_assertion(&pool, &registry, lang, &source, akind, aexp) {
-                case_err = Some(e);
-                break;
+                case_errs.push(e);
             }
         }
-        if let Some(err) = case_err {
+        if !case_errs.is_empty() {
+            let joined = case_errs.join("; ");
             manifest_failed += 1;
-            failures.push(format!("{cid}: {err}"));
+            failures.push(format!("{cid}: {joined}"));
             executions.push(CaseExecutionRecord {
                 id: cid.to_string(),
                 construct: construct.to_string(),
                 language: lang_id.to_string(),
                 status: "failed".to_string(),
-                detail: Some(err),
+                detail: Some(joined),
             });
         } else {
             manifest_passed += 1;
@@ -696,6 +716,12 @@ fn conformance_matrix_lng_contract_and_report_generation() {
     }
     fs::write(out_dir.join("conformance-report.md"), md).expect("write md report");
 
+    #[cfg(feature = "bundled-extra-langs")]
+    assert_eq!(
+        manifest_not_executed, 0,
+        "bundled-extra-langs build must execute all manifest cases (not_executed={manifest_not_executed})"
+    );
+
     assert!(
         failures.is_empty(),
         "conformance manifest failures:\n{}",
@@ -731,8 +757,17 @@ fn conformance_assertion_evaluator_catches_mutated_expectations() {
         &registry,
         SupportedLanguage::Rust,
         "pub fn one() { loop { work(); } }\n",
-        "cfg_loop_count",
+        "cfg_loop_count_exact",
         "2"
+    )
+    .is_err());
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        "pub fn two() { loop { loop { work(); } } }\n",
+        "cfg_loop_count_exact",
+        "1"
     )
     .is_err());
     assert!(eval_assertion(
