@@ -233,10 +233,95 @@ struct ProjectContext {
     kind: ProjectKind,
     /// True when root `package.json` declares `"next"` in `dependencies`/`devDependencies`.
     has_next_js: bool,
+    /// True when root `package.json` declares `"vite"` in `dependencies`/`devDependencies`.
+    has_vite: bool,
     /// Normalized repo-relative paths declared in `package.json` (`main`, `module`, `exports`).
     package_entry_paths: HashSet<String>,
-    /// Normalized repo-relative paths declared by HTML `<script type="module" src="...">`.
+    /// Normalized repo-relative paths declared by HTML `<script type="module" src="...">`,
+    /// `vite.config.*`, or `.tarkik/dead_code.toml`.
     app_entry_paths: HashSet<String>,
+    /// User-defined symbol names exempted via `.tarkik/dead_code.toml`.
+    ignore_symbols: HashSet<String>,
+    /// User-defined normalized path prefixes exempted via `.tarkik/dead_code.toml`.
+    ignore_paths: Vec<String>,
+}
+
+/// Optional repository-local dead-code configuration read from `.tarkik/dead_code.toml`.
+#[derive(Debug, Default, Deserialize)]
+struct DeadCodeConfigFile {
+    #[serde(default)]
+    entrypoints: Vec<String>,
+    #[serde(default)]
+    ignore_symbols: Vec<String>,
+    #[serde(default)]
+    ignore_paths: Vec<String>,
+}
+
+fn load_dead_code_config(repo_root: &Path) -> DeadCodeConfigFile {
+    let cfg_path = repo_root.join(".tarkik/dead_code.toml");
+    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+        return DeadCodeConfigFile::default();
+    };
+    toml::from_str::<DeadCodeConfigFile>(&raw).unwrap_or_default()
+}
+
+/// Extracts static string entry paths from `vite.config.*` (`input:` / `entry:` fields)
+/// without invoking Node.js or evaluating JavaScript. Only paths inside `repo_root` are kept.
+fn extract_vite_config_entries(repo_root: &Path, config_src: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let stripped = strip_js_comments_simple(config_src);
+    // Match `input: '...'`, `input: "..."`, `entry: '...'`, `entry: "..."`,
+    // `input: { main: '...', admin: '...' }`, and `path.resolve(__dirname, '...')`.
+    let re = regex::Regex::new(
+        r#"(?s)\b(?:input|entry)\s*:\s*(?:\{([^}]*)\}|(?:path\.resolve\([^,]+,\s*)?['"]([^'"]+)['"])"#,
+    )
+    .expect("valid vite entry regex");
+    let val_re = regex::Regex::new(r#"['"]([^'"]+\.(?:html|js|jsx|ts|tsx|mjs|mts|cjs|cts))['"]"#)
+        .expect("valid vite value regex");
+    for caps in re.captures_iter(&stripped) {
+        if let Some(obj_body) = caps.get(1) {
+            for vc in val_re.captures_iter(obj_body.as_str()) {
+                if let Some(cand) = validate_vite_entry_path(repo_root, &vc[1]) {
+                    found.push(cand);
+                }
+            }
+        } else if let Some(single) = caps.get(2) {
+            if let Some(cand) = validate_vite_entry_path(repo_root, single.as_str()) {
+                found.push(cand);
+            }
+        }
+    }
+    found
+}
+
+fn validate_vite_entry_path(repo_root: &Path, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let norm = normalize_rel_path(trimmed);
+    if norm.is_empty() {
+        return None;
+    }
+    let full = repo_root.join(&norm);
+    full.is_file().then_some(norm)
+}
+
+fn strip_js_comments_simple(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 fn is_nextjs_entry_path(rel_path: &str) -> bool {
@@ -445,6 +530,11 @@ fn detect_project_context(repo_root: &Path) -> ProjectContext {
                     .and_then(|v| v.as_object())
                     .is_some_and(|deps| deps.contains_key("next"))
             });
+            ctx.has_vite = ["dependencies", "devDependencies"].iter().any(|section| {
+                pkg.get(*section)
+                    .and_then(|v| v.as_object())
+                    .is_some_and(|deps| deps.contains_key("vite"))
+            });
             pkg.get("private").and_then(|v| v.as_bool())
         } else {
             None
@@ -452,6 +542,57 @@ fn detect_project_context(repo_root: &Path) -> ProjectContext {
     } else {
         None
     };
+
+    // 3. Lightweight Vite / Rolldown entry discovery (gated on `"vite"` in package.json).
+    if ctx.has_vite {
+        for cfg_name in [
+            "vite.config.ts",
+            "vite.config.js",
+            "vite.config.mts",
+            "vite.config.mjs",
+            "vite.config.cts",
+            "vite.config.cjs",
+        ] {
+            let cfg_path = repo_root.join(cfg_name);
+            let Ok(src) = std::fs::read_to_string(&cfg_path) else {
+                continue;
+            };
+            for entry in extract_vite_config_entries(repo_root, &src) {
+                if entry.ends_with(".html") || entry.ends_with(".htm") {
+                    if let Ok(html) = std::fs::read_to_string(repo_root.join(&entry)) {
+                        for script_src in extract_html_module_script_srcs(&html) {
+                            if repo_root.join(&script_src).is_file() {
+                                ctx.app_entry_paths.insert(script_src);
+                            }
+                        }
+                    }
+                } else {
+                    ctx.app_entry_paths.insert(entry);
+                }
+            }
+        }
+    }
+
+    // 4. Optional user-defined `.tarkik/dead_code.toml` entrypoints and ignore rules.
+    let user_cfg = load_dead_code_config(repo_root);
+    for entry in user_cfg.entrypoints {
+        let norm = normalize_rel_path(&entry);
+        if !norm.is_empty() && !norm.contains("..") && repo_root.join(&norm).is_file() {
+            ctx.app_entry_paths.insert(norm);
+        }
+    }
+    for sym in user_cfg.ignore_symbols {
+        let trimmed = sym.trim();
+        if !trimmed.is_empty() {
+            ctx.ignore_symbols.insert(trimmed.to_string());
+        }
+    }
+    for p in user_cfg.ignore_paths {
+        let norm = normalize_rel_path(&p);
+        if !norm.is_empty() {
+            ctx.ignore_paths.push(norm);
+        }
+    }
 
     ctx.kind = if pkg_private != Some(true) && !ctx.package_entry_paths.is_empty() {
         ProjectKind::Library
@@ -729,6 +870,8 @@ struct FileAstExemptions {
     reexport_specs: Vec<(String, String)>,
     /// JS/TS/TSX wildcard re-export sources from `export * from './x'`.
     reexport_all_sources: Vec<String>,
+    /// Static string literal sources from `import('./x')` / `React.lazy(() => import('./x'))`.
+    dynamic_import_sources: Vec<String>,
     /// JS/TS/TSX import bindings mapping local name -> `(source_specifier, imported_name)`.
     import_bindings: HashMap<String, (String, String)>,
     /// JS/TS/TSX identifiers referenced at module top level (e.g. `render(<App />)`),
@@ -1096,6 +1239,9 @@ fn inspect_file_exemptions(
             "import_statement" if is_js_family => {
                 collect_js_import_statement(node, &bytes, &mut out);
             }
+            "call_expression" if is_js_family => {
+                collect_js_dynamic_import(node, &bytes, &mut out);
+            }
             "function_item"
             | "function_definition"
             | "function_declaration"
@@ -1159,6 +1305,29 @@ fn inspect_file_exemptions(
     }
 
     Some(out)
+}
+
+fn collect_js_dynamic_import(node: tree_sitter::Node, bytes: &[u8], out: &mut FileAstExemptions) {
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    if func.kind() != "import" {
+        return;
+    }
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let Some(first) = args.named_child(0) else {
+        return;
+    };
+    if first.kind() == "string" {
+        if let Ok(raw) = first.utf8_text(bytes) {
+            let spec = strip_js_string_quotes(raw);
+            if !spec.is_empty() {
+                out.dynamic_import_sources.push(spec.to_string());
+            }
+        }
+    }
 }
 
 fn collect_python_all_exports(node: tree_sitter::Node, bytes: &[u8], out: &mut HashSet<String>) {
@@ -1451,18 +1620,40 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     for entry_rel in app_entries {
         let entry_norm = normalize_rel_path(&entry_rel);
         let is_next_entry = project_ctx.has_next_js && is_nextjs_entry_path(&entry_rel);
-        let (refs, imports, exported) = match ast_cache.get(&entry_rel).and_then(|o| o.as_ref()) {
-            Some(ex) => (
-                ex.top_level_ref_names.clone(),
-                ex.import_bindings.clone(),
-                if is_next_entry {
-                    ex.exported_names.clone()
-                } else {
-                    HashSet::new()
-                },
-            ),
-            None => continue,
-        };
+        let (refs, imports, exported, dyn_imports) =
+            match ast_cache.get(&entry_rel).and_then(|o| o.as_ref()) {
+                Some(ex) => (
+                    ex.top_level_ref_names.clone(),
+                    ex.import_bindings.clone(),
+                    if is_next_entry {
+                        ex.exported_names.clone()
+                    } else {
+                        HashSet::new()
+                    },
+                    ex.dynamic_import_sources.clone(),
+                ),
+                None => continue,
+            };
+        for spec in dyn_imports {
+            if let Some(target) =
+                js_paths.resolve_module_specifier(&entry_rel, &spec, &known_norm_paths)
+            {
+                let target_norm = normalize_rel_path(&target);
+                if !ast_cache.contains_key(&target) {
+                    let abs = repo_root.join(&target);
+                    ast_cache.insert(target.clone(), inspect_file_exemptions(&abs, registry));
+                }
+                if let Some(ex) = ast_cache.get(&target).and_then(|o| o.as_ref()) {
+                    for name in &ex.exported_names {
+                        exemptions.add_module_scoped(
+                            target_norm.clone(),
+                            name.clone(),
+                            &symbols_by_module_and_name,
+                        );
+                    }
+                }
+            }
+        }
         // Next.js runtime invokes exported route handlers (`GET`, `POST`, ...), page/layout
         // defaults, and lifecycle hooks (`generateMetadata`, `middleware`) directly.
         // Private helpers inside those files remain subject to dead-code checks.
@@ -1500,7 +1691,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     cached_files.sort();
     for rel in cached_files {
         let norm_rel = normalize_rel_path(&rel);
-        let (value_refs, declared, imports, rust_pub_use, py_all) =
+        let (value_refs, declared, imports, rust_pub_use, py_all, dyn_imports) =
             match ast_cache.get(&rel).and_then(|o| o.as_ref()) {
                 Some(ex) => (
                     ex.value_ref_names.clone(),
@@ -1508,9 +1699,31 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                     ex.import_bindings.clone(),
                     ex.rust_pub_use_names.clone(),
                     ex.python_all_names.clone(),
+                    ex.dynamic_import_sources.clone(),
                 ),
                 None => continue,
             };
+
+        // Static `import("./...")` / `React.lazy(() => import("./..."))` target exports.
+        for spec in dyn_imports {
+            if let Some(target) = js_paths.resolve_module_specifier(&rel, &spec, &known_norm_paths)
+            {
+                let target_norm = normalize_rel_path(&target);
+                if !ast_cache.contains_key(&target) {
+                    let abs = repo_root.join(&target);
+                    ast_cache.insert(target.clone(), inspect_file_exemptions(&abs, registry));
+                }
+                if let Some(ex) = ast_cache.get(&target).and_then(|o| o.as_ref()) {
+                    for name in &ex.exported_names {
+                        exemptions.add_module_scoped(
+                            target_norm.clone(),
+                            name.clone(),
+                            &symbols_by_module_and_name,
+                        );
+                    }
+                }
+            }
+        }
 
         for ident in value_refs {
             if let Some((src, imported_name)) = imports.get(&ident) {
@@ -1573,7 +1786,12 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
         if let Some((name, _, _, _, rel, _)) = sym_meta.get(&sym) {
             let norm_rel = normalize_rel_path(rel);
-            if exemptions.is_exempt(sym, &norm_rel, name) {
+            let user_ignored = project_ctx.ignore_symbols.contains(name)
+                || project_ctx
+                    .ignore_paths
+                    .iter()
+                    .any(|prefix| norm_rel.starts_with(prefix.as_str()));
+            if user_ignored || exemptions.is_exempt(sym, &norm_rel, name) {
                 exempted_count += 1;
                 if reachable.insert(sym) {
                     phase2_roots.push_back(sym);
@@ -2957,6 +3175,145 @@ def truly_dead():
             py_dead_flagged,
             "Python truly_dead not in __all__ must remain flagged: {:?}",
             report.findings
+        );
+    }
+
+    #[test]
+    fn test_vite_config_entry_discovery_and_user_dead_code_config() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/plugins")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".tarkik")).unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"vite-app","private":true,"devDependencies":{"vite":"6.0.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("src/entry.ts"), "export const x = 1;").unwrap();
+        std::fs::write(dir.path().join("src/admin.ts"), "export const y = 2;").unwrap();
+        std::fs::write(
+            dir.path().join("src/plugins/register.ts"),
+            "export function init() {}",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("vite.config.ts"),
+            r#"
+export default {
+  build: {
+    rollupOptions: {
+      input: {
+        main: "src/entry.ts",
+        admin: path.resolve(__dirname, "src/admin.ts"),
+        escape: "../outside.ts",
+      }
+    }
+  }
+};
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".tarkik/dead_code.toml"),
+            r#"
+entrypoints = ["src/plugins/register.ts", "../escape.ts"]
+ignore_symbols = ["dynamicHook"]
+ignore_paths = ["src/generated/"]
+"#,
+        )
+        .unwrap();
+
+        let ctx = detect_project_context(dir.path());
+        assert!(ctx.has_vite);
+        assert_eq!(ctx.kind, ProjectKind::Application);
+        assert!(ctx.is_app_entry("src/entry.ts"));
+        assert!(ctx.is_app_entry("src/admin.ts"));
+        assert!(ctx.is_app_entry("src/plugins/register.ts"));
+        assert!(!ctx.is_app_entry("../outside.ts"));
+        assert!(ctx.ignore_symbols.contains("dynamicHook"));
+        assert!(ctx.ignore_paths.contains(&"src/generated/".to_string()));
+    }
+
+    #[test]
+    fn test_static_dynamic_import_and_user_ignore_rules() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/generated")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".tarkik")).unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"lazy-app","private":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".tarkik/dead_code.toml"),
+            "ignore_symbols = [\"ignoredByConfig\"]\nignore_paths = [\"src/generated/\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/ignored.py"),
+            "def ignoredByConfig():\n    return 1\n\ndef stillDead():\n    return 2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/generated/gen.py"),
+            "def generatedHelper():\n    return 3\n",
+        )
+        .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = StringInterner::new();
+        let s_ignored = insert_mock_sym(
+            &table,
+            &interner,
+            1,
+            "ignoredByConfig",
+            1,
+            Visibility::Private,
+            0,
+        );
+        let s_dead = insert_mock_sym(&table, &interner, 2, "stillDead", 1, Visibility::Private, 3);
+        let s_gen = insert_mock_sym(
+            &table,
+            &interner,
+            3,
+            "generatedHelper",
+            2,
+            Visibility::Private,
+            0,
+        );
+
+        let mut file_map = HashMap::new();
+        file_map.insert(1, "src/ignored.py".to_string());
+        file_map.insert(2, "src/generated/gen.py".to_string());
+        let graph = MockDeadCodeGraph {
+            nodes: vec![s_ignored, s_dead, s_gen],
+            edges: HashMap::new(),
+        };
+
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            &table,
+            &interner,
+            &file_map,
+            &HashSet::new(),
+            &LanguageRegistry::new(),
+        );
+        let flagged: Vec<&str> = report
+            .findings
+            .iter()
+            .map(|f| f.root_symbol.as_str())
+            .collect();
+        assert!(
+            !flagged.contains(&"ignoredByConfig"),
+            "ignored_symbols must exempt: {flagged:?}"
+        );
+        assert!(
+            !flagged.contains(&"generatedHelper"),
+            "ignore_paths must exempt: {flagged:?}"
+        );
+        assert!(
+            flagged.contains(&"stillDead"),
+            "non-ignored dead symbol must remain flagged: {flagged:?}"
         );
     }
 }
