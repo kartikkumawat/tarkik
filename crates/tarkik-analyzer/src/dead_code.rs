@@ -146,11 +146,11 @@ fn is_reachability_edge(kind: RelationshipKind) -> bool {
 
 fn normalize_rel_path(rel_path: &str) -> String {
     let normalized = rel_path.replace('\\', "/");
-    normalized
-        .strip_prefix("./")
-        .unwrap_or(&normalized)
-        .trim_start_matches('/')
-        .to_ascii_lowercase()
+    let mut s = normalized.as_str();
+    while let Some(rest) = s.strip_prefix("./").or_else(|| s.strip_prefix('/')) {
+        s = rest;
+    }
+    s.to_ascii_lowercase()
 }
 
 fn is_test_path(rel_path: &str) -> bool {
@@ -659,6 +659,53 @@ fn is_css_keyframe_ident(tok: &str) -> bool {
     )
 }
 
+/// Three-tier scope-qualified exemption sets for Phase 2 dead-code confirmation.
+#[derive(Default)]
+struct DeadCodeExemptions {
+    /// Tier 1: Exact resolved target symbol IDs.
+    resolved_ids: HashSet<SymbolId>,
+    /// Tier 2: Module-scoped `(normalized_path, symbol_name)` exemptions for same-file
+    /// declarations/callbacks, `JsPathAliasConfig`-resolved imports/re-exports,
+    /// package entrypoints, and app entrypoint references.
+    module_scoped: HashSet<(String, String)>,
+    /// Tier 3a: CSS `@keyframes` animation names (applied strictly to `.css` symbols).
+    css_keyframe_names: HashSet<String>,
+    /// Tier 3b: Bare-name global fallback strictly for genuinely unresolvable dynamic cases
+    /// (Rust `pub use` / glob re-exports, Python `__all__`).
+    global_fallback_names: HashSet<String>,
+}
+
+impl DeadCodeExemptions {
+    fn add_module_scoped(
+        &mut self,
+        norm_path: String,
+        name: String,
+        symbols_by_module_and_name: &HashMap<(String, String), Vec<SymbolId>>,
+    ) {
+        let key = (norm_path, name);
+        if let Some(ids) = symbols_by_module_and_name.get(&key) {
+            self.resolved_ids.extend(ids.iter().copied());
+        }
+        self.module_scoped.insert(key);
+    }
+
+    fn is_exempt(&self, sym: SymbolId, norm_rel: &str, name: &str) -> bool {
+        if self.resolved_ids.contains(&sym) {
+            return true;
+        }
+        if self
+            .module_scoped
+            .contains(&(norm_rel.to_string(), name.to_string()))
+        {
+            return true;
+        }
+        if norm_rel.ends_with(".css") && self.css_keyframe_names.contains(name) {
+            return true;
+        }
+        self.global_fallback_names.contains(name)
+    }
+}
+
 /// AST inspection summary for one candidate or entrypoint file during Phase 2 confirmation.
 #[derive(Default)]
 struct FileAstExemptions {
@@ -666,9 +713,16 @@ struct FileAstExemptions {
     /// Names declared inside `impl Trait for Type`, or carrying `#[test]`/`#[no_mangle]`/`#[serde]`
     /// / `@pytest.fixture` / `@field_validator`, or inside `mod tests`.
     exempt_names: HashSet<String>,
-    /// All identifier tokens referenced as value expressions (callbacks `.map(fn)`, `__all__`,
-    /// `pub use ... fn`), excluding JS/TS export specifiers.
+    /// Function/method names declared directly in this file (used to scope local callback refs).
+    declared_names: HashSet<String>,
+    /// Identifier tokens referenced as value expressions (callbacks `.map(fn)`, JSX `<Comp />`, etc.),
+    /// excluding JS/TS export specifiers. Scoped during Phase 2 via `import_bindings` and
+    /// same-file declarations rather than globally exempting bare names across the repo.
     value_ref_names: HashSet<String>,
+    /// Rust `pub use ...` identifiers (including glob re-exports). Treated as global fallback exemptions.
+    rust_pub_use_names: HashSet<String>,
+    /// Python `__all__ = ["foo", "bar"]` dynamic export names. Treated as global fallback exemptions.
+    python_all_names: HashSet<String>,
     /// JS/TS/TSX names exported directly from this file (`export function`, `export const`, etc.).
     exported_names: HashSet<String>,
     /// JS/TS/TSX named re-exports `(source_specifier, local_name)` from `export { a } from './x'`.
@@ -1049,6 +1103,7 @@ fn inspect_file_exemptions(
             | "method_declaration" => {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     if let Ok(name) = name_node.utf8_text(&bytes) {
+                        out.declared_names.insert(name.to_string());
                         let exempt = match lang {
                             SupportedLanguage::Rust => {
                                 has_rust_exempt_attr_before(node, src)
@@ -1073,12 +1128,15 @@ fn inspect_file_exemptions(
                     }
                 }
             }
+            "assignment" if lang == SupportedLanguage::Python => {
+                collect_python_all_exports(node, &bytes, &mut out.python_all_names);
+            }
             "use_declaration" => {
                 let txt = &src[node.byte_range()];
                 if txt.trim_start().starts_with("pub ") {
                     let mut c = node.walk();
                     for child in node.children(&mut c) {
-                        collect_identifiers_recursive(child, &bytes, &mut out.value_ref_names);
+                        collect_identifiers_recursive(child, &bytes, &mut out.rust_pub_use_names);
                     }
                 }
             }
@@ -1101,6 +1159,36 @@ fn inspect_file_exemptions(
     }
 
     Some(out)
+}
+
+fn collect_python_all_exports(node: tree_sitter::Node, bytes: &[u8], out: &mut HashSet<String>) {
+    let Some(left) = node.child_by_field_name("left") else {
+        return;
+    };
+    if left.kind() != "identifier" || left.utf8_text(bytes).ok() != Some("__all__") {
+        return;
+    }
+    let Some(right) = node.child_by_field_name("right") else {
+        return;
+    };
+    if !matches!(right.kind(), "list" | "tuple") {
+        return;
+    }
+    let mut cursor = right.walk();
+    for ch in right.children(&mut cursor) {
+        if ch.kind() == "string" {
+            if let Ok(raw) = ch.utf8_text(bytes) {
+                let name = raw
+                    .trim()
+                    .trim_start_matches(['r', 'R', 'u', 'U'])
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    out.insert(name.to_string());
+                }
+            }
+        }
+    }
 }
 
 fn collect_identifiers_recursive(root: tree_sitter::Node, bytes: &[u8], out: &mut HashSet<String>) {
@@ -1236,6 +1324,18 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
     }
 
+    let mut symbols_by_module_and_name: HashMap<(String, String), Vec<SymbolId>> = HashMap::new();
+    for &sym in &live_ids {
+        if let Some((name, _, kind, _, rel, _)) = sym_meta.get(&sym) {
+            if matches!(kind, SymbolKind::Function | SymbolKind::Method) && !rel.is_empty() {
+                symbols_by_module_and_name
+                    .entry((normalize_rel_path(rel), name.clone()))
+                    .or_default()
+                    .push(sym);
+            }
+        }
+    }
+
     // Phase 2: inspect files containing Phase 1 unreachable candidates plus declared
     // library/application entrypoints (so top-level `<App />` refs and package re-exports
     // are resolved even when the entrypoint file itself has no dead candidates).
@@ -1270,9 +1370,24 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
     };
     let mut ast_cache = ast_cache;
 
-    // Scoped public API roots `(normalized_rel_path, symbol_name)` derived strictly from
-    // `package.json` entrypoints when in a Library context.
-    let mut public_api_roots: HashSet<(String, String)> = HashSet::new();
+    let mut exemptions = DeadCodeExemptions::default();
+
+    // 1. Per-file AST attribute/trait-impl/dunder/decorator exemptions -> Tier 1 + Tier 2.
+    for (rel, ex_opt) in &ast_cache {
+        if let Some(ex) = ex_opt {
+            let norm_rel = normalize_rel_path(rel);
+            for name in &ex.exempt_names {
+                exemptions.add_module_scoped(
+                    norm_rel.clone(),
+                    name.clone(),
+                    &symbols_by_module_and_name,
+                );
+            }
+        }
+    }
+
+    // 2. Scoped public API roots `(normalized_rel_path, symbol_name)` derived strictly from
+    //    `package.json` entrypoints when in a Library context -> Tier 1 + Tier 2.
     if project_ctx.kind == ProjectKind::Library {
         let mut entry_queue: VecDeque<String> = known_norm_paths
             .values()
@@ -1299,7 +1414,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                     None => continue,
                 };
             for name in exported {
-                public_api_roots.insert((entry_norm.clone(), name));
+                exemptions.add_module_scoped(entry_norm.clone(), name, &symbols_by_module_and_name);
             }
             for (src, name) in reexports {
                 resolve_reexport_chain(
@@ -1310,8 +1425,9 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                     &src,
                     &name,
                     &known_norm_paths,
+                    &symbols_by_module_and_name,
                     &mut ast_cache,
-                    &mut public_api_roots,
+                    &mut exemptions,
                     0,
                 );
             }
@@ -1325,9 +1441,8 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
     }
 
-    // Scoped application entrypoint symbol roots `(normalized_rel_path, symbol_name)` derived
-    // only from top-level runtime/JSX references (e.g. `render(<App />)`), never whole files.
-    let mut app_entry_symbol_roots: HashSet<(String, String)> = HashSet::new();
+    // 3. Scoped application entrypoint symbol roots `(normalized_rel_path, symbol_name)` derived
+    //    only from top-level runtime/JSX references (e.g. `render(<App />)`), never whole files.
     let app_entries: Vec<String> = known_norm_paths
         .values()
         .filter(|rel| project_ctx.is_app_entry(rel))
@@ -1352,10 +1467,14 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         // defaults, and lifecycle hooks (`generateMetadata`, `middleware`) directly.
         // Private helpers inside those files remain subject to dead-code checks.
         for name in exported {
-            app_entry_symbol_roots.insert((entry_norm.clone(), name));
+            exemptions.add_module_scoped(entry_norm.clone(), name, &symbols_by_module_and_name);
         }
         for ident in refs {
-            app_entry_symbol_roots.insert((entry_norm.clone(), ident.clone()));
+            exemptions.add_module_scoped(
+                entry_norm.clone(),
+                ident.clone(),
+                &symbols_by_module_and_name,
+            );
             if let Some((src, imported_name)) = imports.get(&ident) {
                 resolve_reexport_chain(
                     repo_root,
@@ -1365,26 +1484,65 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
                     src,
                     imported_name,
                     &known_norm_paths,
+                    &symbols_by_module_and_name,
                     &mut ast_cache,
-                    &mut app_entry_symbol_roots,
+                    &mut exemptions,
                     0,
                 );
             }
         }
     }
 
-    // Any symbol referenced as a callback (`.map(fn)`), Rust `pub use`, or CSS `@keyframes`
-    // is treated as a root. JS/TS `export` specifiers are intentionally excluded here.
-    let mut global_exempt_names: HashSet<String> = HashSet::new();
-    for ex in ast_cache.values().flatten() {
-        for r in &ex.value_ref_names {
-            global_exempt_names.insert(r.clone());
+    // 4. Value/callback references (`.map(helper)`, `<Comp />`, etc.) -> Tier 1 + Tier 2 ONLY.
+    //    Resolve through JS/TS import bindings (preserving aliases) or same-file declarations.
+    //    Unresolved bare names are NOT promoted to global fallback exemptions.
+    let mut cached_files: Vec<String> = ast_cache.keys().cloned().collect();
+    cached_files.sort();
+    for rel in cached_files {
+        let norm_rel = normalize_rel_path(&rel);
+        let (value_refs, declared, imports, rust_pub_use, py_all) =
+            match ast_cache.get(&rel).and_then(|o| o.as_ref()) {
+                Some(ex) => (
+                    ex.value_ref_names.clone(),
+                    ex.declared_names.clone(),
+                    ex.import_bindings.clone(),
+                    ex.rust_pub_use_names.clone(),
+                    ex.python_all_names.clone(),
+                ),
+                None => continue,
+            };
+
+        for ident in value_refs {
+            if let Some((src, imported_name)) = imports.get(&ident) {
+                if imported_name != "*" {
+                    resolve_reexport_chain(
+                        repo_root,
+                        registry,
+                        &js_paths,
+                        &rel,
+                        src,
+                        imported_name,
+                        &known_norm_paths,
+                        &symbols_by_module_and_name,
+                        &mut ast_cache,
+                        &mut exemptions,
+                        0,
+                    );
+                }
+            } else if declared.contains(&ident)
+                || symbols_by_module_and_name.contains_key(&(norm_rel.clone(), ident.clone()))
+            {
+                exemptions.add_module_scoped(norm_rel.clone(), ident, &symbols_by_module_and_name);
+            }
         }
+
+        // Tier 3b: Genuinely unresolvable dynamic fallbacks ONLY.
+        exemptions.global_fallback_names.extend(rust_pub_use);
+        exemptions.global_fallback_names.extend(py_all);
     }
 
-    // If any candidate lives in a CSS file, scan all known CSS files in the repo graph for
-    // `animation` / `animation-name` references so cross-file @keyframes are preserved while
-    // genuinely unreferenced @keyframes remain detectable.
+    // 5. Tier 3a: CSS `@keyframes` animation references (kept separate from global_fallback_names
+    //    so CSS animation names only exempt `.css` symbols, never JS/TS/Rust/Python functions).
     let has_css_candidate = live_ids.iter().any(|sym| {
         !reachable.contains(sym)
             && sym_meta
@@ -1400,7 +1558,9 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
         for rel in css_files {
             if let Ok(css_src) = std::fs::read_to_string(repo_root.join(rel)) {
-                global_exempt_names.extend(extract_css_animation_refs(&css_src));
+                exemptions
+                    .css_keyframe_names
+                    .extend(extract_css_animation_refs(&css_src));
             }
         }
     }
@@ -1413,14 +1573,7 @@ pub fn analyze_dead_code_sccs<G: DeadCodeGraphView>(
         }
         if let Some((name, _, _, _, rel, _)) = sym_meta.get(&sym) {
             let norm_rel = normalize_rel_path(rel);
-            let is_file_exempt = ast_cache
-                .get(rel)
-                .and_then(|o| o.as_ref())
-                .is_some_and(|ex| ex.exempt_names.contains(name));
-            let is_global_ref = global_exempt_names.contains(name);
-            let is_public_api = public_api_roots.contains(&(norm_rel.clone(), name.clone()));
-            let is_app_entry_ref = app_entry_symbol_roots.contains(&(norm_rel, name.clone()));
-            if is_file_exempt || is_global_ref || is_public_api || is_app_entry_ref {
+            if exemptions.is_exempt(sym, &norm_rel, name) {
                 exempted_count += 1;
                 if reachable.insert(sym) {
                     phase2_roots.push_back(sym);
@@ -1571,8 +1724,9 @@ fn resolve_reexport_chain(
     source_spec: &str,
     name: &str,
     known_norm_paths: &HashMap<String, String>,
+    symbols_by_module_and_name: &HashMap<(String, String), Vec<SymbolId>>,
     ast_cache: &mut HashMap<String, Option<FileAstExemptions>>,
-    out_roots: &mut HashSet<(String, String)>,
+    exemptions: &mut DeadCodeExemptions,
     depth: usize,
 ) {
     if depth > 8 {
@@ -1583,7 +1737,7 @@ fn resolve_reexport_chain(
         return;
     };
     let target_norm = normalize_rel_path(&target);
-    out_roots.insert((target_norm, name.to_string()));
+    exemptions.add_module_scoped(target_norm, name.to_string(), symbols_by_module_and_name);
 
     if !ast_cache.contains_key(&target) {
         let abs = repo_root.join(&target);
@@ -1607,8 +1761,9 @@ fn resolve_reexport_chain(
             &next_src,
             name,
             known_norm_paths,
+            symbols_by_module_and_name,
             ast_cache,
-            out_roots,
+            exemptions,
             depth + 1,
         );
     }
@@ -2404,6 +2559,404 @@ pub fn main() {
             f.why.contains(&"ast_parsed_cleanly".to_string()),
             "{:?}",
             f.why
+        );
+    }
+
+    #[test]
+    fn test_cross_file_callback_collision_stays_flagged() {
+        // Test A: module a references its own helper() as a callback; module b has an unused
+        // helper() with the same bare name -> b::helper MUST remain flagged.
+        // Uses Python so Tree-sitter parsing runs end-to-end under default features.
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("a.py"),
+            r#"
+def helper(x):
+    return x * 2
+
+def run_a(xs):
+    return list(map(helper, xs))
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("b.py"),
+            r#"
+def helper(x):
+    return x + 1
+
+def run_b():
+    return 0
+"#,
+        )
+        .unwrap();
+
+        let reg = Arc::new(LanguageRegistry::new());
+        let pipeline = SemanticPipeline::new(Arc::clone(&reg));
+        let summary = pipeline.ingest_repository(dir.path()).unwrap();
+        let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
+        let file_map: HashMap<u32, String> = summary
+            .files
+            .iter()
+            .map(|f| (f.semantic.file_id.as_u32(), f.relative_path.clone()))
+            .collect();
+
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            pipeline.symbol_table(),
+            pipeline.interner(),
+            &file_map,
+            &HashSet::new(),
+            &reg,
+        );
+
+        let a_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/a.py" && f.root_symbol.contains("helper")
+        });
+        let b_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/b.py" && f.root_symbol.contains("helper")
+        });
+
+        assert!(
+            !a_flagged,
+            "src/a.py::helper passed to map(helper, xs) must be exempted: {:?}",
+            report.findings
+        );
+        assert!(
+            b_flagged,
+            "src/b.py::helper MUST remain flagged despite src/a.py::helper callback: {:?}",
+            report.findings
+        );
+
+        // Also assert DeadCodeExemptions never leaks bare-name TS callback exemptions across files.
+        let sym_a = SymbolId::new(101);
+        let sym_b = SymbolId::new(102);
+        let mut by_mod: HashMap<(String, String), Vec<SymbolId>> = HashMap::new();
+        by_mod.insert(("src/a.ts".to_string(), "helper".to_string()), vec![sym_a]);
+        by_mod.insert(("src/b.ts".to_string(), "helper".to_string()), vec![sym_b]);
+        let mut ex = DeadCodeExemptions::default();
+        ex.add_module_scoped("src/a.ts".to_string(), "helper".to_string(), &by_mod);
+        assert!(ex.is_exempt(sym_a, "src/a.ts", "helper"));
+        assert!(!ex.is_exempt(sym_b, "src/b.ts", "helper"));
+    }
+
+    #[test]
+    fn test_actual_module_import_marks_target_reachable() {
+        // Test B: src/a.ts imports helper from "./b" and calls it -> src/b.ts::helper is reachable,
+        // while an unrelated src/c.ts::helper remains flagged.
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"module-ref-app","private":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("b.ts"),
+            "export function helper(x: number): number { return x + 1; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("c.ts"),
+            "function helper(x: number): number { return x * 9; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("a.ts"),
+            "import { helper } from \"./b\";\nexport function runA(): number { return helper(1); }\n",
+        )
+        .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = StringInterner::new();
+        let s_main = insert_mock_sym(&table, &interner, 1, "main", 1, Visibility::Public, 0);
+        let s_run_a = insert_mock_sym(&table, &interner, 2, "runA", 2, Visibility::Public, 1);
+        let s_b_helper = insert_mock_sym(&table, &interner, 3, "helper", 3, Visibility::Public, 0);
+        let s_c_helper = insert_mock_sym(&table, &interner, 4, "helper", 4, Visibility::Private, 0);
+
+        let mut file_map = HashMap::new();
+        file_map.insert(1, "src/main.ts".to_string());
+        file_map.insert(2, "src/a.ts".to_string());
+        file_map.insert(3, "src/b.ts".to_string());
+        file_map.insert(4, "src/c.ts".to_string());
+
+        let mut edges = HashMap::new();
+        edges.insert(s_main, vec![(s_run_a, RelationshipKind::Calls)]);
+        edges.insert(s_run_a, vec![(s_b_helper, RelationshipKind::Calls)]);
+        let graph = MockDeadCodeGraph {
+            nodes: vec![s_main, s_run_a, s_b_helper, s_c_helper],
+            edges,
+        };
+
+        let reg = LanguageRegistry::new();
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            &table,
+            &interner,
+            &file_map,
+            &HashSet::new(),
+            &reg,
+        );
+
+        let b_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/b.ts" && f.root_symbol.contains("helper")
+        });
+        let c_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/c.ts" && f.root_symbol.contains("helper")
+        });
+
+        assert!(
+            !b_flagged,
+            "src/b.ts::helper imported and called by src/a.ts must be reachable: {:?}",
+            report.findings
+        );
+        assert!(
+            c_flagged,
+            "unrelated src/c.ts::helper MUST remain flagged: {:?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn test_aliased_import_marks_original_helper_reachable() {
+        // Test C: import { helper as localHelper } from "./helpers"; localHelper();
+        // Original helper in src/helpers.ts must be reachable via module resolution + SymbolId,
+        // while an unrelated same-named helper in src/unrelated.ts stays flagged.
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"alias-import-app","private":true}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("helpers.ts"),
+            "export function helper(x: number): number { return x + 10; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("consumer.ts"),
+            "import { helper as localHelper } from \"./helpers\";\nexport function runAliased(): number { return localHelper(1); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("unrelated.ts"),
+            "function helper(x: number): number { return x; }\n",
+        )
+        .unwrap();
+
+        let s_target = SymbolId::new(201);
+        let s_unrelated = SymbolId::new(202);
+        let mut known_norm_paths = HashMap::new();
+        known_norm_paths.insert("src/helpers.ts".to_string(), "src/helpers.ts".to_string());
+        known_norm_paths.insert("src/consumer.ts".to_string(), "src/consumer.ts".to_string());
+        known_norm_paths.insert(
+            "src/unrelated.ts".to_string(),
+            "src/unrelated.ts".to_string(),
+        );
+
+        let mut by_mod: HashMap<(String, String), Vec<SymbolId>> = HashMap::new();
+        by_mod.insert(
+            ("src/helpers.ts".to_string(), "helper".to_string()),
+            vec![s_target],
+        );
+        by_mod.insert(
+            ("src/unrelated.ts".to_string(), "helper".to_string()),
+            vec![s_unrelated],
+        );
+
+        let js_paths = JsPathAliasConfig::load(dir.path());
+        let reg = LanguageRegistry::new();
+        let mut ast_cache = HashMap::new();
+        let mut exemptions = DeadCodeExemptions::default();
+
+        // Simulate `import { helper as localHelper } from "./helpers";` binding resolution.
+        let mut consumer_ex = FileAstExemptions::default();
+        consumer_ex.import_bindings.insert(
+            "localHelper".to_string(),
+            ("./helpers".to_string(), "helper".to_string()),
+        );
+        let (source_spec, imported_name) = consumer_ex.import_bindings.get("localHelper").unwrap();
+        resolve_reexport_chain(
+            dir.path(),
+            &reg,
+            &js_paths,
+            "src/consumer.ts",
+            source_spec,
+            imported_name,
+            &known_norm_paths,
+            &by_mod,
+            &mut ast_cache,
+            &mut exemptions,
+            0,
+        );
+
+        assert!(
+            exemptions.resolved_ids.contains(&s_target),
+            "aliased import must resolve exact target SymbolId"
+        );
+        assert!(
+            exemptions.is_exempt(s_target, "src/helpers.ts", "helper"),
+            "original helper in src/helpers.ts must be exempted"
+        );
+        assert!(
+            !exemptions.is_exempt(s_unrelated, "src/unrelated.ts", "helper"),
+            "unrelated src/unrelated.ts::helper MUST remain unexempted"
+        );
+    }
+
+    #[test]
+    fn test_dynamic_fallback_css_isolation_python_all_and_path_norm() {
+        // Test D:
+        // 1. Windows/Linux path normalization produces identical module keys.
+        assert_eq!(
+            normalize_rel_path(r"src\utils\helper.ts"),
+            normalize_rel_path("./src/utils/helper.ts")
+        );
+        assert_eq!(
+            normalize_rel_path(r".\src\a.ts"),
+            normalize_rel_path("/src/a.ts")
+        );
+
+        // 2. CSS @keyframes stays isolated to .css files (never exempts TS functions with same name),
+        //    and Python __all__ keeps conservative global fallback behavior.
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("styles")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("styles/anim.css"),
+            r#"
+@keyframes pulse { from { opacity: 0.4; } to { opacity: 1; } }
+@keyframes unusedKey { from { opacity: 1; } to { opacity: 0; } }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("styles/app.css"),
+            ".badge { animation: pulse 1s infinite; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/pulse.ts"),
+            "function pulse(): number { return 42; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("src/pkg.py"),
+            r#"
+__all__ = ["exported_dyn"]
+
+def exported_dyn():
+    return 1
+
+def truly_dead():
+    return 2
+"#,
+        )
+        .unwrap();
+
+        let table = SymbolTable::new();
+        let interner = StringInterner::new();
+        let s_css_pulse = insert_mock_sym(&table, &interner, 1, "pulse", 1, Visibility::Public, 1);
+        let s_css_unused =
+            insert_mock_sym(&table, &interner, 2, "unusedKey", 1, Visibility::Public, 2);
+        let s_ts_pulse = insert_mock_sym(&table, &interner, 3, "pulse", 2, Visibility::Private, 0);
+        let s_py_exported = insert_mock_sym(
+            &table,
+            &interner,
+            4,
+            "exported_dyn",
+            3,
+            Visibility::Public,
+            3,
+        );
+        let s_py_dead = insert_mock_sym(
+            &table,
+            &interner,
+            5,
+            "truly_dead",
+            3,
+            Visibility::Private,
+            6,
+        );
+        let s_css_app = insert_mock_sym(&table, &interner, 6, ".badge", 4, Visibility::Public, 0);
+
+        let mut file_map = HashMap::new();
+        file_map.insert(1, "styles/anim.css".to_string());
+        file_map.insert(2, "src/pulse.ts".to_string());
+        file_map.insert(3, "src/pkg.py".to_string());
+        file_map.insert(4, "styles/app.css".to_string());
+        let graph = MockDeadCodeGraph {
+            nodes: vec![
+                s_css_pulse,
+                s_css_unused,
+                s_ts_pulse,
+                s_py_exported,
+                s_py_dead,
+                s_css_app,
+            ],
+            edges: HashMap::new(),
+        };
+
+        let reg = LanguageRegistry::new();
+        let report = analyze_dead_code_sccs(
+            dir.path(),
+            &graph,
+            &table,
+            &interner,
+            &file_map,
+            &HashSet::new(),
+            &reg,
+        );
+
+        let css_pulse_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "styles/anim.css" && f.root_symbol.contains("pulse")
+        });
+        let css_unused_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "styles/anim.css"
+                && f.root_symbol.contains("unusedKey")
+        });
+        let ts_pulse_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/pulse.ts" && f.root_symbol.contains("pulse")
+        });
+        let py_exported_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/pkg.py"
+                && f.root_symbol.contains("exported_dyn")
+        });
+        let py_dead_flagged = report.findings.iter().any(|f| {
+            normalize_rel_path(&f.file_path) == "src/pkg.py" && f.root_symbol.contains("truly_dead")
+        });
+
+        assert!(
+            !css_pulse_flagged,
+            "CSS @keyframes pulse referenced by animation must be exempted: {:?}",
+            report.findings
+        );
+        assert!(
+            css_unused_flagged,
+            "CSS @keyframes unusedKey must remain flagged: {:?}",
+            report.findings
+        );
+        assert!(
+            ts_pulse_flagged,
+            "TS function pulse() MUST remain flagged despite CSS animation: pulse: {:?}",
+            report.findings
+        );
+        assert!(
+            !py_exported_flagged,
+            "Python __all__ exported_dyn must be exempted via dynamic fallback: {:?}",
+            report.findings
+        );
+        assert!(
+            py_dead_flagged,
+            "Python truly_dead not in __all__ must remain flagged: {:?}",
+            report.findings
         );
     }
 }
