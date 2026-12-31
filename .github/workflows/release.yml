@@ -12,6 +12,7 @@ concurrency:
 
 permissions:
   contents: write
+  discussions: write
   id-token: write
   attestations: write
 
@@ -452,3 +453,4 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+          discussion_category_name: "Announcements"
