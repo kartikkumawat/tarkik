@@ -153,9 +153,10 @@ limitations = ["DFG does not yet emit unused/uninitialized local variable diagno
 construct = "scope.global_module_package"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["ScopeKind::Global and Module exist in scope.rs; dedicated construct fixture pending (PR 2)"]
+verification = "unit_verified"
+test_ids = ["construct_baseline_matrix::baseline_rust_and_python_cfg_dfg_and_scopes"]
+last_verified_commit = "586cc2d"
+limitations = ["ScopeKind::Global and Module exist in scope.rs; dedicated module/package tests pending (PR 3)"]
 
 [[construct_support]]
 construct = "scope.global_module_package"
@@ -456,17 +457,19 @@ limitations = ["Swallowed exception rule pending (PR 4/PR 7)"]
 construct = "sec.sql_injection"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-01 exists in security_rules.rs; AST+DFG taint and positive/negative construct fixtures pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-01 exists in security_rules.rs; AST+DFG taint and positive/negative construct fixtures pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
@@ -512,9 +515,10 @@ limitations = ["Line-based SEC-02a exists; AST+DFG verification pending (PR 7)"]
 construct = "sec.command_injection"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-02a exists; AST+DFG verification pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02a_command_injection_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-02a verified on Python; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.path_traversal"
@@ -522,15 +526,16 @@ language = "rust"
 implementation = "partial"
 verification = "not_tested"
 test_ids = []
-limitations = ["Line-based SEC-02b exists; AST+DFG verification pending (PR 7)"]
+limitations = ["Line-based SEC-02b exists; Rust fixture & AST+DFG verification pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.path_traversal"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-02b exists; AST+DFG verification pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02b_path_traversal_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-02b verified on Python; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.hardcoded_secrets"
@@ -544,9 +549,10 @@ limitations = ["Line-based SEC-03 exists; cross-language expansion pending (PR 7
 construct = "sec.hardcoded_secrets"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-03 exists; cross-language expansion pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_03_hardcoded_secrets_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-03 verified on Python incl. test-file skip; cross-language expansion pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.missing_auth_guard"
@@ -560,9 +566,10 @@ limitations = ["Line-based SEC-04 exists; integrate details.rs route/middleware 
 construct = "sec.missing_auth_guard"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-04 exists; integrate details.rs route/middleware extraction (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_04_missing_auth_guard_positive_and_allowlist"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-04 verified on Python incl. /health allowlist; integrate details.rs routes/middleware (PR 7)"]
 
 [[construct_support]]
 construct = "sec.xss_unsafe_html"
