@@ -294,41 +294,45 @@ limitations = []
 feature = "clone_detection"
 language = "javascript"
 extensions = [".js", ".mjs", ".cjs", ".jsx"]
-implementation = "planned"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
-test_ids = []
-limitations = ["Not yet implemented in clone_gate.rs"]
+test_ids = ["test_clone_detection_js_near_duplicate_and_negatives", "test_clone_lang_discriminants_and_cache_schema_compat", "test_unavailable_grammar_errors_explicitly"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Requires bundled-extra-langs or dynamically installed javascript grammar"]
 
 [[support]]
 feature = "clone_detection"
 language = "typescript"
 extensions = [".ts", ".mts", ".cts"]
-implementation = "planned"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
-test_ids = []
-limitations = ["Not yet implemented in clone_gate.rs"]
+test_ids = ["test_clone_detection_ts_near_duplicate_and_negatives", "test_clone_lang_discriminants_and_cache_schema_compat"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Requires bundled-extra-langs or dynamically installed typescript grammar"]
 
 [[support]]
 feature = "clone_detection"
 language = "tsx"
 extensions = [".tsx"]
-implementation = "planned"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
-test_ids = []
-limitations = ["Not yet implemented in clone_gate.rs"]
+test_ids = ["test_clone_detection_tsx_near_duplicate_and_negatives", "test_clone_lang_discriminants_and_cache_schema_compat"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Requires bundled-extra-langs or dynamically installed tsx grammar"]
 
 [[support]]
 feature = "clone_detection"
 language = "go"
 extensions = [".go"]
-implementation = "planned"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-analyzer/src/clone_gate.rs"
-test_ids = []
-limitations = ["Not yet implemented in clone_gate.rs"]
+test_ids = ["test_clone_detection_go_near_duplicate_receiver_and_negatives", "test_clone_lang_discriminants_and_cache_schema_compat"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Requires bundled-extra-langs or dynamically installed go grammar"]
 
 # --- Details (param defaults / call-site args) ---
 [[support]]
@@ -357,41 +361,45 @@ limitations = []
 feature = "details"
 language = "javascript"
 extensions = [".js", ".mjs", ".cjs", ".jsx"]
-implementation = "unsupported"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-semantic/src/details.rs"
-test_ids = []
-limitations = ["Parameter defaults and call-site argument extraction not yet implemented for ECMAScript"]
+test_ids = ["test_js_control_flow_calls_and_params"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Framework route decorator extraction remains Python/Rust only"]
 
 [[support]]
 feature = "details"
 language = "typescript"
 extensions = [".ts", ".mts", ".cts"]
-implementation = "unsupported"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-semantic/src/details.rs"
-test_ids = []
-limitations = ["Parameter defaults and call-site argument extraction not yet implemented for ECMAScript"]
+test_ids = ["test_ts_method_definition_and_params"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Framework route decorator extraction remains Python/Rust only"]
 
 [[support]]
 feature = "details"
 language = "tsx"
 extensions = [".tsx"]
-implementation = "unsupported"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-semantic/src/details.rs"
-test_ids = []
-limitations = ["Parameter defaults and call-site argument extraction not yet implemented for TSX"]
+test_ids = ["test_tsx_component_invocations_are_distinct_from_ordinary_calls"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["JSX components emitted as separate ComponentCallSiteRecord entries"]
 
 [[support]]
 feature = "details"
 language = "go"
 extensions = [".go"]
-implementation = "unsupported"
-verification = "not_tested"
+implementation = "supported"
+verification = "unit_verified"
 implementation_module = "crates/tarkik-semantic/src/details.rs"
-test_ids = []
-limitations = ["Parameter defaults and call-site argument extraction not yet implemented for Go"]
+test_ids = ["test_go_control_flow_calls_and_no_fake_defaults"]
+last_verified_commit = "c2b4cb4623515c0822f7f1457bec88fe4e035624"
+limitations = ["Go has no default parameter values; variadic params are marked optional with default_value = None"]
 
 # --- Dead Code SCC (CSS/HTML explicitly live-rooted) ---
 [[support]]
