@@ -127,7 +127,7 @@ jobs:
           "TARKIK_MCP_BIN=$(Join-Path $binDir 'tarkik-mcp.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache bare mirror
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: repos-cache/${{ matrix.repo }}.git
           key: realworld-mirror-${{ matrix.repo }}-${{ hashFiles('ci/real-world-repos.json') }}
