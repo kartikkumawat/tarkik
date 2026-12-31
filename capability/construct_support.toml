@@ -162,17 +162,19 @@ limitations = ["ScopeKind::Global and Module exist in scope.rs; dedicated module
 construct = "scope.global_module_package"
 language = "go"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Needs dedicated ScopeKind::Package variant (PR 3)"]
+verification = "unit_verified"
+test_ids = ["scope::tests::test_namespace_package_and_closure_captures"]
+last_verified_commit = "4d078ec"
+limitations = ["ScopeKind::Package added to ScopeTree; Go AST package-scope emission still pending"]
 
 [[construct_support]]
 construct = "scope.namespace"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["ScopeKind::Namespace not yet added to scope.rs (PR 3)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["scope::tests::test_namespace_package_and_closure_captures"]
+last_verified_commit = "4d078ec"
+limitations = ["ScopeKind::Namespace added to ScopeTree; TS AST namespace-scope emission still pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"

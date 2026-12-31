@@ -4,6 +4,54 @@ use smallvec::SmallVec;
 use tarkik_core::{Confidence, Span, SymbolKind, Visibility};
 use tarkik_language::ParameterInfo;
 
+/// Compact zero-dependency bitflags describing declaration modifiers.
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DeclarationFlags(u16);
+
+impl DeclarationFlags {
+    /// No modifier flags set.
+    pub const NONE: Self = Self(0);
+    /// Constant / immutable binding (`const`, `final`).
+    pub const CONST: Self = Self(1 << 0);
+    /// Static / class-level member (`static`).
+    pub const STATIC: Self = Self(1 << 1);
+    /// Abstract method or class (`abstract`).
+    pub const ABSTRACT: Self = Self(1 << 2);
+    /// Virtual overridable method (`virtual`).
+    pub const VIRTUAL: Self = Self(1 << 3);
+    /// Overrides a parent/base declaration (`override`).
+    pub const OVERRIDE: Self = Self(1 << 4);
+    /// Read-only attribute or property (`readonly`, `@property` getter-only).
+    pub const READONLY: Self = Self(1 << 5);
+    /// Generator function yielding values (`function*`, `yield`).
+    pub const GENERATOR: Self = Self(1 << 6);
+    /// Variadic parameter list (`...args`, `*args`, `**kwargs`).
+    pub const VARIADIC: Self = Self(1 << 7);
+    /// Constructor method (`constructor`, `__init__`, `new`).
+    pub const CONSTRUCTOR: Self = Self(1 << 8);
+    /// Destructor / finalizer method (`Drop`, `__del__`).
+    pub const DESTRUCTOR: Self = Self(1 << 9);
+
+    /// Returns true if all bits in `flag` are set.
+    #[inline]
+    pub const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    /// Returns a new flag set with `flag` enabled.
+    #[inline]
+    pub const fn union(self, flag: Self) -> Self {
+        Self(self.0 | flag.0)
+    }
+
+    /// Returns true if no flags are set.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// Represents an authoritative declaration discovered during syntax parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedDeclaration {
@@ -29,6 +77,8 @@ pub struct ParsedDeclaration {
     pub decorators: SmallVec<[String; 2]>,
     /// Generic type parameters (e.g. `<T: Display, E>`).
     pub generics: Option<String>,
+    /// Modifier bitflags (`const`, `static`, `abstract`, `override`, `readonly`, `generator`, etc.).
+    pub flags: DeclarationFlags,
     /// Confidence tier (Principle 5: direct AST declarations are `Confirmed`).
     pub confidence: Confidence,
 }
@@ -58,8 +108,15 @@ impl ParsedDeclaration {
             is_async: false,
             decorators: SmallVec::new(),
             generics: None,
+            flags: DeclarationFlags::NONE,
             confidence: Confidence::Confirmed,
         }
+    }
+
+    /// Sets modifier bitflags on this declaration.
+    pub fn with_flags(mut self, flags: DeclarationFlags) -> Self {
+        self.flags = flags;
+        self
     }
 
     /// Sets the asynchronous flag.
@@ -97,5 +154,37 @@ impl ParsedDeclaration {
             sig.push_str(&format!(" -> {ret}"));
         }
         sig
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarkik_core::Position;
+
+    #[test]
+    fn test_declaration_flags_round_trip() {
+        let span = Span::new(Position::new(1, 1, 0), Position::new(1, 10, 9));
+        let decl = ParsedDeclaration::new(
+            SymbolKind::Method,
+            "create",
+            "Service::create",
+            span,
+            Visibility::Public,
+            SmallVec::new(),
+            None,
+            None,
+        )
+        .with_flags(
+            DeclarationFlags::STATIC
+                .union(DeclarationFlags::GENERATOR)
+                .union(DeclarationFlags::READONLY),
+        );
+        assert!(decl.flags.contains(DeclarationFlags::STATIC));
+        assert!(decl.flags.contains(DeclarationFlags::GENERATOR));
+        assert!(decl.flags.contains(DeclarationFlags::READONLY));
+        assert!(!decl.flags.contains(DeclarationFlags::ABSTRACT));
+        assert!(!decl.flags.is_empty());
+        assert!(DeclarationFlags::NONE.is_empty());
     }
 }
