@@ -267,6 +267,30 @@ fn extract_name_fast<'a>(
     PreResolvedFields::child_by_id(node, fields.name).and_then(|n| safe_utf8_text(&n, source))
 }
 
+fn unwrap_react_component_fn<'a>(node: Node<'a>, source: &[u8], depth: usize) -> Option<Node<'a>> {
+    if depth > 4 {
+        return None;
+    }
+    match node.kind() {
+        "arrow_function" | "function_expression" | "generator_function" => Some(node),
+        "call_expression" => {
+            let func = node.child_by_field_name("function")?;
+            let callee = safe_utf8_text(&func, source)?.trim();
+            let is_react_hoc = matches!(
+                callee,
+                "memo" | "React.memo" | "forwardRef" | "React.forwardRef"
+            );
+            if !is_react_hoc {
+                return None;
+            }
+            let args = node.child_by_field_name("arguments")?;
+            let first = args.named_child(0)?;
+            unwrap_react_component_fn(first, source, depth + 1)
+        }
+        _ => None,
+    }
+}
+
 /// Filters known upstream Tree-sitter 0.23 grammar false positives on valid JSX/CSS syntax
 /// without hiding real syntax errors (e.g. `} finaly {` or broken CSS declarations):
 ///
@@ -730,13 +754,8 @@ pub fn walk_cst_cursor(
                                             let is_exported = is_inline_exported
                                                 || js_exported_idents.contains(name);
                                             let val_node = node.child_by_field_name("value");
-                                            if let Some(val_node) = val_node.filter(|v| {
-                                                matches!(
-                                                    v.kind(),
-                                                    "arrow_function"
-                                                        | "function_expression"
-                                                        | "generator_function"
-                                                )
+                                            if let Some(val_node) = val_node.and_then(|v| {
+                                                unwrap_react_component_fn(v, source, 0)
                                             }) {
                                                 let visibility = if is_exported {
                                                     tarkik_core::Visibility::Public
@@ -1391,6 +1410,42 @@ export default config;
         assert!(
             !parsed.syntax_errors.is_empty(),
             "real typo `}} finaly {{` MUST still be reported as a syntax error"
+        );
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_react_hoc_memo_and_forward_ref_component_indexing() {
+        let reg = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = crate::ParserPool::new(reg);
+        let jsx = r#"
+const Card = memo((props) => <div>{props.title}</div>);
+export const Modal = React.forwardRef(function ModalInner(props, ref) {
+    return <div ref={ref}>{props.children}</div>;
+});
+export const Panel = memo(forwardRef((props, ref) => <section ref={ref} />));
+const notHoc = createThing(() => 1);
+"#;
+        let parsed = pool
+            .parse_source(SupportedLanguage::JavaScript, jsx)
+            .expect("parse jsx");
+        let find = |name: &str| parsed.declarations.iter().find(|d| d.name == name);
+
+        let card = find("Card").expect("memo-wrapped Card must be indexed");
+        assert_eq!(card.kind, SymbolKind::Function);
+        assert_eq!(card.visibility, tarkik_core::Visibility::Private);
+
+        let modal = find("Modal").expect("React.forwardRef-wrapped Modal must be indexed");
+        assert_eq!(modal.kind, SymbolKind::Function);
+        assert_eq!(modal.visibility, tarkik_core::Visibility::Public);
+
+        let panel = find("Panel").expect("memo(forwardRef(...)) Panel must be indexed");
+        assert_eq!(panel.kind, SymbolKind::Function);
+        assert_eq!(panel.visibility, tarkik_core::Visibility::Public);
+
+        assert!(
+            find("notHoc").is_none(),
+            "non-HOC call must not be misclassified as a function symbol"
         );
     }
 }
