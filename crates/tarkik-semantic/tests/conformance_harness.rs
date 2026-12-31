@@ -127,6 +127,90 @@ fn eval_assertion(
                 Err(format!("expected declaration '{expected}', got {got:?}"))
             }
         }
+        "declaration_is_async" => {
+            let (name, want) = expected
+                .split_once(':')
+                .ok_or_else(|| format!("expected 'name:true|false', got '{expected}'"))?;
+            let want_async: bool = want
+                .parse()
+                .map_err(|_| format!("invalid bool in '{expected}'"))?;
+            let parsed = pool
+                .parse_source(lang, source)
+                .map_err(|e| format!("parse error: {e}"))?;
+            let decl = parsed
+                .declarations
+                .iter()
+                .find(|d| d.name == name)
+                .ok_or_else(|| format!("declaration '{name}' not found"))?;
+            if decl.is_async == want_async {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected '{name}' is_async={want_async}, got {}",
+                    decl.is_async
+                ))
+            }
+        }
+        "declaration_param_count" => {
+            let (name, want) = expected
+                .split_once(':')
+                .ok_or_else(|| format!("expected 'name:count', got '{expected}'"))?;
+            let want_n: usize = want
+                .parse()
+                .map_err(|_| format!("invalid count in '{expected}'"))?;
+            let parsed = pool
+                .parse_source(lang, source)
+                .map_err(|e| format!("parse error: {e}"))?;
+            let decl = parsed
+                .declarations
+                .iter()
+                .find(|d| d.name == name)
+                .ok_or_else(|| format!("declaration '{name}' not found"))?;
+            if decl.parameters.len() == want_n {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected '{name}' param_count={want_n}, got {}",
+                    decl.parameters.len()
+                ))
+            }
+        }
+        "cfg_loop_count" | "cfg_loop_back_edge_count" => {
+            let want_n: usize = expected
+                .parse()
+                .map_err(|_| format!("invalid count in '{expected}'"))?;
+            let cfgs = extract_function_cfgs_with_language(lang, ts_lang, source.as_bytes())
+                .map_err(|e| format!("CFG error: {e}"))?;
+            let got = match kind {
+                "cfg_loop_count" => cfgs
+                    .iter()
+                    .map(|c| {
+                        c.nodes
+                            .iter()
+                            .filter(|n| matches!(n.kind, CfgNodeKind::LoopHeader { .. }))
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(0),
+                _ => cfgs
+                    .iter()
+                    .map(|c| {
+                        c.edges
+                            .iter()
+                            .filter(|e| e.kind == CfgEdgeKind::LoopBack)
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(0),
+            };
+            if got >= want_n {
+                Ok(())
+            } else {
+                Err(format!(
+                    "CFG assertion '{kind}' expected >= {want_n}, got {got}"
+                ))
+            }
+        }
         "cfg_loop_header"
         | "cfg_loop_back"
         | "cfg_branch"
@@ -172,6 +256,30 @@ fn eval_assertion(
                 Ok(())
             } else {
                 Err(format!("CFG assertion '{kind}' not satisfied"))
+            }
+        }
+        "dfg_use_count_min" => {
+            let (name, want) = expected
+                .split_once(':')
+                .ok_or_else(|| format!("expected 'name:min_uses', got '{expected}'"))?;
+            let min_uses: usize = want
+                .parse()
+                .map_err(|_| format!("invalid count in '{expected}'"))?;
+            let dfgs = extract_function_dfgs_with_language(lang, ts_lang, source.as_bytes())
+                .map_err(|e| format!("DFG error: {e}"))?;
+            let got = dfgs
+                .iter()
+                .flat_map(|d| d.bindings.iter())
+                .filter(|b| b.name == name)
+                .map(|b| b.uses.len())
+                .max()
+                .unwrap_or(0);
+            if got >= min_uses {
+                Ok(())
+            } else {
+                Err(format!(
+                    "DFG '{name}' expected >= {min_uses} uses, got {got}"
+                ))
             }
         }
         "dfg_binding_present"
@@ -593,4 +701,47 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         "conformance manifest failures:\n{}",
         failures.join("\n")
     );
+}
+
+#[test]
+fn conformance_assertion_evaluator_catches_mutated_expectations() {
+    let registry = Arc::new(LanguageRegistry::new());
+    let pool = ParserPool::new(Arc::clone(&registry));
+    let rs_async = "pub async fn fetch_user(id: i32) -> i32 { id }\n";
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        rs_async,
+        "declaration_is_async",
+        "fetch_user:false"
+    )
+    .is_err());
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        rs_async,
+        "declaration_param_count",
+        "fetch_user:2"
+    )
+    .is_err());
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        "pub fn one() { loop { work(); } }\n",
+        "cfg_loop_count",
+        "2"
+    )
+    .is_err());
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        "struct A;\n",
+        "oop_relation",
+        "extends:A->B"
+    )
+    .is_err());
 }
