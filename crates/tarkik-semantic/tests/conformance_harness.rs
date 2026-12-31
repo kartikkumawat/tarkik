@@ -254,9 +254,53 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         let _ = pool.parse_source(lang, samples.malformed);
         let _ = pool.parse_source(lang, samples.truncated);
 
+        // Metamorphic invariance: prepending comments + blank lines preserves declaration names
+        let commented = format!("{}\n\n{}", samples.comment_only, samples.minimal);
+        let p_meta = pool.parse_source(lang, &commented).unwrap_or_else(|e| {
+            panic!("metamorphic comment-invariance parse failed for {lang_id}: {e}")
+        });
+        let names_orig: Vec<&str> = p1.declarations.iter().map(|d| d.name.as_str()).collect();
+        let names_meta: Vec<&str> = p_meta
+            .declarations
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            names_orig, names_meta,
+            "metamorphic comment/whitespace invariance failed for {lang_id}"
+        );
+
         executed_langs.insert(lang_id.as_str());
         lng_passed += 1;
     }
+
+    // 3b. Per-extension independence check (LNG-017 / LNG-018): every extension in extensions.toml
+    // must independently resolve to its registered language (including compound .d.ts/.d.mts/.d.cts).
+    let extensions_toml = load_toml_value("capability/extensions.toml");
+    let mut extensions_checked = 0usize;
+    for ext_entry in extensions_toml["extensions"]
+        .as_array()
+        .expect("extensions array")
+    {
+        let ext = ext_entry["extension"].as_str().expect("extension");
+        let expected_lang = ext_entry["language"].as_str().expect("extension language");
+        let sample_name = format!("fixture{ext}");
+        let detected = SupportedLanguage::from_path(std::path::Path::new(&sample_name))
+            .unwrap_or_else(|| {
+                panic!("LNG-017/018: extension '{ext}' failed SupportedLanguage::from_path")
+            });
+        assert_eq!(
+            detected.as_str(),
+            expected_lang,
+            "LNG-017/018: extension '{ext}' resolved to '{}', expected '{expected_lang}'",
+            detected.as_str()
+        );
+        extensions_checked += 1;
+    }
+    assert!(
+        extensions_checked >= 16,
+        "expected >=16 registered extensions verified independently, got {extensions_checked}"
+    );
 
     assert!(
         lng_passed >= 4,
