@@ -48,8 +48,10 @@ pub use database::{
     SchemaModel, ValidationRule,
 };
 pub use details::{
-    extract_rich_file_details, sync_call_sites_with_references, BranchKind, CallSiteRecord,
-    ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding, SymbolDetails,
+    extract_rich_file_details, sync_call_sites_with_references,
+    sync_component_call_sites_with_references, BranchKind, CallSiteRecord, ComponentCallSiteRecord,
+    ComponentProp, ControlFlowBranch, ParameterSpec, PassedArgument, RichFileDetails, RouteBinding,
+    SymbolDetails,
 };
 pub use error::{SemanticError, SemanticResult};
 pub use js_paths::{
