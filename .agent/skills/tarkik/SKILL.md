@@ -183,4 +183,17 @@ Always follow [docs/guides/release_and_security_runbook.md](docs/guides/release_
   - Emit typed `structuredContent` alongside backwards-compatible `content[].text` in `CallToolResult::json`.
 - **Keep E2E tests & docs aligned:** Update `tests/e2e/tests/tier2_boundary_corner_cases.rs`, `README.md` tool counts, and `docs/guides/` in the same change whenever CLI or MCP contracts change.
 
+---
+
+## 7. Release Notes, Changelog & Discussions Policy
+
+Whenever implementing notable features, fixes, performance work, or cutting a release:
+
+1. **Maintain `CHANGELOG.md`:** Add user-facing bullets under `## [Unreleased]` (`Added`, `Fixed`, `Changed`, `Performance`, `Security`, `CI & Release Automation`). When cutting `vX.Y.Z`, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD` and add a fresh empty `## [Unreleased]` header above it.
+2. **Label PRs to match `.github/release.yml`:** GitHub's `generate_release_notes: true` builds release notes from **merged PR titles, numbers, and labels** (not issue comments or direct commits). Apply the right label (`bug`, `enhancement`, `language-support`, `performance`, `security`, `documentation`, `ci`, `dependencies`) before merging.
+3. **Sync versions & docs:** Keep `Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `crates/tarkik-python/pyproject.toml`, `README.md`, and `docs/guides/standalone_executable_guide.md` on the exact same version. Update `capability/support.toml` conservatively only with real passing `test_ids` and commit SHA.
+4. **Automated release announcements:** `.github/workflows/release.yml` uses `discussions: write` and `discussion_category_name: "Announcements"` on `softprops/action-gh-release@v3` so every tagged release automatically publishes its categorized release notes to **GitHub Discussions → Announcements**.
+5. **Multilingual READMEs (`docs/i18n/`):** `README.md` (English) is authoritative. On major releases or breaking CLI/install changes, sync the translated READMEs (`zh-CN`, `es`, `hi`, `ar`, `pt-BR`, `fr`, `ja`) per `docs/i18n/LOCALIZATION.md`.
+
+
 

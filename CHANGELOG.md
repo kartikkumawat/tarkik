@@ -4,6 +4,67 @@ All notable changes to **Tarkik Engine** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `.github/release.yml`: Categorized GitHub release notes mapped to PR labels (`Breaking Changes`, `Features`, `Bug Fixes`, `Languages & Grammars`, `Performance`, `Security`, `Documentation & Community`, `Maintenance & CI`).
+- `.github/dependabot.yml`: Weekly grouped dependency updates for `cargo`, `github-actions`, and `pip` (`crates/tarkik-python`).
+- `ROADMAP.md`, `FAQ.md`, `MAINTAINERS.md`, and `docs/i18n/LOCALIZATION.md`.
+- Full-parity multilingual READMEs in `docs/i18n/` (`zh-CN`, `es`, `hi`, `ar`, `pt-BR`, `fr`, `ja`) alongside English `README.md`, with Discussions badge and unified switcher.
+- `.github/PULL_REQUEST_TEMPLATE/` category templates (`bug_fix.md`, `feature.md`, `language_support.md`).
+
+### CI & Release Automation
+- `.github/workflows/release.yml`: Added `discussions: write` and `discussion_category_name: "Announcements"` so every release automatically posts its notes to GitHub Discussions → Announcements.
+
+## [0.3.12] - 2026-12-31
+
+### Added
+- **P1.1 — Structural clone detection for JS, TS, TSX, and Go** (`#15`): Passes caller `&LanguageRegistry` into `clone_gate.rs` (explicit `Err` for unavailable grammars), preserves `CloneLang::Rust = 0` and `Python = 1`, bumps `CLONE_SCHEMA_VERSION` `1 → 2` with v1 rejection / v2 round-trip tests, and adds receiver-qualified Go method identity.
+- **P1.2 — Semantic `details` for JS, TS, TSX, and Go** (`#14`): Control flow (`BranchKind::Defer`, `BranchKind::GoRoutine`), call-site/argument extraction, distinct `ComponentCallSiteRecord` for JSX components, and honest Go parameter representation (no fabricated defaults; variadic marked optional).
+- **P0 — React HOC component indexing** (`#17`): Indexes `memo`, `React.memo`, `forwardRef`, `React.forwardRef`, and nested `memo(forwardRef(...))` components in `cst_walker.rs`.
+- **Capability Registry:** Promoted `clone_detection` and `details` for JS, TS, TSX, and Go to `supported` / `unit_verified` in `capability/support.toml`.
+
+### Fixed
+- **P1.3 — Scope-qualified 3-tier dead-code exemptions** (`#16`): Replaced broad bare-name `global_exempt_names` with `resolved_ids`, `module_scoped` `(normalized_path, symbol_name)`, and narrow fallbacks (`css_keyframe_names` for `.css`, Rust `pub use`, Python `__all__`), eliminating cross-file name-collision false negatives.
+
+### Verified / Closed Issues
+- Closed `#10`, `#11`, and `#12` after contributor confirmation in `v0.3.11` (`Browser`, `Checklist`, and `useEndPoint` all confirmed as true positives).
+
+## [0.3.11] - 2026-12-30
+
+### Added
+- Wired `JsPathAliasConfig::resolve_module_specifier()` into `tarkik-semantic/src/pipeline.rs` so all ECMAScript imports (named, default, namespace, `#imports`, conditional `exports`, `@/`/`~/`/`baseUrl`, extension substitution) normalize before Phase 3.2 reference resolution.
+
+### Fixed
+- Filtered double-`&#` JSX attribute `ERROR` recovery in `tree-sitter-javascript` 0.23 (`cst_walker.rs`), reducing the minimal password `pattern` repro from `3 → 0` syntax errors while keeping real typos like `} finaly {` reported.
+
+## [0.3.10] - 2026-12-30
+
+### Added
+- **PR #13 — Native JS/TS Module Resolution & Smart Dead-Code Analysis:**
+  - `tarkik-semantic/src/js_paths.rs`: Zero-dependency `tsconfig.json` / `jsconfig.json` (JSONC, `extends` cycles & diagnostics, `baseUrl`, `paths`), `package.json` `#imports` & conditional `exports`, `moduleResolution` (`bundler`, `node16`, `nodenext`), extension substitution (`.js` → `.ts`/`.tsx`/`.d.ts`), cross-platform Windows/UNC/root path checks, and structured `ModuleResolution`.
+  - Next.js convention entrypoint and exported route/page/layout root seeding (gated on `"next"` in `package.json`).
+  - `DeadCodeFinding.why` evidence strings, `unresolved_reference_count`, and `DeadCodeReport.{confirmed_count, inferred_count}`.
+
+### Fixed
+- `review-proof HEAD` now computes real per-file `symbol_count` in `review_pack.rs` instead of hardcoding `0` (`#12`).
+- Filtered bare `&` / `&#` in JSX text/attributes and comma-separated CSS `@keyframes` selectors (`0%, 100%`), cutting syntax error FPs from `11 → 3` (`#12`).
+
+## [0.3.9] - 2026-12-30
+
+### Fixed
+- Initialized `external_references: 0` in remaining `tarkik-impact` test helpers.
+- Shipped alongside `v0.3.8` fixes for JS/TS default/named exports, renamed default imports (`#11`), deterministic `SymbolNameIndex`, and external bare-package reference splitting.
+
+## [0.3.0 – 0.3.8] - 2026-12-26 – 2026-12-30
+
+### Highlights
+- On-demand signed dynamic grammar add-ons (`typescript`, `tsx`, `javascript`, `go`) with `tarkik lang install/activate/deactivate` and `tarkik-mcp` dynamic grammar support (`v0.3.1`–`v0.3.3`).
+- Multi-language CFG & scope-aware DFG extraction for TypeScript, TSX, JavaScript/JSX, and Go (`v0.3.5`).
+- Canonical Capability Registry (`capability/*.toml`) and strict CI auditor.
+- Cross-file CSS `animation` / `animation-name` reference tracing and JS/TS/TSX arrow-function component indexing (`v0.3.6`, closed `#9`).
+- `tarkik-ui` ↔ `tarkik-explorer` alias, GitHub SEO & `llms.txt`, and `docs/guides/supported_languages.md`.
+
+### Earlier Unreleased (pre-0.3.0)
+
 ### Fixed
 - `tarkik-core`: Replaced `thread::sleep(500ms)` polling in `SystemProfiler` with `Condvar::wait_timeout_while` for instant shutdown and guaranteed final resource sample on fast (`<5s`) runs.
 - `tarkik-analyzer`: Eliminated `SQL-02` false positives on Python docstrings (`expression_statement > string`) and English prose by requiring strict `DELETE FROM <table>` / `UPDATE <table> SET` syntax.
