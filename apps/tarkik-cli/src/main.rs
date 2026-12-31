@@ -2955,11 +2955,12 @@ fn run_pack(
 fn run_find_reusable(query: &str, target_dir_opt: Option<PathBuf>, json_mode: bool) -> Result<()> {
     let root = resolve_target_dir(target_dir_opt)?;
     let registry = build_configured_registry();
-    let pipeline = SemanticPipeline::new(registry);
+    let pipeline = SemanticPipeline::new(Arc::clone(&registry));
     let summary = pipeline.ingest_repository(&root)?;
     let graph = GraphBuilder::build(&summary, pipeline.symbol_table());
 
-    let mut report = tarkik_analyzer::find_reusable(&root, query, &graph, pipeline.interner())?;
+    let mut report =
+        tarkik_analyzer::find_reusable(&root, query, &graph, pipeline.interner(), &registry)?;
     // Resolve `file_id:<id>` placeholders into workspace relative paths for FST/BM25 results.
     let mut id_to_path = HashMap::with_capacity(summary.files.len());
     for f in &summary.files {

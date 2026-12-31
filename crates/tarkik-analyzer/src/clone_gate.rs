@@ -23,13 +23,13 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tarkik_filesystem::RepositoryScanner;
 use tarkik_graph::TarkikGraph;
-use tarkik_language::{LanguageAdapter, PythonAdapter, RustAdapter, SupportedLanguage};
+use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tree_sitter::{Node, Parser};
 
 /// Binary magic header for `.tarkik/clones.cache.bin`.
 pub const CLONE_CACHE_MAGIC: [u8; 4] = *b"TKC1";
 /// Binary schema version for `.tarkik/clones.cache.bin`.
-pub const CLONE_SCHEMA_VERSION: u32 = 1;
+pub const CLONE_SCHEMA_VERSION: u32 = 2;
 /// Number of fixed-seed MinHash permutations per function signature.
 pub const MINHASH_PERMS: usize = 64;
 /// Number of LSH bands (`16 * 4 = 64`).
@@ -56,6 +56,14 @@ pub enum CloneLang {
     Rust = 0,
     /// Python source file.
     Python = 1,
+    /// Go source file.
+    Go = 2,
+    /// TypeScript source file.
+    TypeScript = 3,
+    /// TSX source file.
+    Tsx = 4,
+    /// JavaScript / JSX source file.
+    JavaScript = 5,
 }
 
 impl CloneLang {
@@ -63,12 +71,11 @@ impl CloneLang {
         match lang {
             SupportedLanguage::Rust => Some(Self::Rust),
             SupportedLanguage::Python => Some(Self::Python),
-            SupportedLanguage::Go
-            | SupportedLanguage::TypeScript
-            | SupportedLanguage::Tsx
-            | SupportedLanguage::JavaScript
-            | SupportedLanguage::Css
-            | SupportedLanguage::Html => None,
+            SupportedLanguage::Go => Some(Self::Go),
+            SupportedLanguage::TypeScript => Some(Self::TypeScript),
+            SupportedLanguage::Tsx => Some(Self::Tsx),
+            SupportedLanguage::JavaScript => Some(Self::JavaScript),
+            SupportedLanguage::Css | SupportedLanguage::Html => None,
         }
     }
 
@@ -76,6 +83,10 @@ impl CloneLang {
         match v {
             0 => Some(Self::Rust),
             1 => Some(Self::Python),
+            2 => Some(Self::Go),
+            3 => Some(Self::TypeScript),
+            4 => Some(Self::Tsx),
+            5 => Some(Self::JavaScript),
             _ => None,
         }
     }
@@ -418,12 +429,35 @@ fn is_test_rel_path(rel_path: &str) -> bool {
     let lower = rel_path.replace('\\', "/").to_lowercase();
     lower.starts_with("tests/")
         || lower.contains("/tests/")
+        || lower.starts_with("__tests__/")
+        || lower.contains("/__tests__/")
         || lower.ends_with("_test.rs")
         || lower.ends_with("_tests.rs")
+        || lower.ends_with("_test.go")
         || lower
             .rsplit('/')
             .next()
             .is_some_and(|f| f.starts_with("test_") && f.ends_with(".py"))
+        || [
+            ".test.js",
+            ".test.jsx",
+            ".test.mjs",
+            ".test.cjs",
+            ".spec.js",
+            ".spec.jsx",
+            ".spec.mjs",
+            ".spec.cjs",
+            ".test.ts",
+            ".test.tsx",
+            ".test.mts",
+            ".test.cts",
+            ".spec.ts",
+            ".spec.tsx",
+            ".spec.mts",
+            ".spec.cts",
+        ]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
 }
 
 fn is_noise_ast_kind(kind: &str) -> bool {
@@ -448,26 +482,67 @@ fn is_noise_ast_kind(kind: &str) -> bool {
     )
 }
 
-fn normalized_ast_token(kind: &str) -> &str {
-    match kind {
-        "identifier" | "field_identifier" | "type_identifier" | "shorthand_field_identifier" => {
-            "ID"
-        }
-        "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal"
-        | "char_literal" | "boolean_literal" | "integer" | "float" | "string" | "true"
-        | "false" | "none" => "LIT",
-        other => other,
+fn normalized_ast_token(lang: CloneLang, kind: &str) -> &str {
+    match lang {
+        CloneLang::Rust | CloneLang::Python => match kind {
+            "identifier"
+            | "field_identifier"
+            | "type_identifier"
+            | "shorthand_field_identifier" => "ID",
+            "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal"
+            | "char_literal" | "boolean_literal" | "integer" | "float" | "string" | "true"
+            | "false" | "none" => "LIT",
+            other => other,
+        },
+        CloneLang::Go => match kind {
+            "identifier"
+            | "field_identifier"
+            | "type_identifier"
+            | "shorthand_field_identifier"
+            | "package_identifier"
+            | "label_name" => "ID",
+            "integer_literal"
+            | "int_literal"
+            | "float_literal"
+            | "imaginary_literal"
+            | "rune_literal"
+            | "string_literal"
+            | "interpreted_string_literal"
+            | "raw_string_literal"
+            | "char_literal"
+            | "boolean_literal"
+            | "true"
+            | "false"
+            | "nil" => "LIT",
+            other => other,
+        },
+        CloneLang::TypeScript | CloneLang::Tsx | CloneLang::JavaScript => match kind {
+            "identifier"
+            | "field_identifier"
+            | "type_identifier"
+            | "shorthand_field_identifier"
+            | "property_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "private_property_identifier"
+            | "predefined_type" => "ID",
+            "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal"
+            | "char_literal" | "boolean_literal" | "number" | "bigint" | "string"
+            | "string_fragment" | "template_string" | "regex" | "regex_pattern" | "true"
+            | "false" | "null" | "undefined" => "LIT",
+            other => other,
+        },
     }
 }
 
-fn extract_minhash_from_subtree(node: Node<'_>) -> (usize, usize, Vec<u64>) {
+fn extract_minhash_from_subtree(node: Node<'_>, lang: CloneLang) -> (usize, usize, Vec<u64>) {
     let mut tokens: Vec<&'static str> = Vec::with_capacity(64);
     let mut raw_tokens: Vec<String> = Vec::with_capacity(64);
     let mut stack = vec![node];
     while let Some(cur) = stack.pop() {
         let k = cur.kind();
         if !is_noise_ast_kind(k) {
-            let norm = normalized_ast_token(k);
+            let norm = normalized_ast_token(lang, k);
             if matches!(norm, "ID" | "LIT") {
                 tokens.push(norm);
             } else {
@@ -578,17 +653,92 @@ fn has_preceding_test_or_derive(node: Node<'_>, source: &[u8]) -> bool {
     false
 }
 
-/// Extracts MinHash AST clone entries for every function in `source`.
+fn synthetic_path_for_lang(lang: SupportedLanguage) -> &'static Path {
+    Path::new(match lang {
+        SupportedLanguage::Rust => "snippet.rs",
+        SupportedLanguage::Python => "snippet.py",
+        SupportedLanguage::Go => "snippet.go",
+        SupportedLanguage::TypeScript => "snippet.ts",
+        SupportedLanguage::Tsx => "snippet.tsx",
+        SupportedLanguage::JavaScript => "snippet.js",
+        SupportedLanguage::Css => "snippet.css",
+        SupportedLanguage::Html => "snippet.html",
+    })
+}
+
+fn resolve_ts_language(
+    registry: &LanguageRegistry,
+    lang: SupportedLanguage,
+    rel_path: &str,
+) -> Result<tree_sitter::Language> {
+    if let Some(adapter) = registry.get(lang) {
+        return Ok(adapter.tree_sitter_language());
+    }
+    if !registry.is_disabled(lang) {
+        let path = Path::new(rel_path);
+        let lookup_path = if SupportedLanguage::from_path(path) == Some(lang) {
+            path
+        } else {
+            synthetic_path_for_lang(lang)
+        };
+        if let Some(adapter) = registry.get_for_path(lookup_path) {
+            return Ok(adapter.tree_sitter_language());
+        }
+    }
+    anyhow::bail!(
+        "Tree-sitter grammar for {lang:?} is unavailable in the configured LanguageRegistry"
+    )
+}
+
+fn go_receiver_type(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let recv = node.child_by_field_name("receiver")?;
+    let mut cursor = recv.walk();
+    for child in recv.children(&mut cursor) {
+        if child.kind() == "parameter_declaration" {
+            let ty = child.child_by_field_name("type")?;
+            let text = ty.utf8_text(source).ok()?.trim();
+            let stripped = text.trim_start_matches('*').trim();
+            if !stripped.is_empty() {
+                return Some(stripped.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn named_var_binding_for_fn_expr(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let parent = node.parent()?;
+    if parent.kind() != "variable_declarator" {
+        return None;
+    }
+    let val = parent.child_by_field_name("value")?;
+    if val.id() != node.id() {
+        return None;
+    }
+    let name_node = parent.child_by_field_name("name")?;
+    if name_node.kind() != "identifier" {
+        return None;
+    }
+    let name = node_text(name_node, source);
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// Extracts MinHash AST clone entries for every function in `source` using the caller's
+/// [`LanguageRegistry`]. Returns an error if a clone-supported language grammar is unavailable.
 pub fn extract_file_clone_entries(
+    registry: &LanguageRegistry,
     lang: SupportedLanguage,
     rel_path: &str,
     source: &[u8],
 ) -> Result<Vec<CloneFunctionEntry>> {
-    let ts_lang = match lang {
-        SupportedLanguage::Rust => RustAdapter::new().tree_sitter_language(),
-        SupportedLanguage::Python => PythonAdapter::new().tree_sitter_language(),
-        _ => return Ok(Vec::new()),
+    let Some(clone_lang) = CloneLang::from_supported(lang) else {
+        return Ok(Vec::new());
     };
+    let ts_lang = resolve_ts_language(registry, lang, rel_path)?;
     let mut parser = Parser::new();
     parser.set_language(&ts_lang)?;
     let tree = parser
@@ -604,42 +754,138 @@ pub fn extract_file_clone_entries(
         let mut next_enclosing = enclosing.clone();
         let mut next_boiler = in_boiler;
 
-        if matches!(kind, "impl_item" | "class_definition") {
-            if let Some(t) = node
-                .child_by_field_name("type")
-                .or_else(|| node.child_by_field_name("name"))
-            {
-                next_enclosing = Some(node_text(t, source).to_string());
-            }
-            if kind == "impl_item" && is_rust_boilerplate_impl(node_text(node, source)) {
-                next_boiler = true;
-            }
-        }
+        match clone_lang {
+            CloneLang::Rust | CloneLang::Python => {
+                if matches!(kind, "impl_item" | "class_definition") {
+                    if let Some(t) = node
+                        .child_by_field_name("type")
+                        .or_else(|| node.child_by_field_name("name"))
+                    {
+                        next_enclosing = Some(node_text(t, source).to_string());
+                    }
+                    if kind == "impl_item" && is_rust_boilerplate_impl(node_text(node, source)) {
+                        next_boiler = true;
+                    }
+                }
 
-        if matches!(kind, "function_item" | "function_definition") {
-            let fn_name = node
-                .child_by_field_name("name")
-                .map(|n| node_text(n, source).to_string())
-                .unwrap_or_else(|| "<anon>".to_string());
-            let qual_name = match &enclosing {
-                Some(t) => format!("{t}::{fn_name}"),
-                None => fn_name.clone(),
-            };
-            let is_boiler =
-                is_test_path || next_boiler || has_preceding_test_or_derive(node, source);
-            let (normalized_ast_nodes, unique_4grams, signature) =
-                extract_minhash_from_subtree(node);
-            out.push(CloneFunctionEntry {
-                qual_name,
-                fn_name,
-                start_line: node.start_position().row as u32 + 1,
-                end_line: node.end_position().row as u32 + 1,
-                normalized_ast_nodes,
-                unique_4grams,
-                is_test_or_boilerplate: is_boiler,
-                signature,
-            });
-            continue;
+                if matches!(kind, "function_item" | "function_definition") {
+                    let fn_name = node
+                        .child_by_field_name("name")
+                        .map(|n| node_text(n, source).to_string())
+                        .unwrap_or_else(|| "<anon>".to_string());
+                    let qual_name = match &enclosing {
+                        Some(t) => format!("{t}::{fn_name}"),
+                        None => fn_name.clone(),
+                    };
+                    let is_boiler =
+                        is_test_path || next_boiler || has_preceding_test_or_derive(node, source);
+                    let (normalized_ast_nodes, unique_4grams, signature) =
+                        extract_minhash_from_subtree(node, clone_lang);
+                    out.push(CloneFunctionEntry {
+                        qual_name,
+                        fn_name,
+                        start_line: node.start_position().row as u32 + 1,
+                        end_line: node.end_position().row as u32 + 1,
+                        normalized_ast_nodes,
+                        unique_4grams,
+                        is_test_or_boilerplate: is_boiler,
+                        signature,
+                    });
+                    continue;
+                }
+            }
+            CloneLang::Go => {
+                if matches!(kind, "function_declaration" | "method_declaration") {
+                    let fn_name = node
+                        .child_by_field_name("name")
+                        .map(|n| node_text(n, source).to_string())
+                        .unwrap_or_else(|| "<anon>".to_string());
+                    let qual_name = if kind == "method_declaration" {
+                        match go_receiver_type(node, source) {
+                            Some(recv) => format!("{recv}::{fn_name}"),
+                            None => fn_name.clone(),
+                        }
+                    } else {
+                        fn_name.clone()
+                    };
+                    let (normalized_ast_nodes, unique_4grams, signature) =
+                        extract_minhash_from_subtree(node, clone_lang);
+                    out.push(CloneFunctionEntry {
+                        qual_name,
+                        fn_name,
+                        start_line: node.start_position().row as u32 + 1,
+                        end_line: node.end_position().row as u32 + 1,
+                        normalized_ast_nodes,
+                        unique_4grams,
+                        is_test_or_boilerplate: is_test_path,
+                        signature,
+                    });
+                    continue;
+                }
+            }
+            CloneLang::TypeScript | CloneLang::Tsx | CloneLang::JavaScript => {
+                if matches!(
+                    kind,
+                    "class_declaration" | "abstract_class_declaration" | "class"
+                ) {
+                    if let Some(name_node) = node.child_by_field_name("name") {
+                        let cls_name = node_text(name_node, source);
+                        if !cls_name.is_empty() {
+                            next_enclosing = Some(cls_name.to_string());
+                        }
+                    }
+                }
+
+                if matches!(
+                    kind,
+                    "function_declaration" | "generator_function_declaration" | "method_definition"
+                ) {
+                    let fn_name = node
+                        .child_by_field_name("name")
+                        .map(|n| node_text(n, source).to_string())
+                        .unwrap_or_else(|| "<anon>".to_string());
+                    let qual_name = match &enclosing {
+                        Some(t) => format!("{t}::{fn_name}"),
+                        None => fn_name.clone(),
+                    };
+                    let (normalized_ast_nodes, unique_4grams, signature) =
+                        extract_minhash_from_subtree(node, clone_lang);
+                    out.push(CloneFunctionEntry {
+                        qual_name,
+                        fn_name,
+                        start_line: node.start_position().row as u32 + 1,
+                        end_line: node.end_position().row as u32 + 1,
+                        normalized_ast_nodes,
+                        unique_4grams,
+                        is_test_or_boilerplate: is_test_path,
+                        signature,
+                    });
+                    continue;
+                }
+
+                if matches!(kind, "arrow_function" | "function_expression") {
+                    if let Some(fn_name) = named_var_binding_for_fn_expr(node, source) {
+                        let qual_name = match &enclosing {
+                            Some(t) => format!("{t}::{fn_name}"),
+                            None => fn_name.clone(),
+                        };
+                        let (normalized_ast_nodes, unique_4grams, signature) =
+                            extract_minhash_from_subtree(node, clone_lang);
+                        out.push(CloneFunctionEntry {
+                            qual_name,
+                            fn_name,
+                            start_line: node.start_position().row as u32 + 1,
+                            end_line: node.end_position().row as u32 + 1,
+                            normalized_ast_nodes,
+                            unique_4grams,
+                            is_test_or_boilerplate: is_test_path,
+                            signature,
+                        });
+                    }
+                    // Skip anonymous inline callbacks and do not descend inside function expressions.
+                    continue;
+                }
+            }
         }
 
         let count = node.child_count();
@@ -673,7 +919,10 @@ fn lsh_band_key(lang: CloneLang, band: usize, sig: &[u64]) -> u64 {
 }
 
 /// Lazily initializes/updates `.tarkik/clones.cache.bin` for the current workspace and prunes stale hashes.
-pub fn sync_clones_cache_for_workspace(repo_root: &Path) -> Result<Vec<CachedFileClones>> {
+pub fn sync_clones_cache_for_workspace(
+    repo_root: &Path,
+    registry: &LanguageRegistry,
+) -> Result<Vec<CachedFileClones>> {
     let entries = RepositoryScanner::new().scan_metadata_only(repo_root)?;
     let mut disk_files: Vec<(String, SupportedLanguage, [u8; 32], Vec<u8>)> = Vec::new();
     let mut active_hashes = HashSet::new();
@@ -723,7 +972,12 @@ pub fn sync_clones_cache_for_workspace(repo_root: &Path) -> Result<Vec<CachedFil
             let Some(clone_lang) = CloneLang::from_supported(*lang) else {
                 continue;
             };
-            let functions = extract_file_clone_entries(*lang, rel, bytes)?;
+            // Skip languages whose grammar is disabled or not yet installed in this registry
+            // without poisoning the cache with fake empty entries.
+            if registry.is_disabled(*lang) || registry.get_for_path(Path::new(rel)).is_none() {
+                continue;
+            }
+            let functions = extract_file_clone_entries(registry, *lang, rel, bytes)?;
             cache_map.insert(
                 *hash,
                 CachedFileClones {
@@ -778,8 +1032,22 @@ fn looks_like_code_or_file(repo_root: &Path, query: &str) -> bool {
         || query.contains(';')
         || query.starts_with("fn ")
         || query.starts_with("def ")
+        || query.starts_with("func ")
+        || query.starts_with("function ")
+        || query.starts_with("async function ")
+        || query.starts_with("export function ")
+        || query.starts_with("export async function ")
         || query.ends_with(".rs")
         || query.ends_with(".py")
+        || query.ends_with(".go")
+        || query.ends_with(".ts")
+        || query.ends_with(".tsx")
+        || query.ends_with(".mts")
+        || query.ends_with(".cts")
+        || query.ends_with(".js")
+        || query.ends_with(".jsx")
+        || query.ends_with(".mjs")
+        || query.ends_with(".cjs")
 }
 
 type LshBucketMap<'a> = HashMap<(usize, u64), Vec<(CloneLang, &'a str, &'a CloneFunctionEntry)>>;
@@ -815,11 +1083,12 @@ pub fn find_reusable(
     query_or_target: &str,
     graph: &TarkikGraph,
     interner: &tarkik_core::StringInterner,
+    registry: &LanguageRegistry,
 ) -> Result<FindReusableReport> {
     let fan_in_map = fan_in_lookup_map(graph, interner);
 
     if looks_like_code_or_file(repo_root, query_or_target) {
-        let cached = sync_clones_cache_for_workspace(repo_root)?;
+        let cached = sync_clones_cache_for_workspace(repo_root, registry)?;
         let lsh_buckets = build_lsh_buckets(&cached, FIND_REUSABLE_MIN_AST_NODES);
 
         // Extract query AST signatures from file path OR inline snippet.
@@ -827,22 +1096,36 @@ pub fn find_reusable(
         let query_entries: Vec<(CloneLang, String, CloneFunctionEntry)> = if direct.is_file() {
             let lang = SupportedLanguage::from_path(&direct)
                 .context("Unsupported file extension for AST clone matching")?;
-            let clone_lang = CloneLang::from_supported(lang)
-                .context("AST clone matching is currently supported for Rust and Python")?;
+            let clone_lang = CloneLang::from_supported(lang).context(
+                "AST clone matching is currently supported for Rust, Python, Go, TypeScript, TSX, and JavaScript",
+            )?;
             let bytes = fs::read(&direct)?;
             let rel = query_or_target.replace('\\', "/");
-            extract_file_clone_entries(lang, &rel, &bytes)?
+            extract_file_clone_entries(registry, lang, &rel, &bytes)?
                 .into_iter()
                 .map(|f| (clone_lang, rel.clone(), f))
                 .collect()
         } else {
             let lang = if query_or_target.contains("def ") {
                 SupportedLanguage::Python
+            } else if query_or_target.contains("func ") {
+                SupportedLanguage::Go
+            } else if query_or_target.contains("function ") || query_or_target.contains("=>") {
+                if query_or_target.contains(": ") && query_or_target.contains("/>") {
+                    SupportedLanguage::Tsx
+                } else if query_or_target.contains("interface ")
+                    || query_or_target.contains("readonly ")
+                    || query_or_target.contains("): ")
+                {
+                    SupportedLanguage::TypeScript
+                } else {
+                    SupportedLanguage::JavaScript
+                }
             } else {
                 SupportedLanguage::Rust
             };
             let clone_lang = CloneLang::from_supported(lang).unwrap_or(CloneLang::Rust);
-            extract_file_clone_entries(lang, "<snippet>", query_or_target.as_bytes())?
+            extract_file_clone_entries(registry, lang, "<snippet>", query_or_target.as_bytes())?
                 .into_iter()
                 .map(|f| (clone_lang, "<snippet>".to_string(), f))
                 .collect()
@@ -972,11 +1255,12 @@ pub fn evaluate_clone_gate(
     modified_files: &[String],
     graph: &TarkikGraph,
     interner: &tarkik_core::StringInterner,
+    registry: &LanguageRegistry,
 ) -> Result<Vec<CloneGateWarning>> {
     if modified_files.is_empty() {
         return Ok(Vec::new());
     }
-    let cached = sync_clones_cache_for_workspace(repo_root)?;
+    let cached = sync_clones_cache_for_workspace(repo_root, registry)?;
     let fan_in_map = fan_in_lookup_map(graph, interner);
     let lsh_buckets = build_lsh_buckets(&cached, VERIFY_DIFF_MIN_AST_NODES);
 
@@ -1100,16 +1384,18 @@ mod tests {
         fs::write(&a_path, big_helper_rust("compute_norm", "lhs")).unwrap();
         fs::write(&b_path, big_helper_rust("compute_dup", "rhs")).unwrap();
 
+        let registry = LanguageRegistry::new();
+
         // Lazy sidecar absent until explicitly synced (zero cold-scan overhead contract).
         assert!(!dir.path().join(".tarkik").join("clones.cache.bin").exists());
 
-        let synced = sync_clones_cache_for_workspace(dir.path()).unwrap();
+        let synced = sync_clones_cache_for_workspace(dir.path(), &registry).unwrap();
         assert_eq!(synced.len(), 2);
         assert!(dir.path().join(".tarkik").join("clones.cache.bin").exists());
 
         // Remove helper_b.rs -> re-sync prunes stale content_blake3 automatically.
         fs::remove_file(&b_path).unwrap();
-        let pruned = sync_clones_cache_for_workspace(dir.path()).unwrap();
+        let pruned = sync_clones_cache_for_workspace(dir.path(), &registry).unwrap();
         assert_eq!(pruned.len(), 1);
         assert_eq!(pruned[0].rel_path, "src/helper_a.rs");
     }
@@ -1136,6 +1422,7 @@ mod tests {
         )
         .unwrap();
 
+        let registry = LanguageRegistry::new();
         let interner = StringInterner::new();
         let mut graph = TarkikGraph::new();
         let s_name = interner.intern("canonical_helper");
@@ -1151,7 +1438,8 @@ mod tests {
             false,
         ));
 
-        let rep = find_reusable(dir.path(), "src/new_dup.rs", &graph, &interner).unwrap();
+        let rep =
+            find_reusable(dir.path(), "src/new_dup.rs", &graph, &interner, &registry).unwrap();
         assert_eq!(rep.routing, "minhash_lsh");
         assert!(
             rep.matches
@@ -1162,7 +1450,8 @@ mod tests {
             rep.matches
         );
 
-        let tiny_rep = find_reusable(dir.path(), "src/tiny.rs", &graph, &interner).unwrap();
+        let tiny_rep =
+            find_reusable(dir.path(), "src/tiny.rs", &graph, &interner, &registry).unwrap();
         assert!(tiny_rep.matches.is_empty());
 
         let warnings = evaluate_clone_gate(
@@ -1170,6 +1459,7 @@ mod tests {
             &["src/new_dup.rs".to_string()],
             &graph,
             &interner,
+            &registry,
         )
         .unwrap();
         assert!(
@@ -1188,5 +1478,458 @@ mod tests {
         // Make 1 band (4 rows) match (~6.25% Jaccard), well below 0.65.
         a[..4].fill(20);
         assert!(exact_minhash_jaccard(&a, &b) < FIND_REUSABLE_JACCARD_THRESHOLD);
+    }
+
+    #[test]
+    fn test_unavailable_grammar_errors_explicitly() {
+        let empty = LanguageRegistry::empty();
+        for (lang, rel, src) in [
+            (
+                SupportedLanguage::Go,
+                "src/a.go",
+                b"package p\nfunc foo() int { return 1 }\n".as_slice(),
+            ),
+            (
+                SupportedLanguage::TypeScript,
+                "src/a.ts",
+                b"export function foo(): number { return 1; }\n".as_slice(),
+            ),
+            (
+                SupportedLanguage::Tsx,
+                "src/a.tsx",
+                b"export function Foo() { return <div/>; }\n".as_slice(),
+            ),
+            (
+                SupportedLanguage::JavaScript,
+                "src/a.js",
+                b"export function foo() { return 1; }\n".as_slice(),
+            ),
+        ] {
+            let err = extract_file_clone_entries(&empty, lang, rel, src)
+                .expect_err("unavailable grammar must return Err, not Ok(vec![])");
+            assert!(
+                err.to_string().contains("unavailable"),
+                "unexpected error for {lang:?}: {err}"
+            );
+        }
+
+        // Disabled language on a full registry must also return Err.
+        let disabled = LanguageRegistry::new();
+        disabled.disable(SupportedLanguage::Rust);
+        assert!(extract_file_clone_entries(
+            &disabled,
+            SupportedLanguage::Rust,
+            "src/a.rs",
+            b"pub fn foo() -> i32 { 1 }\n",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_clone_lang_discriminants_and_cache_schema_compat() {
+        assert_eq!(CloneLang::Rust as u8, 0);
+        assert_eq!(CloneLang::Python as u8, 1);
+        assert_eq!(CloneLang::Go as u8, 2);
+        assert_eq!(CloneLang::TypeScript as u8, 3);
+        assert_eq!(CloneLang::Tsx as u8, 4);
+        assert_eq!(CloneLang::JavaScript as u8, 5);
+        assert_eq!(CLONE_SCHEMA_VERSION, 2);
+
+        // Old v1 cache payload must be rejected by decode_clones_cache.
+        let mut v1_bytes = Vec::new();
+        v1_bytes.extend_from_slice(&CLONE_CACHE_MAGIC);
+        put_u32(&mut v1_bytes, 1);
+        put_u32(&mut v1_bytes, 0);
+        assert!(decode_clones_cache(&v1_bytes).is_none());
+
+        // Fresh v2 cache with all 6 CloneLang variants must round-trip cleanly.
+        let mut entries = HashMap::new();
+        for (idx, (lang, rel)) in [
+            (CloneLang::Rust, "src/a.rs"),
+            (CloneLang::Python, "src/a.py"),
+            (CloneLang::Go, "src/a.go"),
+            (CloneLang::TypeScript, "src/a.ts"),
+            (CloneLang::Tsx, "src/a.tsx"),
+            (CloneLang::JavaScript, "src/a.js"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut hash = [0u8; 32];
+            hash[0] = idx as u8 + 1;
+            entries.insert(
+                hash,
+                CachedFileClones {
+                    content_blake3: hash,
+                    schema_version: CLONE_SCHEMA_VERSION,
+                    lang,
+                    rel_path: rel.to_string(),
+                    functions: vec![CloneFunctionEntry {
+                        qual_name: "Svc::run".to_string(),
+                        fn_name: "run".to_string(),
+                        start_line: 1,
+                        end_line: 10,
+                        normalized_ast_nodes: 55,
+                        unique_4grams: 20,
+                        is_test_or_boilerplate: false,
+                        signature: vec![idx as u64 + 7; MINHASH_PERMS],
+                    }],
+                },
+            );
+        }
+        let encoded = encode_clones_cache(&entries, None);
+        let decoded = decode_clones_cache(&encoded).expect("v2 cache must decode");
+        assert_eq!(decoded, entries);
+
+        // Old v1 cache on disk must be cleanly replaced when syncing workspace.
+        let dir = tempfile::tempdir().unwrap();
+        let tarkik_dir = dir.path().join(".tarkik");
+        fs::create_dir_all(&tarkik_dir).unwrap();
+        fs::write(tarkik_dir.join("clones.cache.bin"), &v1_bytes).unwrap();
+        assert!(load_clones_cache(&tarkik_dir).unwrap().is_empty());
+
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("helper.rs"), big_helper_rust("h", "x")).unwrap();
+        let registry = LanguageRegistry::new();
+        let synced = sync_clones_cache_for_workspace(dir.path(), &registry).unwrap();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].schema_version, CLONE_SCHEMA_VERSION);
+        let persisted = fs::read(tarkik_dir.join("clones.cache.bin")).unwrap();
+        assert!(decode_clones_cache(&persisted).is_some());
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    mod extra_langs_tests {
+        use super::*;
+
+        fn big_helper_js(fn_name: &str, p: &str) -> String {
+            format!(
+                "export function {fn_name}({p}Items, {p}Factor) {{\n\
+                 \tconst {p}Out = [];\n\
+                 \tlet {p}Sum = 0;\n\
+                 \tfor (let {p}I = 0; {p}I < {p}Items.length; {p}I++) {{\n\
+                 \t\tconst {p}Val = {p}Items[{p}I];\n\
+                 \t\tif ({p}Val > 10) {{\n\
+                 \t\t\tconst {p}Scaled = {p}Val * {p}Factor;\n\
+                 \t\t\t{p}Sum += {p}Scaled;\n\
+                 \t\t\t{p}Out.push({p}Scaled ^ 85);\n\
+                 \t\t}} else if ({p}Val === 0) {{\n\
+                 \t\t\t{p}Out.push(1);\n\
+                 \t\t}} else {{\n\
+                 \t\t\t{p}Out.push({p}Val + {p}Sum);\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 \treturn {p}Out;\n\
+                 }}\n"
+            )
+        }
+
+        fn big_helper_ts(fn_name: &str, p: &str, num_ty: &str) -> String {
+            format!(
+                "export function {fn_name}({p}Items: {num_ty}[], {p}Factor: {num_ty}): {num_ty}[] {{\n\
+                 \tconst {p}Out: {num_ty}[] = [];\n\
+                 \tlet {p}Sum: {num_ty} = 0;\n\
+                 \tfor (let {p}I = 0; {p}I < {p}Items.length; {p}I++) {{\n\
+                 \t\tconst {p}Val = {p}Items[{p}I];\n\
+                 \t\tif ({p}Val > 10) {{\n\
+                 \t\t\tconst {p}Scaled = {p}Val * {p}Factor;\n\
+                 \t\t\t{p}Sum += {p}Scaled;\n\
+                 \t\t\t{p}Out.push({p}Scaled ^ 85);\n\
+                 \t\t}} else if ({p}Val === 0) {{\n\
+                 \t\t\t{p}Out.push(1);\n\
+                 \t\t}} else {{\n\
+                 \t\t\t{p}Out.push({p}Val + {p}Sum);\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 \treturn {p}Out;\n\
+                 }}\n"
+            )
+        }
+
+        fn big_helper_tsx(fn_name: &str, p: &str) -> String {
+            format!(
+                "export function {fn_name}({p}Props: {{ items: string[]; title: string }}) {{\n\
+                 \tconst {p}List = [];\n\
+                 \tfor (let {p}I = 0; {p}I < {p}Props.items.length; {p}I++) {{\n\
+                 \t\tconst {p}Entry = {p}Props.items[{p}I];\n\
+                 \t\tif ({p}Entry.length > 0) {{\n\
+                 \t\t\t{p}List.push(<li key={{{p}I}}><span>{{{p}Entry}}</span></li>);\n\
+                 \t\t}} else {{\n\
+                 \t\t\t{p}List.push(<li key={{{p}I}}><em>empty</em></li>);\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 \treturn (<section className=\"box\"><h2>{{{p}Props.title}}</h2><ul>{{{p}List}}</ul></section>);\n\
+                 }}\n"
+            )
+        }
+
+        fn big_helper_go(fn_name: &str, p: &str) -> String {
+            format!(
+                "package calc\n\
+                 func {fn_name}({p}Items []int64, {p}Factor int64) []int64 {{\n\
+                 \t{p}Out := make([]int64, 0, len({p}Items))\n\
+                 \tvar {p}Sum int64 = 0\n\
+                 \tfor _, {p}Val := range {p}Items {{\n\
+                 \t\tif {p}Val > 10 {{\n\
+                 \t\t\t{p}Scaled := {p}Val * {p}Factor\n\
+                 \t\t\t{p}Sum += {p}Scaled\n\
+                 \t\t\t{p}Out = append({p}Out, {p}Scaled^85)\n\
+                 \t\t}} else if {p}Val == 0 {{\n\
+                 \t\t\t{p}Out = append({p}Out, 1)\n\
+                 \t\t}} else {{\n\
+                 \t\t\t{p}Out = append({p}Out, {p}Val+{p}Sum)\n\
+                 \t\t}}\n\
+                 \t}}\n\
+                 \treturn {p}Out\n\
+                 }}\n"
+            )
+        }
+
+        #[test]
+        fn test_clone_detection_js_near_duplicate_and_negatives() {
+            let registry = LanguageRegistry::new();
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("src");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("a.js"), big_helper_js("computeAlpha", "a")).unwrap();
+            fs::write(src.join("b.js"), big_helper_js("computeBeta", "b")).unwrap();
+            fs::write(
+                src.join("neg.js"),
+                "export class Box {\n\
+                   get value() { return this._v; }\n\
+                   wrap(x) { return helper(x); }\n\
+                 }\n\
+                 export function* genIds(start, limit) {\n\
+                   let cur = start;\n\
+                   while (cur < limit) { yield cur; cur += 1; }\n\
+                 }\n\
+                 export const namedArrow = (x, y) => { return x + y; };\n\
+                 export const namedExpr = function(x, y) { return x * y; };\n\
+                 [1, 2, 3].map((x) => { const y = x + 1; return y * 2; });\n\
+                 export function distinct(cfg) {\n\
+                   if (!cfg) { throw new Error('missing'); }\n\
+                   switch (cfg.mode) {\n\
+                     case 'a': return JSON.stringify(cfg);\n\
+                     default: return String(cfg.id);\n\
+                   }\n\
+                 }\n",
+            )
+            .unwrap();
+
+            // Discovery checks: generator, method, named arrow, named fn expr included; inline callback skipped.
+            let neg_bytes = fs::read(src.join("neg.js")).unwrap();
+            let entries = extract_file_clone_entries(
+                &registry,
+                SupportedLanguage::JavaScript,
+                "src/neg.js",
+                &neg_bytes,
+            )
+            .unwrap();
+            let names: Vec<&str> = entries.iter().map(|e| e.qual_name.as_str()).collect();
+            assert!(names.contains(&"Box::value"), "got {names:?}");
+            assert!(names.contains(&"Box::wrap"), "got {names:?}");
+            assert!(names.contains(&"genIds"), "got {names:?}");
+            assert!(names.contains(&"namedArrow"), "got {names:?}");
+            assert!(names.contains(&"namedExpr"), "got {names:?}");
+            assert!(names.contains(&"distinct"), "got {names:?}");
+            assert!(
+                !names.contains(&"<anon>"),
+                "anonymous callback must be skipped, got {names:?}"
+            );
+
+            let interner = StringInterner::new();
+            let graph = TarkikGraph::new();
+            let rep = find_reusable(dir.path(), "src/b.js", &graph, &interner, &registry).unwrap();
+            assert!(
+                rep.matches
+                    .iter()
+                    .any(|m| m.matched_function == "computeAlpha"
+                        && m.jaccard_similarity.unwrap_or(0.0) >= 0.70),
+                "expected computeAlpha match, got {:?}",
+                rep.matches
+            );
+            assert!(
+                !rep.matches
+                    .iter()
+                    .any(|m| m.matched_rel_path == "src/neg.js"),
+                "negatives must not match computeBeta, got {:?}",
+                rep.matches
+            );
+        }
+
+        #[test]
+        fn test_clone_detection_ts_near_duplicate_and_negatives() {
+            let registry = LanguageRegistry::new();
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("src");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(
+                src.join("a.ts"),
+                big_helper_ts("scaleValues", "a", "number"),
+            )
+            .unwrap();
+            fs::write(
+                src.join("b.ts"),
+                big_helper_ts("transformValues", "b", "bigint"),
+            )
+            .unwrap();
+            fs::write(
+                src.join("neg.ts"),
+                "export class Reader {\n\
+                   get count(): number { return this._c; }\n\
+                   fetch(id: string): string { return load(id); }\n\
+                 }\n\
+                 export const arrowAdder = (a: number, b: number): number => a + b;\n\
+                 [1, 2].filter((item: number) => { return item > 0; });\n\
+                 export function unrelated(raw: string): Record<string, boolean> {\n\
+                   try {\n\
+                     const obj = JSON.parse(raw);\n\
+                     return { ok: Boolean(obj) };\n\
+                   } catch {\n\
+                     return { ok: false };\n\
+                   }\n\
+                 }\n",
+            )
+            .unwrap();
+
+            let interner = StringInterner::new();
+            let graph = TarkikGraph::new();
+            let rep = find_reusable(dir.path(), "src/b.ts", &graph, &interner, &registry).unwrap();
+            assert!(
+                rep.matches
+                    .iter()
+                    .any(|m| m.matched_function == "scaleValues"
+                        && m.jaccard_similarity.unwrap_or(0.0) >= 0.70),
+                "expected scaleValues match, got {:?}",
+                rep.matches
+            );
+            assert!(
+                !rep.matches
+                    .iter()
+                    .any(|m| m.matched_rel_path == "src/neg.ts"),
+                "negatives must not match transformValues, got {:?}",
+                rep.matches
+            );
+
+            let warnings = evaluate_clone_gate(
+                dir.path(),
+                &["src/b.ts".to_string()],
+                &graph,
+                &interner,
+                &registry,
+            )
+            .unwrap();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.new_function == "transformValues"
+                        && w.existing_function == "scaleValues"),
+                "expected clone gate warning for TS, got {warnings:?}"
+            );
+        }
+
+        #[test]
+        fn test_clone_detection_tsx_near_duplicate_and_negatives() {
+            let registry = LanguageRegistry::new();
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("src");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("CardA.tsx"), big_helper_tsx("CardA", "a")).unwrap();
+            fs::write(src.join("CardB.tsx"), big_helper_tsx("CardB", "b")).unwrap();
+            fs::write(
+                src.join("Neg.tsx"),
+                "export const TinyBadge = ({ label }: { label: string }) => <span>{label}</span>;\n\
+                 export function EmptyView() {\n\
+                   return <main><header><h1>Empty</h1></header></main>;\n\
+                 }\n\
+                 export function renderList(items: string[]) {\n\
+                   return items.map((x) => { return <div>{x}</div>; });\n\
+                 }\n",
+            )
+            .unwrap();
+
+            let interner = StringInterner::new();
+            let graph = TarkikGraph::new();
+            let rep =
+                find_reusable(dir.path(), "src/CardB.tsx", &graph, &interner, &registry).unwrap();
+            assert!(
+                rep.matches.iter().any(|m| m.matched_function == "CardA"
+                    && m.jaccard_similarity.unwrap_or(0.0) >= 0.70),
+                "expected CardA match, got {:?}",
+                rep.matches
+            );
+            assert!(
+                !rep.matches
+                    .iter()
+                    .any(|m| m.matched_rel_path == "src/Neg.tsx"),
+                "negatives must not match CardB, got {:?}",
+                rep.matches
+            );
+        }
+
+        #[test]
+        fn test_clone_detection_go_near_duplicate_receiver_and_negatives() {
+            let registry = LanguageRegistry::new();
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("pkg");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("a.go"), big_helper_go("ScaleA", "a")).unwrap();
+            fs::write(src.join("b.go"), big_helper_go("ScaleB", "b")).unwrap();
+            fs::write(
+                src.join("svc.go"),
+                "package calc\n\
+                 type Service struct { val int }\n\
+                 func (s *Service) GetVal() int { return s.val }\n\
+                 func (s Service) Wrap(x int) int { return helper(x) }\n\
+                 func Distinct(name string) (string, error) {\n\
+                   if name == \"\" {\n\
+                     return \"\", errEmpty\n\
+                   }\n\
+                   return \"ok:\" + name, nil\n\
+                 }\n",
+            )
+            .unwrap();
+
+            let svc_bytes = fs::read(src.join("svc.go")).unwrap();
+            let entries = extract_file_clone_entries(
+                &registry,
+                SupportedLanguage::Go,
+                "pkg/svc.go",
+                &svc_bytes,
+            )
+            .unwrap();
+            let names: Vec<&str> = entries.iter().map(|e| e.qual_name.as_str()).collect();
+            assert!(names.contains(&"Service::GetVal"), "got {names:?}");
+            assert!(names.contains(&"Service::Wrap"), "got {names:?}");
+            assert!(names.contains(&"Distinct"), "got {names:?}");
+
+            let interner = StringInterner::new();
+            let graph = TarkikGraph::new();
+            let rep = find_reusable(dir.path(), "pkg/b.go", &graph, &interner, &registry).unwrap();
+            assert!(
+                rep.matches.iter().any(|m| m.matched_function == "ScaleA"
+                    && m.jaccard_similarity.unwrap_or(0.0) >= 0.70),
+                "expected ScaleA match, got {:?}",
+                rep.matches
+            );
+            assert!(
+                !rep.matches
+                    .iter()
+                    .any(|m| m.matched_rel_path == "pkg/svc.go"),
+                "negatives must not match ScaleB, got {:?}",
+                rep.matches
+            );
+        }
+
+        #[test]
+        fn test_clone_test_path_detection_for_extra_langs() {
+            assert!(is_test_rel_path("pkg/foo_test.go"));
+            assert!(is_test_rel_path("src/foo.test.ts"));
+            assert!(is_test_rel_path("src/foo.spec.tsx"));
+            assert!(is_test_rel_path("src/__tests__/helper.js"));
+            assert!(!is_test_rel_path("src/helper.ts"));
+            assert!(!is_test_rel_path("pkg/helper.go"));
+        }
     }
 }

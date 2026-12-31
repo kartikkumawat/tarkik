@@ -590,6 +590,7 @@ pub fn handle_verify_diff(state: &McpState, args: &Value) -> Result<CallToolResu
         &modified_files,
         &state.graph,
         state.pipeline.interner(),
+        &state.registry,
     )
     .unwrap_or_default();
 
