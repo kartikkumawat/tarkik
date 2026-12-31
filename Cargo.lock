@@ -3392,7 +3392,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "blake3",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "libmimalloc-sys",
  "mimalloc",
  "parking_lot",
