@@ -818,6 +818,49 @@ pub fn walk_cst_cursor(
                         }
                     }
                 } else if current_scope.is_none()
+                    && matches!(
+                        kind_table.language,
+                        SupportedLanguage::TypeScript
+                            | SupportedLanguage::Tsx
+                            | SupportedLanguage::JavaScript
+                    )
+                    && node.kind() == "export_statement"
+                {
+                    let mut ec = node.walk();
+                    let is_default = node.children(&mut ec).any(|c| c.kind() == "default");
+                    if is_default {
+                        let anon_fn = node
+                            .child_by_field_name("value")
+                            .and_then(|v| unwrap_react_component_fn(v, source, 0))
+                            .or_else(|| {
+                                node.child_by_field_name("declaration").filter(|d| {
+                                    matches!(
+                                        d.kind(),
+                                        "function_declaration" | "generator_function_declaration"
+                                    ) && d.child_by_field_name("name").is_none()
+                                })
+                            });
+                        if let Some(fn_node) = anon_fn {
+                            let is_async = fn_node.child(0).is_some_and(|c| c.kind() == "async");
+                            let parameters = adapter.extract_parameters(&fn_node, source);
+                            let return_type = adapter.extract_return_type(&fn_node, source);
+                            let docstring = adapter.extract_doc_comment(&node, source);
+                            declarations.push(
+                                ParsedDeclaration::new(
+                                    SymbolKind::Function,
+                                    "default",
+                                    "default",
+                                    node_to_span(&fn_node),
+                                    tarkik_core::Visibility::Public,
+                                    parameters,
+                                    return_type,
+                                    docstring,
+                                )
+                                .with_async(is_async),
+                            );
+                        }
+                    }
+                } else if current_scope.is_none()
                     && kind_table.language == SupportedLanguage::Python
                     && node.kind() == "expression_statement"
                     && node.parent().is_some_and(|p| p.kind() == "module")
@@ -1447,5 +1490,41 @@ const notHoc = createThing(() => 1);
             find("notHoc").is_none(),
             "non-HOC call must not be misclassified as a function symbol"
         );
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_anonymous_export_default_function_and_arrow_indexed() {
+        let reg = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = crate::ParserPool::new(reg);
+
+        let arrow = pool
+            .parse_source(
+                SupportedLanguage::Tsx,
+                "export default (props: { title: string }) => <h1>{props.title}</h1>;",
+            )
+            .expect("parse arrow default");
+        let d1 = arrow
+            .declarations
+            .iter()
+            .find(|d| d.name == "default")
+            .expect("anonymous export default arrow must be indexed as default");
+        assert_eq!(d1.kind, SymbolKind::Function);
+        assert_eq!(d1.visibility, tarkik_core::Visibility::Public);
+
+        let fn_decl = pool
+            .parse_source(
+                SupportedLanguage::JavaScript,
+                "export default async function (x) { return x + 1; }",
+            )
+            .expect("parse fn default");
+        let d2 = fn_decl
+            .declarations
+            .iter()
+            .find(|d| d.name == "default")
+            .expect("anonymous export default function must be indexed as default");
+        assert_eq!(d2.kind, SymbolKind::Function);
+        assert_eq!(d2.visibility, tarkik_core::Visibility::Public);
+        assert!(d2.is_async);
     }
 }

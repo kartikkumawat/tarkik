@@ -5,6 +5,11 @@ All notable changes to **Tarkik Engine** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **P2 — Framework & Config Intelligence:**
+  - Lightweight Vite / Rolldown entry discovery (`vite.config.*` `input:` / `entry:`, gated on `"vite"` in `package.json`, no Node.js required).
+  - Static `import("./...")` & `React.lazy(() => import("./..."))` reachability edges in `dead_code.rs`.
+  - User-defined `.tarkik/dead_code.toml` (`entrypoints`, `ignore_symbols`, `ignore_paths`).
+  - Anonymous `export default` function/arrow component indexing in `cst_walker.rs`.
 - `.github/release.yml`: Categorized GitHub release notes mapped to PR labels (`Breaking Changes`, `Features`, `Bug Fixes`, `Languages & Grammars`, `Performance`, `Security`, `Documentation & Community`, `Maintenance & CI`).
 - `.github/dependabot.yml`: Weekly grouped dependency updates for `cargo`, `github-actions`, and `pip` (`crates/tarkik-python`).
 - `ROADMAP.md`, `FAQ.md`, `MAINTAINERS.md`, and `docs/i18n/LOCALIZATION.md`.
