@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(feature = "bundled-extra-langs")]
 use tarkik_core::Confidence;
 use tarkik_language::LanguageRegistry;
 use tarkik_semantic::{
@@ -25,6 +26,7 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
+#[cfg(feature = "bundled-extra-langs")]
 fn ingest_and_snapshot(root: &Path) -> Vec<(String, String, Confidence)> {
     let reg = Arc::new(LanguageRegistry::new());
     let pipeline = SemanticPipeline::new(reg);
