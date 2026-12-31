@@ -26,6 +26,8 @@ pub mod details;
 pub mod error;
 /// `tsconfig.json` / `jsconfig.json` path alias and module specifier resolution.
 pub mod js_paths;
+/// Lightweight OOP, trait, interface, and struct-embedding relationship extractor.
+pub mod oop;
 /// Unified, three-phase semantic ingestion pipeline.
 pub mod pipeline;
 /// Syntactic reference representations and classifications.
@@ -57,6 +59,7 @@ pub use error::{SemanticError, SemanticResult};
 pub use js_paths::{
     JsPathAliasConfig, ModuleResolution, ModuleResolutionMode, ResolutionSource, UnresolvedReason,
 };
+pub use oop::{extract_oop_relations, OopRelation, OopRelationKind};
 pub use pipeline::{
     DirtyProcessResult, DirtySourceFile, IncrementalDiscovery, ProcessedFileReport,
     SemanticIngestionSummary, SemanticPipeline,
