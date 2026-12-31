@@ -1,8 +1,9 @@
-//! Rich per-symbol developer intelligence extraction for Python and Rust.
+//! Rich per-symbol developer intelligence extraction for Python, Rust, JS, TS, TSX, and Go.
 //!
 //! Extracts structured formal parameters (including defaults), call-site passed arguments,
-//! intra-function control flow conditions/exits, route/CLI decorator bindings, and top-level
-//! module execution calls using depth-bounded iterative Tree-sitter traversal.
+//! distinct JSX component invocations, intra-function control flow conditions/exits,
+//! route/CLI decorator bindings, and top-level module execution calls using depth-bounded
+//! iterative Tree-sitter traversal.
 
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -40,12 +41,17 @@ impl From<&ParameterInfo> for ParameterSpec {
             || trimmed_name == "&self"
             || trimmed_name == "&mut self"
             || trimmed_name == "cls"
-            || trimmed_name.starts_with('*');
+            || trimmed_name.starts_with('*')
+            || trimmed_name.starts_with("...");
+        let is_go_variadic = info
+            .type_annotation
+            .as_deref()
+            .is_some_and(|t| t.trim_start().starts_with("..."));
         Self {
             name: info.name.clone(),
             type_annotation: info.type_annotation.clone(),
             default_value: info.default_value.clone(),
-            required: info.default_value.is_none() && !is_self_or_splat,
+            required: info.default_value.is_none() && !is_self_or_splat && !is_go_variadic,
         }
     }
 }
@@ -90,6 +96,46 @@ pub struct CallSiteRecord {
     pub is_module_entrypoint_call: bool,
 }
 
+/// Prop attribute passed to a JSX component invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentProp {
+    /// Prop attribute name (or `"..."` for spread attributes like `{...props}`).
+    pub name: String,
+    /// Compact prop value expression (`None` for boolean shorthand props like `active`).
+    pub value: Option<String>,
+    /// True when the attribute uses JSX spread syntax (`{...props}`).
+    pub is_spread: bool,
+}
+
+/// Distinct JSX component invocation record (e.g. `<UserCard user={user} active={true} />`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentCallSiteRecord {
+    /// Linked reference ID matching [`crate::Reference::id`] when available.
+    pub reference_id: Option<u64>,
+    /// File containing the JSX invocation.
+    pub file_id: FileId,
+    /// Enclosing caller symbol (`None` for module top-level JSX).
+    pub caller_symbol: Option<SymbolId>,
+    /// Component identifier or tail name (e.g. `UserCard`, or `Button` in `<UI.Button />`).
+    pub component_name: String,
+    /// Optional member receiver/namespace (e.g. `UI` in `<UI.Button />`).
+    pub receiver: Option<String>,
+    /// Resolved component symbol if known.
+    pub component_symbol: Option<SymbolId>,
+    /// Confidence tier for resolution (`Confirmed`, `Inferred`, or `Unresolved`).
+    pub confidence: Confidence,
+    /// 1-based line number of the JSX opening or self-closing tag.
+    pub line: u32,
+    /// Source byte/position span of the JSX component tag name.
+    pub span: Span,
+    /// Ordered props/attributes passed into the component.
+    pub props: SmallVec<[ComponentProp; 4]>,
+    /// True for self-closing tags (e.g. `<UserCard />`).
+    pub is_self_closing: bool,
+    /// Enclosing branch condition guarding this JSX invocation.
+    pub branch_condition: Option<String>,
+}
+
 /// Control-flow decision or exit classification inside a function body.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,28 +146,32 @@ pub enum BranchKind {
     Elif,
     /// `else` fallback branch.
     Else,
-    /// `match` pattern-matching block.
+    /// `match` / `switch` / `select` branching block.
     Match,
-    /// `case` / Rust match arm branch.
+    /// `case` / Rust match arm / switch or select case branch.
     CaseArm,
-    /// `for` iteration loop.
+    /// `for` / `for..in` / `for..of` / Go `range` iteration loop.
     ForLoop,
-    /// `while` conditional loop.
+    /// `while` / `do..while` conditional loop.
     WhileLoop,
     /// Unconditional `loop` (Rust).
     Loop,
-    /// `try` block (Python).
+    /// `try` block (Python / JS / TS).
     Try,
-    /// `except` handler (Python).
+    /// `except` / `catch` handler (Python / JS / TS).
     Except,
-    /// `finally` cleanup block (Python).
+    /// `finally` cleanup block (Python / JS / TS).
     Finally,
     /// Explicit `return` statement or expression.
     EarlyReturn,
-    /// Exception `raise` (Python).
+    /// Exception `raise` / `throw` (Python / JS / TS).
     Raise,
     /// Rust error propagation (`?` operator).
     ErrorPropagate,
+    /// Go `defer` scheduled call.
+    Defer,
+    /// Go `go` goroutine launch.
+    GoRoutine,
 }
 
 /// Single control-flow condition or exit step inside a function body.
@@ -190,6 +240,8 @@ pub struct RichFileDetails {
     pub symbol_details: Vec<SymbolDetails>,
     /// All function/method call sites including passed arguments.
     pub call_sites: Vec<CallSiteRecord>,
+    /// Distinct JSX component invocation sites (`<UserCard ... />`).
+    pub component_call_sites: Vec<ComponentCallSiteRecord>,
     /// True if this file contains a Python `if __name__ == "__main__"` guard or `main` entrypoint.
     pub has_main_guard: bool,
 }
@@ -289,7 +341,7 @@ pub fn extract_rich_file_details(
     // Sort spans by start offset for innermost caller matching
     fn_spans.sort_unstable_by_key(|(start, end, _)| (*start, *end));
 
-    let (call_sites, has_main_guard) = extract_call_sites(
+    let (call_sites, component_call_sites, has_main_guard) = extract_call_sites(
         file_id,
         &parsed.tree.root_node(),
         source,
@@ -303,6 +355,7 @@ pub fn extract_rich_file_details(
         file_id,
         symbol_details,
         call_sites,
+        component_call_sites,
         has_main_guard,
     }
 }
@@ -327,6 +380,34 @@ pub fn sync_call_sites_with_references(
     }
 }
 
+/// Refreshes resolved `component_symbol` and `confidence` on `ComponentCallSiteRecord`s after cross-file resolution.
+pub fn sync_component_call_sites_with_references(
+    component_call_sites: &mut [ComponentCallSiteRecord],
+    semantic: &SemanticFileSummary,
+) {
+    let mut ref_lookup: HashMap<u64, (Option<SymbolId>, Confidence)> =
+        HashMap::with_capacity(semantic.references.len());
+    for r in &semantic.references {
+        ref_lookup.insert(r.id, (r.resolved_symbol, r.confidence));
+    }
+    for site in component_call_sites {
+        if let Some(ref_id) = site.reference_id {
+            if let Some(&(resolved, conf)) = ref_lookup.get(&ref_id) {
+                site.component_symbol = resolved;
+                site.confidence = conf;
+            }
+        }
+    }
+}
+
+#[inline]
+fn is_ecmascript(lang: SupportedLanguage) -> bool {
+    matches!(
+        lang,
+        SupportedLanguage::JavaScript | SupportedLanguage::TypeScript | SupportedLanguage::Tsx
+    )
+}
+
 fn collect_function_nodes<'tree>(root: &Node<'tree>) -> HashMap<(usize, usize), Node<'tree>> {
     let mut map = HashMap::new();
     let mut stack = Vec::with_capacity(64);
@@ -337,7 +418,18 @@ fn collect_function_nodes<'tree>(root: &Node<'tree>) -> HashMap<(usize, usize), 
             continue;
         }
         let kind = node.kind();
-        if kind == "function_definition" || kind == "function_item" {
+        if matches!(
+            kind,
+            "function_definition"
+                | "function_item"
+                | "function_declaration"
+                | "generator_function_declaration"
+                | "function_expression"
+                | "generator_function"
+                | "arrow_function"
+                | "method_definition"
+                | "method_declaration"
+        ) {
             map.insert((node.start_byte(), node.end_byte()), node);
         }
         let mut cursor = node.walk();
@@ -372,7 +464,19 @@ fn extract_control_flow(
         if ast_depth > 0
             && matches!(
                 kind,
-                "function_definition" | "function_item" | "class_definition"
+                "function_definition"
+                    | "function_item"
+                    | "class_definition"
+                    | "function_declaration"
+                    | "generator_function_declaration"
+                    | "function_expression"
+                    | "generator_function"
+                    | "arrow_function"
+                    | "method_definition"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
+                    | "method_declaration"
+                    | "func_literal"
             )
         {
             continue;
@@ -712,6 +816,394 @@ fn extract_control_flow(
                     _ => {}
                 }
             }
+            SupportedLanguage::JavaScript
+            | SupportedLanguage::TypeScript
+            | SupportedLanguage::Tsx => match kind {
+                "if_statement" => {
+                    let is_else_if = node.parent().is_some_and(|p| p.kind() == "else_clause");
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source));
+                    let outcome = node
+                        .child_by_field_name("consequence")
+                        .and_then(|b| first_outcome_preview(&b, source));
+                    out.push(ControlFlowBranch {
+                        kind: if is_else_if {
+                            BranchKind::Elif
+                        } else {
+                            BranchKind::If
+                        },
+                        condition: cond,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: if is_else_if {
+                            branch_depth.saturating_sub(1)
+                        } else {
+                            branch_depth
+                        },
+                    });
+                    if !is_else_if {
+                        next_branch_depth = branch_depth.saturating_add(1);
+                    }
+                }
+                "else_clause" => {
+                    let has_if = node
+                        .named_child(0)
+                        .is_some_and(|c| c.kind() == "if_statement");
+                    if !has_if {
+                        let outcome = first_outcome_preview(&node, source);
+                        out.push(ControlFlowBranch {
+                            kind: BranchKind::Else,
+                            condition: None,
+                            outcome,
+                            line: start_line,
+                            end_line,
+                            depth: branch_depth.saturating_sub(1),
+                        });
+                    }
+                }
+                "ternary_expression" => {
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source));
+                    let consequence = node
+                        .child_by_field_name("consequence")
+                        .and_then(|c| compact_node_text(&c, source));
+                    let alternative = node
+                        .child_by_field_name("alternative")
+                        .and_then(|c| compact_node_text(&c, source));
+                    let outcome = match (consequence, alternative) {
+                        (Some(t), Some(f)) => Some(format!("{t} : {f}")),
+                        (Some(t), None) => Some(t),
+                        _ => None,
+                    };
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::If,
+                        condition: cond,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "for_statement" => {
+                    let cond = compact_header_before_body(&node, source, "for");
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::ForLoop,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "for_in_statement" => {
+                    let left = node
+                        .child_by_field_name("left")
+                        .and_then(|n| compact_node_text(&n, source));
+                    let op = node
+                        .child_by_field_name("operator")
+                        .and_then(|n| compact_node_text(&n, source))
+                        .unwrap_or_else(|| "in".to_string());
+                    let right = node
+                        .child_by_field_name("right")
+                        .and_then(|n| compact_node_text(&n, source));
+                    let cond = match (left, right) {
+                        (Some(l), Some(r)) => Some(format!("{l} {op} {r}")),
+                        (Some(l), None) => Some(l),
+                        _ => None,
+                    };
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::ForLoop,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "while_statement" | "do_statement" => {
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|n| compact_node_text(&n, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::WhileLoop,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "switch_statement" => {
+                    let val = node
+                        .child_by_field_name("value")
+                        .and_then(|v| compact_node_text(&v, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Match,
+                        condition: val,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "switch_case" => {
+                    let val = node
+                        .child_by_field_name("value")
+                        .and_then(|v| compact_node_text(&v, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::CaseArm,
+                        condition: val,
+                        outcome: first_outcome_preview(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "switch_default" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::CaseArm,
+                        condition: Some("default".to_string()),
+                        outcome: first_outcome_preview(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "try_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Try,
+                        condition: None,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "catch_clause" => {
+                    let cond = node
+                        .child_by_field_name("parameter")
+                        .and_then(|p| compact_node_text(&p, source))
+                        .map(|p| format!("catch ({p})"))
+                        .or_else(|| Some("catch".to_string()));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Except,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth.saturating_sub(1),
+                    });
+                }
+                "finally_clause" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Finally,
+                        condition: None,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth.saturating_sub(1),
+                    });
+                }
+                "throw_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Raise,
+                        condition: None,
+                        outcome: compact_node_text(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                "return_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::EarlyReturn,
+                        condition: None,
+                        outcome: compact_node_text(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                _ => {}
+            },
+            SupportedLanguage::Go => match kind {
+                "if_statement" => {
+                    let is_else_if = node.parent().is_some_and(|p| {
+                        p.kind() == "if_statement"
+                            && p.child_by_field_name("alternative")
+                                .is_some_and(|alt| alt.id() == node.id())
+                    });
+                    let init = node
+                        .child_by_field_name("initializer")
+                        .and_then(|n| compact_node_text(&n, source));
+                    let cond = node
+                        .child_by_field_name("condition")
+                        .and_then(|n| compact_node_text(&n, source));
+                    let full_cond = match (init, cond) {
+                        (Some(i), Some(c)) => Some(format!("{i}; {c}")),
+                        (None, Some(c)) => Some(c),
+                        (Some(i), None) => Some(i),
+                        (None, None) => None,
+                    };
+                    let outcome = node
+                        .child_by_field_name("consequence")
+                        .and_then(|b| first_outcome_preview(&b, source));
+                    out.push(ControlFlowBranch {
+                        kind: if is_else_if {
+                            BranchKind::Elif
+                        } else {
+                            BranchKind::If
+                        },
+                        condition: full_cond,
+                        outcome,
+                        line: start_line,
+                        end_line,
+                        depth: if is_else_if {
+                            branch_depth.saturating_sub(1)
+                        } else {
+                            branch_depth
+                        },
+                    });
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        if alt.kind() == "block" {
+                            let alt_start = (alt.start_position().row + 1) as u32;
+                            let alt_end = (alt.end_position().row + 1) as u32;
+                            out.push(ControlFlowBranch {
+                                kind: BranchKind::Else,
+                                condition: None,
+                                outcome: first_outcome_preview(&alt, source),
+                                line: alt_start,
+                                end_line: alt_end,
+                                depth: if is_else_if {
+                                    branch_depth.saturating_sub(1)
+                                } else {
+                                    branch_depth
+                                },
+                            });
+                        }
+                    }
+                    if !is_else_if {
+                        next_branch_depth = branch_depth.saturating_add(1);
+                    }
+                }
+                "for_statement" => {
+                    let cond = compact_header_before_body(&node, source, "for");
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::ForLoop,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "expression_switch_statement" | "type_switch_statement" => {
+                    let cond = compact_header_before_body(&node, source, "switch");
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Match,
+                        condition: cond,
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "select_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Match,
+                        condition: Some("select".to_string()),
+                        outcome: None,
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "expression_case" | "type_case" => {
+                    let val = node
+                        .child_by_field_name("value")
+                        .or_else(|| node.child_by_field_name("type"))
+                        .and_then(|v| compact_node_text(&v, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::CaseArm,
+                        condition: val,
+                        outcome: first_outcome_preview(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "communication_case" => {
+                    let comm = node
+                        .child_by_field_name("communication")
+                        .and_then(|c| compact_node_text(&c, source));
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::CaseArm,
+                        condition: comm,
+                        outcome: first_outcome_preview(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "default_case" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::CaseArm,
+                        condition: Some("default".to_string()),
+                        outcome: first_outcome_preview(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                    next_branch_depth = branch_depth.saturating_add(1);
+                }
+                "defer_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::Defer,
+                        condition: None,
+                        outcome: compact_node_text(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                "go_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::GoRoutine,
+                        condition: None,
+                        outcome: compact_node_text(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                "return_statement" => {
+                    out.push(ControlFlowBranch {
+                        kind: BranchKind::EarlyReturn,
+                        condition: None,
+                        outcome: compact_node_text(&node, source),
+                        line: start_line,
+                        end_line,
+                        depth: branch_depth,
+                    });
+                }
+                _ => {}
+            },
             _ => {}
         }
 
@@ -735,8 +1227,9 @@ fn extract_call_sites(
     fn_spans: &[(usize, usize, SymbolId)],
     span_to_ref: &HashMap<(usize, usize), (u64, Option<SymbolId>, Confidence)>,
     interner: &StringInterner,
-) -> (Vec<CallSiteRecord>, bool) {
+) -> (Vec<CallSiteRecord>, Vec<ComponentCallSiteRecord>, bool) {
     let mut call_sites = Vec::new();
+    let mut component_call_sites = Vec::new();
     let mut has_main_guard = false;
     let mut stack: Vec<(Node<'_>, usize, bool, Option<String>)> = vec![(*root, 0, false, None)];
 
@@ -759,51 +1252,79 @@ fn extract_call_sites(
             in_main_guard
         };
 
-        if kind == "call_expression" || kind == "call" || kind == "macro_invocation" {
+        // JSX component invocations are recorded distinctly rather than as ordinary JS calls.
+        if is_ecmascript(lang) && matches!(kind, "jsx_opening_element" | "jsx_self_closing_element")
+        {
+            if let Some(name_node) = node.child_by_field_name("name") {
+                if let Some((receiver, component_name)) =
+                    extract_jsx_component_target(&name_node, source)
+                {
+                    let target_span = node_span(&name_node);
+                    let caller_symbol = find_innermost_fn(fn_spans, target_span);
+                    let props = extract_jsx_props(&node, source);
+                    let (reference_id, component_symbol, confidence) =
+                        lookup_ref_for_target(&name_node, target_span, span_to_ref);
+                    component_call_sites.push(ComponentCallSiteRecord {
+                        reference_id,
+                        file_id,
+                        caller_symbol,
+                        component_name,
+                        receiver,
+                        component_symbol,
+                        confidence,
+                        line: target_span.start.line,
+                        span: target_span,
+                        props,
+                        is_self_closing: kind == "jsx_self_closing_element",
+                        branch_condition: branch_condition.clone(),
+                    });
+                }
+            }
+        } else if kind == "call_expression"
+            || kind == "call"
+            || kind == "macro_invocation"
+            || (is_ecmascript(lang) && kind == "new_expression")
+        {
             let target_node = if kind == "macro_invocation" {
                 node.child_by_field_name("macro").or_else(|| node.child(0))
+            } else if kind == "new_expression" {
+                node.child_by_field_name("constructor")
+                    .or_else(|| node.named_child(0))
             } else {
                 node.child_by_field_name("function")
                     .or_else(|| node.child(0))
             };
 
             if let Some(target) = target_node {
-                if let Ok(full_callee) = target.utf8_text(source) {
-                    let (receiver, ident) = split_callee_target(full_callee);
-                    if !ident.is_empty()
-                        && ident
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_alphabetic() || c == '_')
-                    {
-                        let target_span = node_span(&target);
-                        let caller_symbol = find_innermost_fn(fn_spans, target_span);
-                        let passed_arguments = extract_passed_arguments(&node, source, lang);
-                        let (reference_id, callee_symbol, confidence) = span_to_ref
-                            .get(&(target_span.start.byte_offset, target_span.end.byte_offset))
-                            .copied()
-                            .map(|(rid, sym, conf)| (Some(rid), sym, conf))
-                            .unwrap_or((None, None, Confidence::Unresolved));
+                // Skip dynamic `import("./mod")` loader keyword in JS/TS.
+                if is_ecmascript(lang) && target.kind() == "import" {
+                    // Still descend into arguments below.
+                } else if let Some((receiver, ident)) = extract_callee_target(&target, source, lang)
+                {
+                    let target_span = node_span(&target);
+                    let caller_symbol = find_innermost_fn(fn_spans, target_span);
+                    let passed_arguments = extract_passed_arguments(&node, source, lang);
+                    let (reference_id, callee_symbol, confidence) =
+                        lookup_ref_for_target(&target, target_span, span_to_ref);
 
-                        // Keep variable interner synced cleanly when inspected later
-                        let _ = interner.resolve_or_empty_hint(ident);
+                    // Keep variable interner synced cleanly when inspected later
+                    let _ = interner.resolve_or_empty_hint(&ident);
 
-                        call_sites.push(CallSiteRecord {
-                            reference_id,
-                            file_id,
-                            caller_symbol,
-                            callee_name: ident.to_string(),
-                            receiver,
-                            callee_symbol,
-                            confidence,
-                            line: target_span.start.line,
-                            span: target_span,
-                            passed_arguments,
-                            branch_condition: branch_condition.clone(),
-                            is_module_entrypoint_call: caller_symbol.is_none()
-                                && (next_main_guard || lang == SupportedLanguage::Python),
-                        });
-                    }
+                    call_sites.push(CallSiteRecord {
+                        reference_id,
+                        file_id,
+                        caller_symbol,
+                        callee_name: ident,
+                        receiver,
+                        callee_symbol,
+                        confidence,
+                        line: target_span.start.line,
+                        span: target_span,
+                        passed_arguments,
+                        branch_condition: branch_condition.clone(),
+                        is_module_entrypoint_call: caller_symbol.is_none()
+                            && (next_main_guard || lang == SupportedLanguage::Python),
+                    });
                 }
             }
         }
@@ -961,6 +1482,186 @@ fn extract_call_sites(
                 }
                 _ => {}
             },
+            SupportedLanguage::JavaScript
+            | SupportedLanguage::TypeScript
+            | SupportedLanguage::Tsx => match kind {
+                "if_statement" => {
+                    let cond_str = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source))
+                        .unwrap_or_else(|| "condition".to_string());
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        let is_else_if = alt
+                            .named_child(0)
+                            .is_some_and(|c| c.kind() == "if_statement");
+                        let branch_lbl = if is_else_if {
+                            alt.named_child(0)
+                                .and_then(|c| c.child_by_field_name("condition"))
+                                .and_then(|c| compact_node_text(&c, source))
+                                .map(|s| format!("else if {s}"))
+                                .unwrap_or_else(|| "else if".to_string())
+                        } else {
+                            "else".to_string()
+                        };
+                        stack.push((alt, depth + 1, next_main_guard, Some(branch_lbl)));
+                    }
+                    if let Some(csq) = node.child_by_field_name("consequence") {
+                        stack.push((
+                            csq,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("if {cond_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                "else_clause" => {
+                    let count = node.child_count();
+                    for idx in (0..count).rev() {
+                        if let Some(child) = node.child(idx) {
+                            stack.push((
+                                child,
+                                depth + 1,
+                                next_main_guard,
+                                branch_condition.clone(),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                "ternary_expression" => {
+                    let cond_str = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source))
+                        .unwrap_or_else(|| "condition".to_string());
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        stack.push((
+                            alt,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("{cond_str} ? false")),
+                        ));
+                    }
+                    if let Some(csq) = node.child_by_field_name("consequence") {
+                        stack.push((
+                            csq,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("{cond_str} ? true")),
+                        ));
+                    }
+                    continue;
+                }
+                "switch_case" => {
+                    let val_str = node
+                        .child_by_field_name("value")
+                        .and_then(|v| compact_node_text(&v, source))
+                        .unwrap_or_else(|| "case".to_string());
+                    let count = node.child_count();
+                    for idx in (0..count).rev() {
+                        if let Some(child) = node.child(idx) {
+                            stack.push((
+                                child,
+                                depth + 1,
+                                next_main_guard,
+                                Some(format!("case {val_str}")),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                "switch_default" => {
+                    let count = node.child_count();
+                    for idx in (0..count).rev() {
+                        if let Some(child) = node.child(idx) {
+                            stack.push((
+                                child,
+                                depth + 1,
+                                next_main_guard,
+                                Some("default".to_string()),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                "try_statement" => {
+                    if let Some(fin) = node.child_by_field_name("finalizer") {
+                        stack.push((fin, depth + 1, next_main_guard, Some("finally".to_string())));
+                    }
+                    if let Some(handler) = node.child_by_field_name("handler") {
+                        let lbl = handler
+                            .child_by_field_name("parameter")
+                            .and_then(|p| compact_node_text(&p, source))
+                            .map(|p| format!("catch ({p})"))
+                            .unwrap_or_else(|| "catch".to_string());
+                        stack.push((handler, depth + 1, next_main_guard, Some(lbl)));
+                    }
+                    if let Some(body) = node.child_by_field_name("body") {
+                        stack.push((body, depth + 1, next_main_guard, Some("try".to_string())));
+                    }
+                    continue;
+                }
+                _ => {}
+            },
+            SupportedLanguage::Go => match kind {
+                "if_statement" => {
+                    let cond_str = node
+                        .child_by_field_name("condition")
+                        .and_then(|c| compact_node_text(&c, source))
+                        .unwrap_or_else(|| "condition".to_string());
+                    if let Some(alt) = node.child_by_field_name("alternative") {
+                        let branch_lbl = if alt.kind() == "if_statement" {
+                            alt.child_by_field_name("condition")
+                                .and_then(|c| compact_node_text(&c, source))
+                                .map(|s| format!("else if {s}"))
+                                .unwrap_or_else(|| "else if".to_string())
+                        } else {
+                            "else".to_string()
+                        };
+                        stack.push((alt, depth + 1, next_main_guard, Some(branch_lbl)));
+                    }
+                    if let Some(csq) = node.child_by_field_name("consequence") {
+                        stack.push((
+                            csq,
+                            depth + 1,
+                            next_main_guard,
+                            Some(format!("if {cond_str}")),
+                        ));
+                    }
+                    continue;
+                }
+                "expression_case" | "type_case" | "communication_case" => {
+                    let lbl = node
+                        .child_by_field_name("value")
+                        .or_else(|| node.child_by_field_name("type"))
+                        .or_else(|| node.child_by_field_name("communication"))
+                        .and_then(|v| compact_node_text(&v, source))
+                        .map(|s| format!("case {s}"))
+                        .unwrap_or_else(|| "case".to_string());
+                    let count = node.child_count();
+                    for idx in (0..count).rev() {
+                        if let Some(child) = node.child(idx) {
+                            stack.push((child, depth + 1, next_main_guard, Some(lbl.clone())));
+                        }
+                    }
+                    continue;
+                }
+                "default_case" => {
+                    let count = node.child_count();
+                    for idx in (0..count).rev() {
+                        if let Some(child) = node.child(idx) {
+                            stack.push((
+                                child,
+                                depth + 1,
+                                next_main_guard,
+                                Some("default".to_string()),
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            },
             _ => {}
         }
 
@@ -972,7 +1673,7 @@ fn extract_call_sites(
         }
     }
 
-    (call_sites, has_main_guard)
+    (call_sites, component_call_sites, has_main_guard)
 }
 
 fn extract_passed_arguments(
@@ -1042,10 +1743,188 @@ fn split_callee_target(raw: &str) -> (Option<String>, &str) {
     let trimmed = raw.trim().trim_end_matches('!');
     if let Some((recv, name)) = trimmed.rsplit_once("::") {
         (Some(recv.trim().to_string()), name.trim())
+    } else if let Some((recv, name)) = trimmed.rsplit_once("?.") {
+        (Some(recv.trim().to_string()), name.trim())
     } else if let Some((recv, name)) = trimmed.rsplit_once('.') {
         (Some(recv.trim().to_string()), name.trim())
     } else {
         (None, trimmed)
+    }
+}
+
+fn lookup_ref_for_target(
+    target: &Node<'_>,
+    target_span: Span,
+    span_to_ref: &HashMap<(usize, usize), (u64, Option<SymbolId>, Confidence)>,
+) -> (Option<u64>, Option<SymbolId>, Confidence) {
+    if let Some(&(rid, sym, conf)) =
+        span_to_ref.get(&(target_span.start.byte_offset, target_span.end.byte_offset))
+    {
+        return (Some(rid), sym, conf);
+    }
+    // `analyzer.rs` emits Call references on the member property / Go selector field span.
+    if let Some(prop) = target
+        .child_by_field_name("property")
+        .or_else(|| target.child_by_field_name("field"))
+    {
+        if let Some(&(rid, sym, conf)) = span_to_ref.get(&(prop.start_byte(), prop.end_byte())) {
+            return (Some(rid), sym, conf);
+        }
+    }
+    (None, None, Confidence::Unresolved)
+}
+
+fn extract_callee_target(
+    target: &Node<'_>,
+    source: &[u8],
+    lang: SupportedLanguage,
+) -> Option<(Option<String>, String)> {
+    // Handle JS/TS computed member calls such as `obj["save"](x)` or `handlers[key](x)`.
+    if is_ecmascript(lang) && target.kind() == "subscript_expression" {
+        let obj = target
+            .child_by_field_name("object")
+            .and_then(|n| compact_node_text(&n, source));
+        let idx = target
+            .child_by_field_name("index")
+            .and_then(|n| compact_node_text(&n, source))?;
+        let trimmed = idx
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+        if trimmed.is_empty() {
+            return None;
+        }
+        return Some((obj, trimmed.to_string()));
+    }
+
+    // Handle JS/TS optional chaining member calls (`obj?.method?.(x)`) and Go selector expressions.
+    if is_ecmascript(lang) && target.kind() == "member_expression" {
+        let recv = target
+            .child_by_field_name("object")
+            .and_then(|n| compact_node_text(&n, source));
+        let prop = target
+            .child_by_field_name("property")
+            .and_then(|n| n.utf8_text(source).ok())
+            .map(str::trim)?;
+        if prop.is_empty() {
+            return None;
+        }
+        return Some((recv, prop.to_string()));
+    }
+
+    if lang == SupportedLanguage::Go && target.kind() == "selector_expression" {
+        let recv = target
+            .child_by_field_name("operand")
+            .and_then(|n| compact_node_text(&n, source));
+        let field = target
+            .child_by_field_name("field")
+            .and_then(|n| n.utf8_text(source).ok())
+            .map(str::trim)?;
+        if field.is_empty() {
+            return None;
+        }
+        return Some((recv, field.to_string()));
+    }
+
+    let full_callee = target.utf8_text(source).ok()?;
+    let (receiver, ident) = split_callee_target(full_callee);
+    if ident.is_empty()
+        || !ident
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    Some((receiver, ident.to_string()))
+}
+
+fn extract_jsx_component_target(
+    name_node: &Node<'_>,
+    source: &[u8],
+) -> Option<(Option<String>, String)> {
+    let raw = name_node.utf8_text(source).ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match name_node.kind() {
+        "member_expression" | "jsx_member_expression" => {
+            let (recv, tail) = raw.rsplit_once('.')?;
+            let tail = tail.trim();
+            if tail.is_empty() {
+                return None;
+            }
+            Some((Some(recv.trim().to_string()), tail.to_string()))
+        }
+        _ => {
+            // Only React/JSX component tags (uppercase leading char) are component call sites.
+            if raw.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                Some((None, raw.to_string()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn extract_jsx_props(tag_node: &Node<'_>, source: &[u8]) -> SmallVec<[ComponentProp; 4]> {
+    let mut props = SmallVec::new();
+    let mut cursor = tag_node.walk();
+    for child in tag_node.named_children(&mut cursor) {
+        match child.kind() {
+            "jsx_attribute" => {
+                let name = child
+                    .named_child(0)
+                    .and_then(|n| n.utf8_text(source).ok())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let value = child
+                    .child_by_field_name("value")
+                    .or_else(|| child.named_child(1))
+                    .and_then(|v| compact_node_text(&v, source));
+                props.push(ComponentProp {
+                    name,
+                    value,
+                    is_spread: false,
+                });
+            }
+            "jsx_expression" => {
+                if let Some(txt) = compact_node_text(&child, source) {
+                    if txt.starts_with("{...") {
+                        props.push(ComponentProp {
+                            name: "...".to_string(),
+                            value: Some(txt),
+                            is_spread: true,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    props
+}
+
+fn compact_header_before_body(node: &Node<'_>, source: &[u8], keyword: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let start = node.start_byte();
+    let end = body.start_byte();
+    if end <= start || end > source.len() {
+        return None;
+    }
+    let slice = std::str::from_utf8(&source[start..end]).ok()?;
+    let stripped = slice.trim().strip_prefix(keyword).unwrap_or(slice).trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= MAX_EXPR_CHARS {
+        Some(collapsed)
+    } else {
+        let truncated: String = collapsed.chars().take(MAX_EXPR_CHARS - 3).collect();
+        Some(format!("{truncated}..."))
     }
 }
 
@@ -1369,5 +2248,390 @@ fn parse_claims(raw: &str) -> Result<Option<&str>, String> {
             .conditions
             .iter()
             .any(|c| c.kind == BranchKind::ErrorPropagate));
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_js_control_flow_calls_and_params() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+        let interner = Arc::new(StringInterner::new());
+        let table = Arc::new(SymbolTable::new());
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&table), Arc::clone(&interner));
+
+        let code = r#"
+function process(user, retries = 3, ...extras) {
+    const label = user ? "known" : "anon";
+    if (!user) {
+        throw new Error("missing user");
+    } else if (retries === 0) {
+        return null;
+    } else {
+        service?.save?.(user, retries);
+    }
+    handlers["submit"](label);
+    for (let i = 0; i < retries; i++) {
+        tick(i);
+    }
+    for (const item of extras) {
+        log(item);
+    }
+    while (retries > 0) {
+        retries--;
+    }
+    do {
+        step();
+    } while (false);
+    switch (label) {
+        case "known":
+            break;
+        default:
+            break;
+    }
+    try {
+        run();
+    } catch (err) {
+        handle(err);
+    } finally {
+        cleanup();
+    }
+    return label;
+}
+"#;
+
+        let file_id = FileId::new(10);
+        let parsed = pool
+            .parse_source(SupportedLanguage::JavaScript, code)
+            .expect("parse js");
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, code.as_bytes())
+            .expect("analyze js");
+
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            code.as_bytes(),
+            &summary,
+            &table,
+            &interner,
+        );
+
+        let proc_det = details
+            .symbol_details
+            .iter()
+            .find(|d| d.parameters.iter().any(|p| p.name == "user"))
+            .expect("process details");
+        assert_eq!(proc_det.parameters.len(), 3);
+        assert!(proc_det.parameters[0].required);
+        assert_eq!(proc_det.parameters[1].default_value.as_deref(), Some("3"));
+        assert!(!proc_det.parameters[1].required);
+        assert!(!proc_det.parameters[2].required);
+
+        for kind in [
+            BranchKind::If,
+            BranchKind::Elif,
+            BranchKind::Else,
+            BranchKind::ForLoop,
+            BranchKind::WhileLoop,
+            BranchKind::Match,
+            BranchKind::CaseArm,
+            BranchKind::Try,
+            BranchKind::Except,
+            BranchKind::Finally,
+            BranchKind::Raise,
+            BranchKind::EarlyReturn,
+        ] {
+            assert!(
+                proc_det.conditions.iter().any(|c| c.kind == kind),
+                "expected branch kind {kind:?} in JS control flow"
+            );
+        }
+
+        // new_expression, optional chaining, computed member call
+        assert!(details
+            .call_sites
+            .iter()
+            .any(|c| c.callee_name == "Error" && c.passed_arguments.len() == 1));
+        let opt_call = details
+            .call_sites
+            .iter()
+            .find(|c| c.callee_name == "save")
+            .expect("optional chaining save call");
+        assert_eq!(opt_call.passed_arguments.len(), 2);
+        let computed = details
+            .call_sites
+            .iter()
+            .find(|c| c.callee_name == "submit")
+            .expect("computed member call");
+        assert_eq!(computed.receiver.as_deref(), Some("handlers"));
+        assert_eq!(computed.passed_arguments.len(), 1);
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_tsx_component_invocations_are_distinct_from_ordinary_calls() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+        let interner = Arc::new(StringInterner::new());
+        let table = Arc::new(SymbolTable::new());
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&table), Arc::clone(&interner));
+
+        let code = r#"
+export function ProfilePage(props: { user: string; active?: boolean }) {
+    const title = formatTitle(props.user);
+    return (
+        <div>
+            <span>{title}</span>
+            {props.active ? (
+                <UserCard user={props.user} active={true} disabled />
+            ) : (
+                <UI.EmptyState {...props}>
+                    <FallbackBadge label="inactive" />
+                </UI.EmptyState>
+            )}
+        </div>
+    );
+}
+"#;
+
+        let file_id = FileId::new(11);
+        let parsed = pool
+            .parse_source(SupportedLanguage::Tsx, code)
+            .expect("parse tsx");
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, code.as_bytes())
+            .expect("analyze tsx");
+
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            code.as_bytes(),
+            &summary,
+            &table,
+            &interner,
+        );
+
+        // Ordinary JS call is recorded in call_sites.
+        assert!(details
+            .call_sites
+            .iter()
+            .any(|c| c.callee_name == "formatTitle"));
+        // JSX components MUST NOT be fabricated as ordinary call_sites.
+        assert!(!details
+            .call_sites
+            .iter()
+            .any(|c| c.callee_name == "UserCard" || c.callee_name == "EmptyState"));
+
+        // Intrinsic HTML tags MUST NOT appear in component_call_sites.
+        assert!(!details
+            .component_call_sites
+            .iter()
+            .any(|c| c.component_name == "div" || c.component_name == "span"));
+
+        let user_card = details
+            .component_call_sites
+            .iter()
+            .find(|c| c.component_name == "UserCard")
+            .expect("UserCard component call site");
+        assert!(user_card.is_self_closing);
+        assert_eq!(user_card.receiver, None);
+        assert_eq!(user_card.props.len(), 3);
+        assert_eq!(user_card.props[0].name, "user");
+        assert_eq!(user_card.props[1].name, "active");
+        assert_eq!(user_card.props[2].name, "disabled");
+        assert_eq!(user_card.props[2].value, None);
+
+        let empty_state = details
+            .component_call_sites
+            .iter()
+            .find(|c| c.component_name == "EmptyState")
+            .expect("UI.EmptyState component call site");
+        assert!(!empty_state.is_self_closing);
+        assert_eq!(empty_state.receiver.as_deref(), Some("UI"));
+        assert!(empty_state.props.iter().any(|p| p.is_spread));
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_go_control_flow_calls_and_no_fake_defaults() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+        let interner = Arc::new(StringInterner::new());
+        let table = Arc::new(SymbolTable::new());
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&table), Arc::clone(&interner));
+
+        let code = r#"package main
+
+import "fmt"
+
+type Server struct{}
+
+func (s *Server) Handle(host string, opts ...string) error {
+    defer s.cleanup()
+    go s.metrics(host)
+
+    if host == "" {
+        return fmt.Errorf("empty host")
+    } else if len(opts) == 0 {
+        fmt.Println(host)
+    } else {
+        for _, opt := range opts {
+            s.apply(opt)
+        }
+    }
+
+    switch len(opts) {
+    case 0:
+        return nil
+    default:
+        break
+    }
+
+    var v any = host
+    switch v.(type) {
+    case string:
+        fmt.Println("string")
+    }
+
+    ch := make(chan int, 1)
+    select {
+    case <-ch:
+        return nil
+    default:
+        return nil
+    }
+}
+"#;
+
+        let file_id = FileId::new(12);
+        let parsed = pool
+            .parse_source(SupportedLanguage::Go, code)
+            .expect("parse go");
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, code.as_bytes())
+            .expect("analyze go");
+
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            code.as_bytes(),
+            &summary,
+            &table,
+            &interner,
+        );
+
+        let handle_det = details
+            .symbol_details
+            .iter()
+            .find(|d| d.parameters.iter().any(|p| p.name == "host"))
+            .expect("Handle method details");
+        assert_eq!(handle_det.parameters.len(), 2);
+        assert_eq!(handle_det.parameters[0].name, "host");
+        assert!(handle_det.parameters[0].required);
+        assert_eq!(handle_det.parameters[0].default_value, None);
+        assert_eq!(handle_det.parameters[1].name, "opts");
+        assert_eq!(handle_det.parameters[1].default_value, None);
+
+        for kind in [
+            BranchKind::If,
+            BranchKind::Elif,
+            BranchKind::Else,
+            BranchKind::ForLoop,
+            BranchKind::Match,
+            BranchKind::CaseArm,
+            BranchKind::Defer,
+            BranchKind::GoRoutine,
+            BranchKind::EarlyReturn,
+        ] {
+            assert!(
+                handle_det.conditions.iter().any(|c| c.kind == kind),
+                "expected branch kind {kind:?} in Go control flow"
+            );
+        }
+
+        let println_call = details
+            .call_sites
+            .iter()
+            .find(|c| c.callee_name == "Println")
+            .expect("fmt.Println call");
+        assert_eq!(println_call.receiver.as_deref(), Some("fmt"));
+        assert_eq!(println_call.passed_arguments.len(), 1);
+        assert!(details
+            .call_sites
+            .iter()
+            .any(|c| c.callee_name == "cleanup" && c.receiver.as_deref() == Some("s")));
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_ts_method_definition_and_params() {
+        let registry = Arc::new(LanguageRegistry::new());
+        let pool = ParserPool::new(registry);
+        let interner = Arc::new(StringInterner::new());
+        let table = Arc::new(SymbolTable::new());
+        let analyzer = SemanticAnalyzer::new(Arc::clone(&table), Arc::clone(&interner));
+
+        let code = r#"
+export class ApiClient {
+    async fetchUser(id: string, timeout: number = 5000, ...tags: string[]): Promise<string> {
+        if (!id) {
+            throw new Error("invalid id");
+        }
+        return this.request(`/users/${id}`, timeout, tags);
+    }
+}
+"#;
+
+        let file_id = FileId::new(13);
+        let parsed = pool
+            .parse_source(SupportedLanguage::TypeScript, code)
+            .expect("parse ts");
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, code.as_bytes())
+            .expect("analyze ts");
+
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            code.as_bytes(),
+            &summary,
+            &table,
+            &interner,
+        );
+
+        let method_det = details
+            .symbol_details
+            .iter()
+            .find(|d| d.kind == SymbolKind::Method)
+            .expect("fetchUser method details");
+        assert!(method_det.is_async);
+        assert_eq!(method_det.parameters.len(), 3);
+        assert!(method_det.parameters[0].required);
+        assert_eq!(
+            method_det.parameters[1].default_value.as_deref(),
+            Some("5000")
+        );
+        assert!(!method_det.parameters[1].required);
+        assert!(!method_det.parameters[2].required);
+        assert!(method_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::If));
+        assert!(method_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::Raise));
+        assert!(method_det
+            .conditions
+            .iter()
+            .any(|c| c.kind == BranchKind::EarlyReturn));
+
+        let req_call = details
+            .call_sites
+            .iter()
+            .find(|c| c.callee_name == "request")
+            .expect("this.request call");
+        assert_eq!(req_call.receiver.as_deref(), Some("this"));
+        assert_eq!(req_call.passed_arguments.len(), 3);
     }
 }
