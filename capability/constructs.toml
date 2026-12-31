@@ -1,0 +1,560 @@
+# Canonical Tarkik Programming Constructs Catalogue
+# Separated from capability/features.toml (feature-level registry remains unchanged).
+# Baseline commit: d0a774f
+#
+# Domains:
+#   declarations | scopes | loops | functions | oop | control_flow | errors | security | advanced
+schema_version = 1
+
+# --- 1. Variables, Constants & Declarations ---
+[[constructs]]
+id = "decl.variables"
+domain = "declarations"
+name = "Local & Global Variables"
+engine_module = "crates/tarkik-parser/src/cst_walker.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.constants"
+domain = "declarations"
+name = "Constants & Immutable Bindings"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.static_class_instance"
+domain = "declarations"
+name = "Static, Class & Instance Variables"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.parameters_defaults"
+domain = "declarations"
+name = "Parameters & Default Values"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.variadic_optional"
+domain = "declarations"
+name = "Optional & Variadic Parameters"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.destructuring"
+domain = "declarations"
+name = "Destructuring Bindings"
+engine_module = "crates/tarkik-parser/src/cst_walker.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.type_annotations"
+domain = "declarations"
+name = "Type Annotations & Inference"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.shadowing"
+domain = "declarations"
+name = "Variable Shadowing"
+engine_module = "crates/tarkik-semantic/src/scope.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.unused_uninitialized"
+domain = "declarations"
+name = "Unused & Uninitialized Variables"
+engine_module = "crates/tarkik-parser/src/dfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "decl.reassignment"
+domain = "declarations"
+name = "Reassignment & Constant Mutation"
+engine_module = "crates/tarkik-parser/src/dfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+# --- 2. Scope & Visibility ---
+[[constructs]]
+id = "scope.global_module_package"
+domain = "scopes"
+name = "Global, Module & Package Scope"
+engine_module = "crates/tarkik-semantic/src/scope.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "scope.function_block_nested"
+domain = "scopes"
+name = "Function, Block & Nested Scope"
+engine_module = "crates/tarkik-semantic/src/scope.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "scope.class_struct"
+domain = "scopes"
+name = "Class & Struct Member Scope"
+engine_module = "crates/tarkik-semantic/src/scope.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "scope.namespace"
+domain = "scopes"
+name = "Namespace Scope"
+engine_module = "crates/tarkik-semantic/src/scope.rs"
+applicable_languages = ["rust", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "scope.visibility_modifiers"
+domain = "scopes"
+name = "Public, Private, Protected & Internal Visibility"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "scope.closure_capture"
+domain = "scopes"
+name = "Closure Variable Capture Scope"
+engine_module = "crates/tarkik-semantic/src/scope.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+# --- 3. Loops & Iteration ---
+[[constructs]]
+id = "loop.for_foreach_range"
+domain = "loops"
+name = "For, For-Each & Range Loops"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.while_dowhile"
+domain = "loops"
+name = "While, Do-While & Infinite Loops"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.break_continue_return"
+domain = "loops"
+name = "Break, Continue & Return Inside Loops"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.nested"
+domain = "loops"
+name = "Nested Loops"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.infinite_detection"
+domain = "loops"
+name = "Potentially Non-Terminating Loop Detection"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.async_generator"
+domain = "loops"
+name = "Async Iteration & Generator Yield"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "loop.carried_dependency"
+domain = "loops"
+name = "Loop Invariants & Loop-Carried Dependencies"
+engine_module = "crates/tarkik-parser/src/dfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+# --- 4. Functions & Methods ---
+[[constructs]]
+id = "fn.declaration_method"
+domain = "functions"
+name = "Named Functions, Methods & Receivers"
+engine_module = "crates/tarkik-parser/src/cst_walker.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.arrow_lambda_anonymous"
+domain = "functions"
+name = "Arrow, Lambda & Anonymous Functions"
+engine_module = "crates/tarkik-parser/src/cst_walker.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.async_generator"
+domain = "functions"
+name = "Async & Generator Functions"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.recursion"
+domain = "functions"
+name = "Direct & Mutual Recursion"
+engine_module = "crates/tarkik-graph/src/builder.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.ctor_dtor_modifiers"
+domain = "functions"
+name = "Constructors, Destructors, Static, Abstract & Override Methods"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.getters_setters_overloads"
+domain = "functions"
+name = "Getters, Setters & Overloaded Signatures"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.callbacks_hof_chaining"
+domain = "functions"
+name = "Callbacks, Higher-Order Functions & Method Chaining"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "fn.purity"
+domain = "functions"
+name = "Pure Function Classification"
+engine_module = "crates/tarkik-parser/src/dfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+# --- 5. Classes, Objects & Attributes ---
+[[constructs]]
+id = "oop.type_declarations"
+domain = "oop"
+name = "Class, Struct, Interface & Trait Declarations"
+engine_module = "crates/tarkik-parser/src/cst_walker.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "oop.instantiation"
+domain = "oop"
+name = "Object Instantiation & Construction Sites"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "oop.inheritance"
+domain = "oop"
+name = "Single & Multiple Inheritance"
+engine_module = "crates/tarkik-semantic/src/symbol_table.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "oop.interface_trait_impl"
+domain = "oop"
+name = "Interface, Trait & Protocol Implementation"
+engine_module = "crates/tarkik-semantic/src/symbol_table.rs"
+applicable_languages = ["rust", "python", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "oop.composition_embedding"
+domain = "oop"
+name = "Composition, Aggregation & Struct Embedding"
+engine_module = "crates/tarkik-semantic/src/symbol_table.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "oop.decorators_annotations"
+domain = "oop"
+name = "Decorators, Attributes & Annotations"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+# --- 6. Conditional Statements & Control Flow ---
+[[constructs]]
+id = "cf.if_else_nested"
+domain = "control_flow"
+name = "If, Else-If, Else & Nested Conditionals"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "cf.switch_match_pattern"
+domain = "control_flow"
+name = "Switch, Match & Pattern Matching"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "cf.ternary_null_shortcircuit"
+domain = "control_flow"
+name = "Ternary, Null-Coalescing & Short-Circuit Operators"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "cf.guard_early_return"
+domain = "control_flow"
+name = "Guard Clauses & Early Returns"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "cf.goto_fallthrough"
+domain = "control_flow"
+name = "Goto & Switch Fall-Through"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "cf.select_concurrency"
+domain = "control_flow"
+name = "Channel Select Branching"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["go"]
+required_verification = "unit_verified"
+
+# --- 7. Error & Exception Handling ---
+[[constructs]]
+id = "err.try_catch_finally"
+domain = "errors"
+name = "Try, Catch, Except & Finally Blocks"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "err.throw_raise"
+domain = "errors"
+name = "Throw, Raise & Custom Exceptions"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "err.result_option_propagation"
+domain = "errors"
+name = "Result/Option & `?` Error Propagation"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["rust"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "err.error_return_values"
+domain = "errors"
+name = "Explicit Error Return Values"
+engine_module = "crates/tarkik-parser/src/dfg.rs"
+applicable_languages = ["go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "err.panic_recover_defer"
+domain = "errors"
+name = "Panic, Recover & Deferred Cleanup"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "err.swallowed_unhandled"
+domain = "errors"
+name = "Swallowed & Unhandled Exceptions"
+engine_module = "crates/tarkik-analyzer/src/rules.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+# --- 8. Security Analysis ---
+[[constructs]]
+id = "sec.sql_injection"
+domain = "security"
+name = "SEC-01 SQL Injection"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.command_injection"
+domain = "security"
+name = "SEC-02a Command Injection"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.path_traversal"
+domain = "security"
+name = "SEC-02b Path Traversal"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.hardcoded_secrets"
+domain = "security"
+name = "SEC-03 Hardcoded Secrets & API Keys"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.missing_auth_guard"
+domain = "security"
+name = "SEC-04 Missing Route Auth/Session Guard"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.xss_unsafe_html"
+domain = "security"
+name = "SEC-05 XSS & Unsafe HTML Injection"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["python", "javascript", "typescript", "tsx", "go", "html"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.ssrf"
+domain = "security"
+name = "SEC-06 SSRF / Untrusted Outbound URL"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.weak_crypto_rng"
+domain = "security"
+name = "SEC-07 Weak Cryptography & Insecure RNG"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.unsafe_deserialization"
+domain = "security"
+name = "SEC-08 Unsafe Deserialization & Dynamic Eval"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "sec.csrf_cors"
+domain = "security"
+name = "SEC-09 CSRF & Insecure CORS"
+engine_module = "crates/tarkik-analyzer/src/security_rules.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+# --- 9. Advanced & Declarative Patterns ---
+[[constructs]]
+id = "adv.modules_imports_exports"
+domain = "advanced"
+name = "Modules, Imports, Exports & Re-Exports"
+engine_module = "crates/tarkik-semantic/src/js_paths.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go", "css", "html"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.concurrency_async"
+domain = "advanced"
+name = "Threads, Async/Await, Goroutines & Locks"
+engine_module = "crates/tarkik-parser/src/cfg.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.database_orm_sql"
+domain = "advanced"
+name = "Database, ORM & Static SQL Analysis"
+engine_module = "crates/tarkik-analyzer/src/sql_analyzer.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.http_routes_middleware"
+domain = "advanced"
+name = "HTTP Routes, Middleware & Validators"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["rust", "python", "javascript", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.jsx_components"
+domain = "advanced"
+name = "JSX/TSX Component Invocations"
+engine_module = "crates/tarkik-semantic/src/details.rs"
+applicable_languages = ["javascript", "tsx"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.generics_constraints"
+domain = "advanced"
+name = "Generics & Type Constraints"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust", "python", "typescript", "tsx", "go"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.ownership_borrowing"
+domain = "advanced"
+name = "Ownership, Borrowing & Lifetimes"
+engine_module = "crates/tarkik-parser/src/declaration.rs"
+applicable_languages = ["rust"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.css_keyframes_selectors"
+domain = "advanced"
+name = "CSS Keyframes, Animation Refs & Selectors"
+engine_module = "crates/tarkik-analyzer/src/dead_code.rs"
+applicable_languages = ["css"]
+required_verification = "unit_verified"
+
+[[constructs]]
+id = "adv.html_elements_resources"
+domain = "advanced"
+name = "HTML Elements, IDs & Resource Links"
+engine_module = "crates/tarkik-parser/src/cst_walker.rs"
+applicable_languages = ["html"]
+required_verification = "unit_verified"
