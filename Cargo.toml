@@ -88,7 +88,7 @@ tree-sitter-html = "0.23"
 petgraph = { version = "0.7", features = ["serde-1"] }
 
 # Storage & Persistence (Phase 5)
-rusqlite = { version = "0.32", features = ["bundled", "backup", "blob"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "blob"] }
 zstd = "0.13"
 
 # Filesystem Watching (Phase 7)
