@@ -30,6 +30,7 @@ pub enum ImplementationStatus {
     Supported,
     Partial,
     Planned,
+    Missing,
     Unsupported,
     NotApplicable,
 }
@@ -40,6 +41,7 @@ impl ImplementationStatus {
             Self::Supported => "supported",
             Self::Partial => "partial",
             Self::Planned => "planned",
+            Self::Missing => "missing",
             Self::Unsupported => "unsupported",
             Self::NotApplicable => "not_applicable",
         }
@@ -158,12 +160,51 @@ pub struct SupportFile {
     pub support: Vec<SupportCell>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConstructEntry {
+    pub id: String,
+    pub domain: String,
+    pub name: String,
+    pub engine_module: String,
+    #[serde(default)]
+    pub applicable_languages: Vec<String>,
+    pub required_verification: VerificationStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConstructsFile {
+    pub schema_version: u32,
+    pub constructs: Vec<ConstructEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConstructSupportCell {
+    pub construct: String,
+    pub language: String,
+    pub implementation: ImplementationStatus,
+    pub verification: VerificationStatus,
+    #[serde(default)]
+    pub test_ids: Vec<String>,
+    #[serde(default)]
+    pub last_verified_commit: Option<String>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConstructSupportFile {
+    pub schema_version: u32,
+    pub construct_support: Vec<ConstructSupportCell>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CapabilityRegistry {
     pub features: Vec<FeatureEntry>,
     pub languages: Vec<LanguageEntry>,
     pub extensions: Vec<ExtensionEntry>,
     pub support: Vec<SupportCell>,
+    pub constructs: Vec<ConstructEntry>,
+    pub construct_support: Vec<ConstructSupportCell>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,12 +249,187 @@ pub fn load_registry(repo_root: &Path) -> Result<CapabilityRegistry> {
     let languages: LanguagesFile = load_toml(&dir.join("languages.toml"))?;
     let extensions: ExtensionsFile = load_toml(&dir.join("extensions.toml"))?;
     let support: SupportFile = load_toml(&dir.join("support.toml"))?;
+    let constructs_path = dir.join("constructs.toml");
+    let constructs = if constructs_path.is_file() {
+        load_toml::<ConstructsFile>(&constructs_path)?.constructs
+    } else {
+        Vec::new()
+    };
+    let construct_support_path = dir.join("construct_support.toml");
+    let construct_support = if construct_support_path.is_file() {
+        load_toml::<ConstructSupportFile>(&construct_support_path)?.construct_support
+    } else {
+        Vec::new()
+    };
     Ok(CapabilityRegistry {
         features: features.features,
         languages: languages.languages,
         extensions: extensions.extensions,
         support: support.support,
+        constructs,
+        construct_support,
     })
+}
+
+/// Allowed domains for `capability/constructs.toml`.
+const VALID_CONSTRUCT_DOMAINS: &[&str] = &[
+    "declarations",
+    "scopes",
+    "loops",
+    "functions",
+    "oop",
+    "control_flow",
+    "errors",
+    "security",
+    "advanced",
+];
+
+/// Validates `capability/constructs.toml` and `capability/construct_support.toml`.
+pub fn validate_constructs(
+    reg: &CapabilityRegistry,
+    repo_root: &Path,
+    lang_ids: &BTreeSet<&str>,
+) -> Vec<AuditFinding> {
+    let mut findings = Vec::new();
+    let mut construct_map: BTreeMap<&str, &ConstructEntry> = BTreeMap::new();
+
+    for c in &reg.constructs {
+        let scope = format!("construct/{}", c.id);
+        if construct_map.insert(c.id.as_str(), c).is_some() {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!("Duplicate construct id '{}'", c.id),
+            });
+        }
+        if !VALID_CONSTRUCT_DOMAINS.contains(&c.domain.as_str()) {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!("Invalid construct domain '{}'", c.domain),
+            });
+        }
+        if !repo_root.join(&c.engine_module).is_file() {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!(
+                    "Construct engine_module '{}' does not exist on disk",
+                    c.engine_module
+                ),
+            });
+        }
+        for lang in &c.applicable_languages {
+            if !lang_ids.contains(lang.as_str()) {
+                findings.push(AuditFinding {
+                    severity: FindingSeverity::Error,
+                    scope: scope.clone(),
+                    message: format!("Unknown applicable language id '{lang}'"),
+                });
+            }
+        }
+    }
+
+    let mut seen_pairs = BTreeSet::new();
+    for cell in &reg.construct_support {
+        let scope = format!("construct_support/{}/{}", cell.construct, cell.language);
+        if !seen_pairs.insert((cell.construct.as_str(), cell.language.as_str())) {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!(
+                    "Duplicate construct_support cell for ({}, {})",
+                    cell.construct, cell.language
+                ),
+            });
+        }
+        let Some(entry) = construct_map.get(cell.construct.as_str()) else {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!("Unknown construct id '{}'", cell.construct),
+            });
+            continue;
+        };
+        if !lang_ids.contains(cell.language.as_str()) {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope: scope.clone(),
+                message: format!("Unknown language id '{}'", cell.language),
+            });
+        }
+        match cell.implementation {
+            ImplementationStatus::Supported => {
+                if !cell.verification.is_passing_evidence() {
+                    findings.push(AuditFinding {
+                        severity: FindingSeverity::Warning,
+                        scope: scope.clone(),
+                        message: format!(
+                            "Construct marked 'supported' with verification '{}'",
+                            cell.verification.as_str()
+                        ),
+                    });
+                }
+                if cell.test_ids.is_empty() {
+                    findings.push(AuditFinding {
+                        severity: FindingSeverity::Error,
+                        scope: scope.clone(),
+                        message: "Construct marked 'supported' but test_ids is empty".to_string(),
+                    });
+                }
+                if cell
+                    .last_verified_commit
+                    .as_deref()
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    findings.push(AuditFinding {
+                        severity: FindingSeverity::Warning,
+                        scope: scope.clone(),
+                        message: "Missing last_verified_commit for 'supported' construct cell"
+                            .to_string(),
+                    });
+                }
+            }
+            ImplementationStatus::NotApplicable => {
+                if entry
+                    .applicable_languages
+                    .iter()
+                    .any(|l| l == &cell.language)
+                {
+                    findings.push(AuditFinding {
+                        severity: FindingSeverity::Error,
+                        scope: scope.clone(),
+                        message: format!(
+                            "Language '{}' is listed in applicable_languages for '{}' but marked not_applicable",
+                            cell.language, cell.construct
+                        ),
+                    });
+                }
+            }
+            ImplementationStatus::Partial
+            | ImplementationStatus::Planned
+            | ImplementationStatus::Missing
+            | ImplementationStatus::Unsupported => {}
+        }
+        if cell.verification == VerificationStatus::Failed {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Error,
+                scope,
+                message: "Construct verification status is 'failed'".to_string(),
+            });
+        } else if cell.verification == VerificationStatus::Stale
+            && cell.implementation == ImplementationStatus::Supported
+        {
+            findings.push(AuditFinding {
+                severity: FindingSeverity::Warning,
+                scope,
+                message: "Supported construct cell has 'stale' verification evidence".to_string(),
+            });
+        }
+    }
+
+    findings
 }
 
 /// Validates schema integrity, uniqueness, referential links, and evidence invariants.
@@ -402,8 +618,10 @@ pub fn validate_registry(reg: &CapabilityRegistry, repo_root: &Path) -> Vec<Audi
                     });
                 }
             }
-            ImplementationStatus::Planned | ImplementationStatus::Unsupported => {
-                // Valid planned/unsupported entries pass cleanly with no error.
+            ImplementationStatus::Planned
+            | ImplementationStatus::Missing
+            | ImplementationStatus::Unsupported => {
+                // Valid planned/missing/unsupported entries pass cleanly with no error.
             }
             ImplementationStatus::NotApplicable => {
                 findings.push(AuditFinding {
@@ -431,6 +649,8 @@ pub fn validate_registry(reg: &CapabilityRegistry, repo_root: &Path) -> Vec<Audi
             });
         }
     }
+
+    findings.extend(validate_constructs(reg, repo_root, &lang_ids));
 
     findings
 }
@@ -590,6 +810,47 @@ pub fn render_matrix_markdown(reg: &CapabilityRegistry) -> String {
     out
 }
 
+/// Renders a Markdown Construct × Language support matrix from `capability/constructs*.toml`.
+pub fn render_construct_matrix_markdown(reg: &CapabilityRegistry) -> String {
+    let langs: Vec<&str> = reg.languages.iter().map(|l| l.id.as_str()).collect();
+    let mut cell_map: BTreeMap<(&str, &str), &ConstructSupportCell> = BTreeMap::new();
+    for c in &reg.construct_support {
+        cell_map.insert((c.construct.as_str(), c.language.as_str()), c);
+    }
+
+    let mut out = String::new();
+    out.push_str("| Construct | Domain |");
+    for l in &langs {
+        out.push_str(&format!(" {l} |"));
+    }
+    out.push('\n');
+    out.push_str("| :--- | :--- |");
+    for _ in &langs {
+        out.push_str(" :---: |");
+    }
+    out.push('\n');
+
+    for c in &reg.constructs {
+        out.push_str(&format!("| `{}` | {} |", c.id, c.domain));
+        for l in &langs {
+            let label = match cell_map.get(&(c.id.as_str(), *l)) {
+                Some(cell) => format!(
+                    "{} ({})",
+                    cell.implementation.as_str(),
+                    cell.verification.as_str()
+                ),
+                None if !c.applicable_languages.iter().any(|a| a == l) => {
+                    "not_applicable".to_string()
+                }
+                None => "untracked (not_tested)".to_string(),
+            };
+            out.push_str(&format!(" {label} |"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// Executes `tarkik capability <subcommand>`.
 pub fn run_capability_command(
     subcommand: &str,
@@ -698,8 +959,22 @@ pub fn run_capability_command(
             }
             Ok(())
         }
+        "constructs" => {
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "constructs": reg.constructs,
+                        "construct_support": reg.construct_support,
+                    }))?
+                );
+            } else {
+                print!("{}", render_construct_matrix_markdown(&reg));
+            }
+            Ok(())
+        }
         other => bail!(
-            "Unknown capability subcommand '{other}'. Expected 'audit', 'validate', 'matrix', 'languages', or 'extensions'."
+            "Unknown capability subcommand '{other}'. Expected 'audit', 'validate', 'matrix', 'constructs', 'languages', or 'extensions'."
         ),
     }
 }
@@ -835,5 +1110,45 @@ mod tests {
         assert!(report.findings.iter().any(|f| f.message.contains("'.rs'")
             && f.message
                 .contains("missing from capability/extensions.toml")));
+    }
+
+    #[test]
+    fn test_construct_catalogue_validation_catches_bad_entries() {
+        let root = workspace_root();
+        let mut reg = load_registry(&root).expect("load");
+        assert!(!reg.constructs.is_empty());
+        assert!(!reg.construct_support.is_empty());
+        let md = render_construct_matrix_markdown(&reg);
+        assert!(md.contains("| `decl.destructuring` |"));
+        assert!(md.contains("| `sec.sql_injection` |"));
+
+        // Inject invalid duplicate construct id, wrong not_applicable, and supported w/o tests.
+        let dup = reg.constructs[0].clone();
+        reg.constructs.push(dup);
+        reg.construct_support.push(ConstructSupportCell {
+            construct: "decl.destructuring".to_string(),
+            language: "rust".to_string(),
+            implementation: ImplementationStatus::NotApplicable,
+            verification: VerificationStatus::NotTested,
+            test_ids: vec![],
+            last_verified_commit: None,
+            limitations: vec![],
+        });
+        reg.construct_support.push(ConstructSupportCell {
+            construct: "sec.ssrf".to_string(),
+            language: "go".to_string(),
+            implementation: ImplementationStatus::Supported,
+            verification: VerificationStatus::NotTested,
+            test_ids: vec![],
+            last_verified_commit: None,
+            limitations: vec![],
+        });
+        let findings = validate_registry(&reg, &root);
+        let msgs: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert!(msgs.iter().any(|m| m.contains("Duplicate construct id")));
+        assert!(msgs.iter().any(|m| m.contains("marked not_applicable")));
+        assert!(msgs
+            .iter()
+            .any(|m| m.contains("Construct marked 'supported' but test_ids is empty")));
     }
 }

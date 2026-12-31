@@ -487,14 +487,14 @@ where
         let _ = iter.next();
         let subcommand = match iter.next().as_deref() {
             Some("-h" | "--help") => return Ok(CliAction::Help),
-            Some(sub @ ("audit" | "validate" | "matrix" | "languages" | "extensions")) => {
-                sub.to_string()
-            }
+            Some(
+                sub @ ("audit" | "validate" | "matrix" | "constructs" | "languages" | "extensions"),
+            ) => sub.to_string(),
             Some(other) => {
-                bail!("Unknown capability subcommand '{other}'. Expected 'audit', 'validate', 'matrix', 'languages', or 'extensions'.")
+                bail!("Unknown capability subcommand '{other}'. Expected 'audit', 'validate', 'matrix', 'constructs', 'languages', or 'extensions'.")
             }
             None => {
-                bail!("Missing capability subcommand. Expected 'audit', 'validate', 'matrix', 'languages', or 'extensions'.")
+                bail!("Missing capability subcommand. Expected 'audit', 'validate', 'matrix', 'constructs', 'languages', or 'extensions'.")
             }
         };
         let mut target_dir: Option<PathBuf> = None;
