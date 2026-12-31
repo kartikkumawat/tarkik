@@ -290,10 +290,11 @@ limitations = ["Non-terminating loop heuristic not yet implemented (PR 4)"]
 [[construct_support]]
 construct = "loop.async_generator"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["for-await-of and yield CFG/DFG modeling pending (PR 4)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
+last_verified_commit = "5c1e43a"
+limitations = ["for-await-of emits AsyncBoundary/AsyncSuspend and yield emits BasicBlock call in CFG"]
 
 # --- 4. Functions & Methods ---
 [[construct_support]]
@@ -433,18 +434,38 @@ limitations = []
 [[construct_support]]
 construct = "err.try_catch_finally"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Uniform try/catch/finally CFG exception edges pending (PR 4)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
+last_verified_commit = "5c1e43a"
+limitations = []
 
 [[construct_support]]
 construct = "err.try_catch_finally"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Uniform try/catch/finally CFG exception edges pending (PR 4)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg", "cfg::tests::extra_langs::test_ts_tsx_methods_try_finally_and_labeled_loops"]
+last_verified_commit = "5c1e43a"
+limitations = []
+
+[[construct_support]]
+construct = "err.try_catch_finally"
+language = "tsx"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
+last_verified_commit = "5c1e43a"
+limitations = []
+
+[[construct_support]]
+construct = "err.try_catch_finally"
+language = "python"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::test_python_try_except_else_finally_and_lambda_isolation"]
+last_verified_commit = "5c1e43a"
+limitations = []
 
 [[construct_support]]
 construct = "err.swallowed_unhandled"
