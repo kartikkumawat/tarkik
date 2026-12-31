@@ -127,3 +127,79 @@ def export_data():
         "public /health route must be allowlisted: {sec04:?}"
     );
 }
+
+#[test]
+fn sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative() {
+    // JS/TS SQL template interpolation vs parameterized query
+    let ts_sql_pos = r#"db.query(`SELECT * FROM users WHERE id = ${userId}`);"#;
+    let ts_sql_neg = r#"db.query("SELECT * FROM users WHERE id = $1", [userId]);"#;
+    assert!(scan_security_rules("src/repo.ts", ts_sql_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-01"));
+    assert!(scan_security_rules("src/repo.ts", ts_sql_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-01"));
+
+    // Go fmt.Sprintf SQL vs parameterized Query
+    let go_sql_pos = r#"db.Query(fmt.Sprintf("SELECT * FROM users WHERE id = %s", id))"#;
+    let go_sql_neg = r#"db.Query("SELECT * FROM users WHERE id = $1", id)"#;
+    assert!(scan_security_rules("pkg/repo.go", go_sql_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-01"));
+    assert!(scan_security_rules("pkg/repo.go", go_sql_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-01"));
+
+    // SEC-05 XSS (TSX + negative plain JSX)
+    let tsx_xss_pos = r#"return <div dangerouslySetInnerHTML={{ __html: raw }} />;"#;
+    let tsx_xss_neg = r#"return <div>{safeText}</div>;"#;
+    assert!(scan_security_rules("src/Card.tsx", tsx_xss_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-05"));
+    assert!(scan_security_rules("src/Card.tsx", tsx_xss_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-05"));
+
+    // SEC-06 SSRF (dynamic vs literal HTTPS)
+    assert!(
+        scan_security_rules("app/fetch.py", "requests.get(target_url)")
+            .iter()
+            .any(|f| f.rule_id == "SEC-06")
+    );
+    assert!(
+        scan_security_rules("app/fetch.py", r#"requests.get("https://api.example.com")"#)
+            .iter()
+            .all(|f| f.rule_id != "SEC-06")
+    );
+
+    // SEC-07 Weak crypto
+    assert!(scan_security_rules("app/hash.py", "hashlib.md5(data)")
+        .iter()
+        .any(|f| f.rule_id == "SEC-07"));
+    assert!(scan_security_rules("app/hash.py", "hashlib.sha256(data)")
+        .iter()
+        .all(|f| f.rule_id != "SEC-07"));
+
+    // SEC-08 Unsafe deserialization / eval
+    assert!(scan_security_rules("app/load.py", "pickle.loads(blob)")
+        .iter()
+        .any(|f| f.rule_id == "SEC-08"));
+    assert!(
+        scan_security_rules("app/load.py", "yaml.load(text, Loader=SafeLoader)")
+            .iter()
+            .all(|f| f.rule_id != "SEC-08")
+    );
+    assert!(scan_security_rules("src/run.js", "eval(userCode)")
+        .iter()
+        .any(|f| f.rule_id == "SEC-08"));
+
+    // SEC-09 Wildcard CORS + credentials
+    let cors_pos = "app.use(cors({ origin: \"*\", credentials: true }));";
+    let cors_neg = "app.use(cors({ origin: \"https://app.example.com\", credentials: true }));";
+    assert!(scan_security_rules("src/server.js", cors_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-09"));
+    assert!(scan_security_rules("src/server.js", cors_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-09"));
+}
