@@ -11,24 +11,17 @@ For what is already implemented and verified per language, see [capability/suppo
 - **Smart Dead-Code Analysis:** Next.js convention entrypoints, JSX/namespace/default-export tracking, `why` evidence, `unresolved_reference_count`, and 3-tier scope-qualified exemptions.
 - **Multi-Language Parity (`P1`):** Structural `clone_detection` and semantic `details` (control flow, call sites, JSX component invocations, Go variadic params) for JavaScript, TypeScript, TSX, and Go.
 - **React/JSX Accuracy:** `React.memo` / `forwardRef` component indexing and upstream Tree-sitter `0.23` false-positive filtering (bare `&` / `&#` in JSX and comma-separated CSS `@keyframes`).
+- **MCP Context & Concurrency:** Immutable LRU/TTL/byte-bounded `ContextSnapshotCache` (`apps/tarkik-mcp/src/state.rs`) and bounded parallel read-only `batch_calls` tool (`apps/tarkik-mcp/src/tools.rs`, verified by `test_phase3_context_delta_and_batch_calls`).
+- **Framework & Config Intelligence (`P2`, `#26`):** Lightweight Vite/Rolldown entry discovery (`vite.config.*`), static `import("./...")` / `React.lazy(() => import("./..."))` reachability, `.tarkik/dead_code.toml` user config, and anonymous `export default` function/arrow indexing.
 - **Community & Global Access:** GitHub Discussions with automated release announcements, categorized release notes, PR templates, and full-parity READMEs in 8 languages.
 
 ---
 
 ## Planned Next
 
-### Framework & Config Intelligence
-- [ ] Lightweight Vite / Rolldown entry discovery (gated on `vite` in `package.json`, native Rust, no Node.js required).
-- [ ] User-defined entrypoints and ignore rules in `.tarkik/` config for plugin registries and reflection-based callers.
-- [ ] Static `import("./...")` / `React.lazy(() => import("./..."))` reachability edges in dead-code analysis.
-- [ ] Anonymous `export default` function/component indexing.
-
-### Context & MCP Performance (`v0.4.x`)
-- [ ] Context delta caching (LRU, TTL, memory bounds, immutable snapshot IDs).
-- [ ] Bounded parallel `batch_calls` MCP tool (read-only allowlist, max 10 calls, per-call timeout).
-
-### Semantic Precision (`v0.5.x`)
-- [ ] Expanded language-specific cross-file resolution fixtures (import aliases, shadowing, re-exports, nested module paths) across all supported languages.
+### Semantic Precision & Real-World Evidence (`P3`)
+- [ ] Cross-file semantic resolution fixture matrix across Rust, Python, TypeScript, TSX, JavaScript/JSX, and Go (`#27`).
+- [ ] Real-world `clone_detection` & `details` verification against pinned `vite`, `nextjs-commerce`, `trpc`, and `go-chi` repos.
 - [ ] Real-project verification promotions in [capability/support.toml](capability/support.toml) as evidence expands.
 
 ---
