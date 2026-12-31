@@ -38,6 +38,8 @@ pub mod resolution;
 pub mod scope;
 /// Concurrent, multi-indexed repository symbol table.
 pub mod symbol_table;
+/// Foundational intra-procedural taint-tracking primitives for security analysis.
+pub mod taint;
 
 pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
 pub use config_parity::{
@@ -70,6 +72,7 @@ pub use scope::{Scope, ScopeId, ScopeKind, ScopeTree};
 pub use symbol_table::{
     SymbolHotRecord, SymbolNameEntry, SymbolNameIndex, SymbolRecord, SymbolTable,
 };
+pub use taint::{trace_intraprocedural_taint, TaintFlow, TaintSink, TaintSource};
 
 #[cfg(test)]
 mod tests {

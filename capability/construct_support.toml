@@ -103,10 +103,11 @@ limitations = ["Props destructuring not yet indexed as individual declarations"]
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["dfg::tests::test_unused_and_reassigned_bindings_helpers"]
+last_verified_commit = "08c396d"
+limitations = ["Unused local bindings detected via FunctionDfg::unused_bindings() with `_` discard suppression; uninitialized-var analysis still pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"

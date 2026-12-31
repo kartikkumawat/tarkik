@@ -84,6 +84,29 @@ pub struct FunctionDfg {
     pub advisories: Vec<DfgAdvisory>,
 }
 
+impl FunctionDfg {
+    /// Returns local bindings that are never read, never escape, and are not `_`-prefixed discards.
+    pub fn unused_bindings(&self) -> Vec<&DfgBinding> {
+        self.bindings
+            .iter()
+            .filter(|b| {
+                matches!(b.kind, DfgBindingKind::Local | DfgBindingKind::MutLocal)
+                    && !b.name.starts_with('_')
+                    && b.uses.is_empty()
+                    && !b.escapes_or_returned
+            })
+            .collect()
+    }
+
+    /// Returns bindings that were reassigned at least once inside the function.
+    pub fn reassigned_bindings(&self) -> Vec<&DfgBinding> {
+        self.bindings
+            .iter()
+            .filter(|b| !b.reassigned_lines.is_empty())
+            .collect()
+    }
+}
+
 /// Structural DFG plan-verification warning emitted when comparing before/after revisions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DfgDeltaWarning {
@@ -2738,6 +2761,36 @@ func process(items []int) int {
         assert!(
             matches!(html_err, ParserError::UnsupportedLanguage(_)),
             "expected UnsupportedLanguage for Html, got {html_err:?}"
+        );
+    }
+
+    #[test]
+    fn test_unused_and_reassigned_bindings_helpers() {
+        let rust_src = br#"
+pub fn sample(seed: i32) -> i32 {
+    let _discard = 1;
+    let unused_val = 2;
+    let mut acc = seed;
+    acc = acc + 1;
+    acc
+}
+"#;
+        let dfgs = extract_function_dfgs(SupportedLanguage::Rust, rust_src).unwrap();
+        let f = dfgs.iter().find(|d| d.key.fn_name == "sample").unwrap();
+        let unused: Vec<&str> = f
+            .unused_bindings()
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect();
+        assert!(
+            unused.contains(&"unused_val"),
+            "expected unused_val in {unused:?}"
+        );
+        assert!(!unused.contains(&"_discard"), "_discard must be suppressed");
+        assert!(!unused.contains(&"acc"), "acc is returned/used");
+        assert!(
+            f.reassigned_bindings().iter().any(|b| b.name == "acc"),
+            "expected acc in reassigned_bindings"
         );
     }
 }
