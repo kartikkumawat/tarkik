@@ -37,7 +37,7 @@ jobs:
         os: ["ubuntu-24.04", "windows-latest"]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -94,7 +94,7 @@ jobs:
         repo: [fastapi, tokio, vite, django, ruff, trpc, chi, vite-plugin-react, nextjs-commerce]
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
