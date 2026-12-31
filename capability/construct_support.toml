@@ -363,18 +363,47 @@ limitations = ["Side-effect/purity classification pending (PR 6)"]
 [[construct_support]]
 construct = "oop.inheritance"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Typed Extends/Implements graph edges pending (PR 5)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"]
+last_verified_commit = "090ef82"
+limitations = []
+
+[[construct_support]]
+construct = "oop.inheritance"
+language = "javascript"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
 
 [[construct_support]]
 construct = "oop.inheritance"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Typed Extends/Implements graph edges pending (PR 5)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
+
+[[construct_support]]
+construct = "oop.interface_trait_impl"
+language = "rust"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"]
+last_verified_commit = "090ef82"
+limitations = []
+
+[[construct_support]]
+construct = "oop.interface_trait_impl"
+language = "typescript"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
 
 [[construct_support]]
 construct = "oop.interface_trait_impl"
@@ -382,7 +411,16 @@ language = "go"
 implementation = "missing"
 verification = "not_tested"
 test_ids = []
-limitations = ["Implicit Go interface satisfaction not yet modeled (PR 5)"]
+limitations = ["Implicit Go interface satisfaction not yet modeled; explicit struct embedding supported via oop.composition_embedding"]
+
+[[construct_support]]
+construct = "oop.composition_embedding"
+language = "go"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
 
 # --- 6. Control Flow ---
 [[construct_support]]
