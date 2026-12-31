@@ -47,6 +47,13 @@ fn is_test_file(rel_path: &str) -> bool {
         || lower.starts_with("test_")
         || lower.contains("/test_")
         || lower.ends_with("_test.rs")
+        || lower.ends_with("_test.go")
+        || lower.ends_with(".test.js")
+        || lower.ends_with(".spec.js")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with(".spec.tsx")
 }
 
 fn is_suppressed(lines: &[&str], idx: usize, rule_id: &str) -> bool {
@@ -90,12 +97,23 @@ fn has_auth_indicator(window: &str) -> bool {
         || lower.contains("login_required")
 }
 
-/// Scans a single Rust or Python source file with deterministic `SEC-01..04` rules in `< 10 ms`.
+/// Scans a source file across Rust, Python, JS, TS, TSX, Go, and HTML with deterministic `SEC-01..09` rules in `< 10 ms`.
 pub fn scan_security_rules(rel_path: &str, source: &str) -> Vec<SecurityFinding> {
     let norm = rel_path.replace('\\', "/");
-    let is_rust = norm.ends_with(".rs");
-    let is_py = norm.ends_with(".py");
-    if !is_rust && !is_py {
+    let lower_path = norm.to_ascii_lowercase();
+    let is_rust = lower_path.ends_with(".rs");
+    let is_py = lower_path.ends_with(".py") || lower_path.ends_with(".pyw");
+    let is_js_ts = lower_path.ends_with(".js")
+        || lower_path.ends_with(".mjs")
+        || lower_path.ends_with(".cjs")
+        || lower_path.ends_with(".jsx")
+        || lower_path.ends_with(".ts")
+        || lower_path.ends_with(".mts")
+        || lower_path.ends_with(".cts")
+        || lower_path.ends_with(".tsx");
+    let is_go = lower_path.ends_with(".go");
+    let is_html = lower_path.ends_with(".html") || lower_path.ends_with(".htm");
+    if !is_rust && !is_py && !is_js_ts && !is_go && !is_html {
         return Vec::new();
     }
 
@@ -115,22 +133,30 @@ pub fn scan_security_rules(rel_path: &str, source: &str) -> Vec<SecurityFinding>
         }
         let is_test_ctx = in_test_file || in_cfg_test;
 
+        // Skip pure HTML comments / line comments
+        if trimmed.starts_with("//") || trimmed.starts_with('#') && !trimmed.starts_with("#[") {
+            continue;
+        }
+
         // SEC-01: SQL string interpolation
+        let lower_line = trimmed.to_ascii_lowercase();
         let has_sql_exec = (trimmed.contains(".execute(")
             || trimmed.contains(".query(")
+            || trimmed.contains(".Query(")
+            || trimmed.contains(".Exec(")
             || trimmed.contains(".query_row(")
             || trimmed.contains("execute_batch("))
-            && (trimmed.contains("SELECT ")
-                || trimmed.contains("INSERT ")
-                || trimmed.contains("UPDATE ")
-                || trimmed.contains("DELETE ")
-                || trimmed.to_ascii_lowercase().contains("select ")
-                || trimmed.to_ascii_lowercase().contains("delete "));
+            && (lower_line.contains("select ")
+                || lower_line.contains("insert ")
+                || lower_line.contains("update ")
+                || lower_line.contains("delete "));
 
         let has_interp = trimmed.contains("format!(")
             || trimmed.contains("f\"")
             || trimmed.contains("f'")
-            || trimmed.contains(" + ");
+            || trimmed.contains(" + ")
+            || (is_js_ts && trimmed.contains("${"))
+            || (is_go && trimmed.contains("fmt.Sprintf("));
 
         if has_sql_exec && has_interp && !is_suppressed(&lines, idx, "SEC-01") {
             findings.push(SecurityFinding {
@@ -138,30 +164,44 @@ pub fn scan_security_rules(rel_path: &str, source: &str) -> Vec<SecurityFinding>
                 severity: SecuritySeverity::Error,
                 file_path: norm.clone(),
                 line: line_no,
-                message: "SQL string interpolation detected; use parameterized bindings (`?1` / `%s`) instead.".to_string(),
+                message: "SQL string interpolation detected; use parameterized bindings (`?1` / `%s` / `$1`) instead.".to_string(),
             });
         }
 
         // SEC-02a: Shell injection
-        let is_shell_exec = (trimmed.contains("Command::new(\"sh\")")
-            || trimmed.contains("Command::new(\"bash\")")
-            || trimmed.contains("Command::new(\"cmd\")"))
-            || (is_py && (trimmed.contains("shell=True") || trimmed.contains("os.system(")));
+        let is_shell_exec = (is_rust
+            && (trimmed.contains("Command::new(\"sh\")")
+                || trimmed.contains("Command::new(\"bash\")")
+                || trimmed.contains("Command::new(\"cmd\")")))
+            || (is_py && (trimmed.contains("shell=True") || trimmed.contains("os.system(")))
+            || (is_js_ts
+                && (trimmed.contains("child_process.exec(")
+                    || trimmed.contains("execSync(") && trimmed.contains("${")))
+            || (is_go
+                && (trimmed.contains("exec.Command(\"sh\"")
+                    || trimmed.contains("exec.Command(\"bash\"")));
         if is_shell_exec && !is_suppressed(&lines, idx, "SEC-02a") {
             findings.push(SecurityFinding {
                 rule_id: "SEC-02a".to_string(),
                 severity: SecuritySeverity::Error,
                 file_path: norm.clone(),
                 line: line_no,
-                message: "Shell command invocation (`sh -c` / `shell=True` / `os.system`) risks command injection; pass argv directly.".to_string(),
+                message: "Shell command invocation (`sh -c` / `shell=True` / `os.system` / `exec`) risks command injection; pass argv directly.".to_string(),
             });
         }
 
-        // SEC-02b: Dynamic Path::join / os.path.join (soft warning)
+        // SEC-02b: Dynamic path join (soft warning)
         let is_dynamic_join = (is_rust
             && trimmed.contains(".join(")
             && !trimmed.contains(".join(\""))
-            || (is_py && trimmed.contains("os.path.join(") && !trimmed.contains("os.path.join(\""));
+            || (is_py && trimmed.contains("os.path.join(") && !trimmed.contains("os.path.join(\""))
+            || (is_js_ts
+                && trimmed.contains("path.join(")
+                && !trimmed.contains("path.join(\"")
+                && !trimmed.contains("path.join('"))
+            || (is_go
+                && trimmed.contains("filepath.Join(")
+                && !trimmed.contains("filepath.Join(\""));
         if is_dynamic_join && !is_test_ctx && !is_suppressed(&lines, idx, "SEC-02b") {
             findings.push(SecurityFinding {
                 rule_id: "SEC-02b".to_string(),
@@ -175,6 +215,7 @@ pub fn scan_security_rules(rel_path: &str, source: &str) -> Vec<SecurityFinding>
         // SEC-03: Hardcoded credentials/API keys (skip test files & #[cfg(test)])
         if !is_test_ctx && !is_suppressed(&lines, idx, "SEC-03") {
             let has_key_prefix = trimmed.contains("\"sk-")
+                || trimmed.contains("'sk-")
                 || trimmed.contains("\"AKIA")
                 || trimmed.contains("\"ghp_")
                 || trimmed.contains("-----BEGIN RSA PRIVATE KEY-----")
@@ -190,6 +231,100 @@ pub fn scan_security_rules(rel_path: &str, source: &str) -> Vec<SecurityFinding>
             }
         }
 
+        // SEC-05: XSS / unsafe HTML sinks
+        let is_xss_sink = (is_js_ts || is_html)
+            && (trimmed.contains("dangerouslySetInnerHTML")
+                || trimmed.contains(".innerHTML =")
+                || trimmed.contains(".outerHTML =")
+                || trimmed.contains("document.write("));
+        if is_xss_sink && !is_test_ctx && !is_suppressed(&lines, idx, "SEC-05") {
+            findings.push(SecurityFinding {
+                rule_id: "SEC-05".to_string(),
+                severity: SecuritySeverity::Error,
+                file_path: norm.clone(),
+                line: line_no,
+                message: "Unsafe HTML/DOM sink detected; sanitize untrusted HTML or use safe text rendering.".to_string(),
+            });
+        }
+
+        // SEC-06: SSRF / dynamic outbound URL
+        let is_ssrf = (is_js_ts
+            && ((trimmed.contains("fetch(")
+                && !trimmed.contains("fetch(\"/")
+                && !trimmed.contains("fetch('/")
+                && !trimmed.contains("fetch(\"https://")
+                && !trimmed.contains("fetch('https://"))
+                || (trimmed.contains("axios.get(")
+                    && !trimmed.contains("axios.get(\"https://")
+                    && !trimmed.contains("axios.get('https://"))))
+            || (is_py
+                && trimmed.contains("requests.get(")
+                && !trimmed.contains("requests.get(\"https://")
+                && !trimmed.contains("requests.get('https://"))
+            || (is_go && trimmed.contains("http.Get(") && !trimmed.contains("http.Get(\"https://"));
+        if is_ssrf && !is_test_ctx && !is_suppressed(&lines, idx, "SEC-06") {
+            findings.push(SecurityFinding {
+                rule_id: "SEC-06".to_string(),
+                severity: SecuritySeverity::Warning,
+                file_path: norm.clone(),
+                line: line_no,
+                message: "Dynamic outbound HTTP URL detected; validate host against an allowlist to prevent SSRF.".to_string(),
+            });
+        }
+
+        // SEC-07: Weak cryptography
+        let is_weak_crypto = (is_py
+            && (trimmed.contains("hashlib.md5(") || trimmed.contains("hashlib.sha1(")))
+            || (is_js_ts
+                && (trimmed.contains("createHash(\"md5\")")
+                    || trimmed.contains("createHash('md5')")
+                    || trimmed.contains("createHash(\"sha1\")")
+                    || trimmed.contains("createHash('sha1')")))
+            || (is_go && (trimmed.contains("md5.Sum(") || trimmed.contains("sha1.Sum(")))
+            || (is_rust && (trimmed.contains("Md5::new(") || trimmed.contains("Sha1::new(")));
+        if is_weak_crypto && !is_test_ctx && !is_suppressed(&lines, idx, "SEC-07") {
+            findings.push(SecurityFinding {
+                rule_id: "SEC-07".to_string(),
+                severity: SecuritySeverity::Warning,
+                file_path: norm.clone(),
+                line: line_no,
+                message:
+                    "Weak hash algorithm (`MD5` / `SHA-1`) detected; use `SHA-256` or stronger."
+                        .to_string(),
+            });
+        }
+
+        // SEC-08: Unsafe deserialization & dynamic eval
+        let is_unsafe_deser = (is_py
+            && (trimmed.contains("pickle.load(")
+                || trimmed.contains("pickle.loads(")
+                || (trimmed.contains("yaml.load(") && !trimmed.contains("SafeLoader"))
+                || trimmed.contains("eval(")))
+            || (is_js_ts && (trimmed.contains("eval(") || trimmed.contains("new Function(")));
+        if is_unsafe_deser && !is_test_ctx && !is_suppressed(&lines, idx, "SEC-08") {
+            findings.push(SecurityFinding {
+                rule_id: "SEC-08".to_string(),
+                severity: SecuritySeverity::Error,
+                file_path: norm.clone(),
+                line: line_no,
+                message: "Unsafe deserialization or dynamic code execution (`pickle`/`yaml.load`/`eval`) detected.".to_string(),
+            });
+        }
+
+        // SEC-09: Insecure CORS wildcard with credentials
+        let is_insecure_cors = trimmed.contains("origin: \"*\"")
+            && source.contains("credentials: true")
+            || trimmed.contains("origin: '*'") && source.contains("credentials: true");
+        if is_insecure_cors && !is_test_ctx && !is_suppressed(&lines, idx, "SEC-09") {
+            findings.push(SecurityFinding {
+                rule_id: "SEC-09".to_string(),
+                severity: SecuritySeverity::Warning,
+                file_path: norm.clone(),
+                line: line_no,
+                message: "Wildcard CORS origin combined with `credentials: true` exposes authenticated responses.".to_string(),
+            });
+        }
+
         // Collect route decorators/attributes for SEC-04
         let is_route_attr = (is_rust
             && (trimmed.starts_with("#[get(")
@@ -201,7 +336,18 @@ pub fn scan_security_rules(rel_path: &str, source: &str) -> Vec<SecurityFinding>
                     || trimmed.starts_with("@app.get(")
                     || trimmed.starts_with("@app.post(")
                     || trimmed.starts_with("@router.get(")
-                    || trimmed.starts_with("@router.post(")));
+                    || trimmed.starts_with("@router.post(")))
+            || (is_js_ts
+                && (trimmed.contains("app.get(")
+                    || trimmed.contains("app.post(")
+                    || trimmed.contains("app.put(")
+                    || trimmed.contains("app.delete(")
+                    || trimmed.contains("router.get(")
+                    || trimmed.contains("router.post(")))
+            || (is_go
+                && (trimmed.contains(".HandleFunc(")
+                    || trimmed.contains(".Get(")
+                    || trimmed.contains(".Post(")));
         if is_route_attr && !is_test_ctx {
             let end = (idx + 6).min(lines.len());
             let window = lines[idx..end].join("\n");

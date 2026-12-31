@@ -536,34 +536,38 @@ limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports fmt.Sprintf & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.command_injection"
@@ -636,50 +640,56 @@ limitations = ["Line-based SEC-04 verified on Python incl. /health allowlist; in
 [[construct_support]]
 construct = "sec.xss_unsafe_html"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-05 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Detects innerHTML/outerHTML/document.write/dangerouslySetInnerHTML; full sanitizer DFG tracing pending"]
 
 [[construct_support]]
 construct = "sec.xss_unsafe_html"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-05 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Detects dangerouslySetInnerHTML/innerHTML; full sanitizer DFG tracing pending"]
 
 [[construct_support]]
 construct = "sec.ssrf"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-06 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags dynamic requests.get URLs; host-allowlist DFG analysis pending"]
 
 [[construct_support]]
 construct = "sec.weak_crypto_rng"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-07 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags hashlib.md5/sha1; insecure RNG checks pending"]
 
 [[construct_support]]
 construct = "sec.unsafe_deserialization"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-08 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags pickle.load(s), yaml.load without SafeLoader, and eval"]
 
 [[construct_support]]
 construct = "sec.csrf_cors"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-09 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags wildcard CORS origin combined with credentials: true"]
 
 # --- 9. Advanced & Declarative Patterns ---
 [[construct_support]]
