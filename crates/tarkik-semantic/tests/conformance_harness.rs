@@ -101,6 +101,7 @@ struct LanguageGapSummary {
     untracked_test_gap: usize,
     not_applicable: usize,
     lng_contract_executed: bool,
+    grammar_named_node_kinds: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -110,6 +111,8 @@ struct ConformanceReport {
     manifest_cases: usize,
     lng_contract_passed: usize,
     lng_contract_skipped_dynamic: usize,
+    total_applicable_pairs: usize,
+    test_inventory_covered_pairs: usize,
     per_language: Vec<LanguageGapSummary>,
 }
 
@@ -185,15 +188,25 @@ fn conformance_matrix_lng_contract_and_report_generation() {
     let mut lng_passed = 0usize;
     let mut lng_skipped_dynamic = 0usize;
     let mut executed_langs = BTreeSet::new();
+    let mut named_node_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for lang_id in &lang_ids {
         let Some(lang) = LanguageRegistry::parse_language_name(lang_id) else {
             panic!("language '{lang_id}' in languages.toml has no SupportedLanguage mapping");
         };
-        if registry.get(lang).is_none() {
+        let Some(adapter) = registry.get(lang) else {
             lng_skipped_dynamic += 1;
             continue;
-        }
+        };
+        let ts_lang = adapter.tree_sitter_language();
+        let named_kinds = (0..ts_lang.node_kind_count() as u16)
+            .filter(|&id| ts_lang.node_kind_is_named(id))
+            .count();
+        assert!(
+            named_kinds > 0,
+            "grammar for '{lang_id}' reported 0 named AST node kinds"
+        );
+        named_node_counts.insert(lang_id.clone(), named_kinds);
         let samples = parser_contract_samples(lang);
 
         // LNG-001: minimal valid source
@@ -250,8 +263,23 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         "expected at least the 4 bundled languages (rust, python, css, html) to run LNG contract"
     );
 
-    // 4. Compute Languages x Constructs gap summary dynamically.
+    // 4. Compute Languages x Constructs gap summary dynamically (separating inventory vs implementation).
+    let mut manifest_pairs = BTreeSet::new();
+    for case in cases {
+        let cid = case["construct"].as_str().expect("case construct");
+        let lang = case["language"].as_str().expect("case language");
+        if lang == "all" {
+            for lid in &lang_ids {
+                manifest_pairs.insert((cid, lid.as_str()));
+            }
+        } else {
+            manifest_pairs.insert((cid, lang));
+        }
+    }
+
     let mut per_language = Vec::new();
+    let mut total_applicable_pairs = 0usize;
+    let mut test_inventory_covered_pairs = 0usize;
     for lang_id in &lang_ids {
         let mut summary = LanguageGapSummary {
             language: lang_id.clone(),
@@ -262,6 +290,7 @@ fn conformance_matrix_lng_contract_and_report_generation() {
             untracked_test_gap: 0,
             not_applicable: 0,
             lng_contract_executed: executed_langs.contains(lang_id.as_str()),
+            grammar_named_node_kinds: named_node_counts.get(lang_id).copied().unwrap_or(0),
         };
 
         for c in constructs {
@@ -275,6 +304,10 @@ fn conformance_matrix_lng_contract_and_report_generation() {
                 continue;
             }
             summary.applicable_constructs += 1;
+            total_applicable_pairs += 1;
+            if manifest_pairs.contains(&(cid, lang_id.as_str())) {
+                test_inventory_covered_pairs += 1;
+            }
             match support_map.get(&(cid, lang_id.as_str())) {
                 Some(&("supported", verif)) if verif != "not_tested" && verif != "failed" => {
                     summary.verified += 1;
@@ -293,6 +326,8 @@ fn conformance_matrix_lng_contract_and_report_generation() {
         manifest_cases: cases.len(),
         lng_contract_passed: lng_passed,
         lng_contract_skipped_dynamic: lng_skipped_dynamic,
+        total_applicable_pairs,
+        test_inventory_covered_pairs,
         per_language,
     };
 
@@ -305,18 +340,20 @@ fn conformance_matrix_lng_contract_and_report_generation() {
     let mut md = String::new();
     md.push_str("# Tarkik Conformance & Test-Gap Report\n\n");
     md.push_str(&format!(
-        "- Languages audited: **{}**\n- Canonical constructs: **{}**\n- Manifest cases: **{}**\n- LNG contract passed: **{}** (dynamic skipped in this build: **{}**)\n\n",
+        "- Languages audited: **{}**\n- Canonical constructs: **{}**\n- Manifest cases: **{}**\n- Test inventory coverage: **{} / {}** applicable pairs\n- LNG contract passed: **{}** (dynamic skipped in this build: **{}**)\n\n",
         report.languages_audited,
         report.constructs_audited,
         report.manifest_cases,
+        report.test_inventory_covered_pairs,
+        report.total_applicable_pairs,
         report.lng_contract_passed,
         report.lng_contract_skipped_dynamic
     ));
-    md.push_str("| Language | Applicable | Verified | Partial | Missing Impl | Untracked Test Gap | N/A | LNG Contract |\n");
-    md.push_str("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n");
+    md.push_str("| Language | Applicable | Verified | Partial | Missing Impl | Untracked Test Gap | N/A | Grammar Named Nodes | LNG Contract |\n");
+    md.push_str("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n");
     for row in &report.per_language {
         md.push_str(&format!(
-            "| `{}` | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             row.language,
             row.applicable_constructs,
             row.verified,
@@ -324,6 +361,7 @@ fn conformance_matrix_lng_contract_and_report_generation() {
             row.missing_impl,
             row.untracked_test_gap,
             row.not_applicable,
+            row.grammar_named_node_kinds,
             if row.lng_contract_executed {
                 "PASS"
             } else {
