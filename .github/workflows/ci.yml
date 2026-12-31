@@ -275,6 +275,16 @@ jobs:
           )
           PY
 
+      - name: Upload Conformance & Test-Gap Reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-report-${{ matrix.os }}
+          if-no-files-found: warn
+          path: |
+            target/conformance/conformance-report.md
+            target/conformance/conformance-report.json
+
       - name: Run Fuzz Corpus Replay Tests
         shell: bash
         run: |

@@ -1,0 +1,58 @@
+# Registry-driven parser contract fixtures (zero hardcoded language switch in harness).
+schema_version = 1
+
+[[languages]]
+id = "rust"
+minimal = "pub fn ok() -> i32 { 1 }\n"
+comment_only = "// just a comment\n/* block */\n"
+malformed = "pub fn broken( { return ;;"
+truncated = "pub fn cut_off(a: i32"
+
+[[languages]]
+id = "python"
+minimal = "def ok():\n    return 1\n"
+comment_only = "# just a comment\n"
+malformed = "def broken(:\n    pass"
+truncated = "def cut_off(a,"
+
+[[languages]]
+id = "javascript"
+minimal = "export function ok() { return 1; }\n"
+comment_only = "// comment\n/* block */\n"
+malformed = "export function broken( { ;;;"
+truncated = "export function cut_off(a"
+
+[[languages]]
+id = "typescript"
+minimal = "export function ok(x: number): number { return x; }\n"
+comment_only = "// comment\n/* block */\n"
+malformed = "export function broken(: number { ;;;"
+truncated = "export interface Cut { a:"
+
+[[languages]]
+id = "tsx"
+minimal = "export function Ok() { return <div>ok</div>; }\n"
+comment_only = "// comment\n/* block */\n"
+malformed = "export function Broken() { return <div>; }"
+truncated = "export function Cut() { return <div"
+
+[[languages]]
+id = "go"
+minimal = "package main\nfunc Ok() int { return 1 }\n"
+comment_only = "// comment\n/* block */\n"
+malformed = "package main\nfunc Broken( { ;;;"
+truncated = "package main\nfunc Cut(a int"
+
+[[languages]]
+id = "css"
+minimal = ".btn { color: red; }\n"
+comment_only = "/* comment */\n"
+malformed = ".btn { color: ;;;"
+truncated = ".btn { color:"
+
+[[languages]]
+id = "html"
+minimal = "<html><body><p>ok</p></body></html>\n"
+comment_only = "<!-- comment -->\n"
+malformed = "<html><div><p></span></html>"
+truncated = "<html><div class=\"x"

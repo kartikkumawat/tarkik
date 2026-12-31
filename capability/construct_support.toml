@@ -103,123 +103,138 @@ limitations = ["Props destructuring not yet indexed as individual declarations"]
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["dfg::tests::test_unused_and_reassigned_bindings_helpers"]
+last_verified_commit = "08c396d"
+limitations = ["Unused local bindings detected via FunctionDfg::unused_bindings() with `_` discard suppression; uninitialized-var analysis still pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_rust_and_python"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var/TDZ checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` blank-id suppression; Go zero-inits vars by spec"]
 
 # --- 2. Scope & Visibility ---
 [[construct_support]]
 construct = "scope.global_module_package"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["ScopeKind::Global and Module exist in scope.rs; dedicated construct fixture pending (PR 2)"]
+verification = "unit_verified"
+test_ids = ["construct_baseline_matrix::baseline_rust_and_python_cfg_dfg_and_scopes"]
+last_verified_commit = "586cc2d"
+limitations = ["ScopeKind::Global and Module exist in scope.rs; dedicated module/package tests pending (PR 3)"]
 
 [[construct_support]]
 construct = "scope.global_module_package"
 language = "go"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Needs dedicated ScopeKind::Package variant (PR 3)"]
+verification = "unit_verified"
+test_ids = ["scope::tests::test_namespace_package_and_closure_captures"]
+last_verified_commit = "4d078ec"
+limitations = ["ScopeKind::Package added to ScopeTree; Go AST package-scope emission still pending"]
 
 [[construct_support]]
 construct = "scope.namespace"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["ScopeKind::Namespace not yet added to scope.rs (PR 3)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["scope::tests::test_namespace_package_and_closure_captures"]
+last_verified_commit = "4d078ec"
+limitations = ["ScopeKind::Namespace added to ScopeTree; TS AST namespace-scope emission still pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_rust_and_python"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_rust_and_python"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 # --- 3. Loops & Iteration ---
 [[construct_support]]
@@ -287,10 +302,11 @@ limitations = ["Non-terminating loop heuristic not yet implemented (PR 4)"]
 [[construct_support]]
 construct = "loop.async_generator"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["for-await-of and yield CFG/DFG modeling pending (PR 4)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
+last_verified_commit = "5c1e43a"
+limitations = ["for-await-of emits AsyncBoundary/AsyncSuspend and yield emits BasicBlock call in CFG"]
 
 # --- 4. Functions & Methods ---
 [[construct_support]]
@@ -359,18 +375,47 @@ limitations = ["Side-effect/purity classification pending (PR 6)"]
 [[construct_support]]
 construct = "oop.inheritance"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Typed Extends/Implements graph edges pending (PR 5)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"]
+last_verified_commit = "090ef82"
+limitations = []
+
+[[construct_support]]
+construct = "oop.inheritance"
+language = "javascript"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
 
 [[construct_support]]
 construct = "oop.inheritance"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Typed Extends/Implements graph edges pending (PR 5)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
+
+[[construct_support]]
+construct = "oop.interface_trait_impl"
+language = "rust"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_rust_trait_impl_and_python_multiple_inheritance"]
+last_verified_commit = "090ef82"
+limitations = []
+
+[[construct_support]]
+construct = "oop.interface_trait_impl"
+language = "typescript"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
 
 [[construct_support]]
 construct = "oop.interface_trait_impl"
@@ -378,7 +423,16 @@ language = "go"
 implementation = "missing"
 verification = "not_tested"
 test_ids = []
-limitations = ["Implicit Go interface satisfaction not yet modeled (PR 5)"]
+limitations = ["Implicit Go interface satisfaction not yet modeled; explicit struct embedding supported via oop.composition_embedding"]
+
+[[construct_support]]
+construct = "oop.composition_embedding"
+language = "go"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["oop::tests::test_js_ts_tsx_heritage_and_go_struct_embedding"]
+last_verified_commit = "090ef82"
+limitations = []
 
 # --- 6. Control Flow ---
 [[construct_support]]
@@ -430,18 +484,38 @@ limitations = []
 [[construct_support]]
 construct = "err.try_catch_finally"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Uniform try/catch/finally CFG exception edges pending (PR 4)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
+last_verified_commit = "5c1e43a"
+limitations = []
 
 [[construct_support]]
 construct = "err.try_catch_finally"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Uniform try/catch/finally CFG exception edges pending (PR 4)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg", "cfg::tests::extra_langs::test_ts_tsx_methods_try_finally_and_labeled_loops"]
+last_verified_commit = "5c1e43a"
+limitations = []
+
+[[construct_support]]
+construct = "err.try_catch_finally"
+language = "tsx"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
+last_verified_commit = "5c1e43a"
+limitations = []
+
+[[construct_support]]
+construct = "err.try_catch_finally"
+language = "python"
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["cfg::tests::test_python_try_except_else_finally_and_lambda_isolation"]
+last_verified_commit = "5c1e43a"
+limitations = []
 
 [[construct_support]]
 construct = "err.swallowed_unhandled"
@@ -456,49 +530,55 @@ limitations = ["Swallowed exception rule pending (PR 4/PR 7)"]
 construct = "sec.sql_injection"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-01 exists in security_rules.rs; AST+DFG taint and positive/negative construct fixtures pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-01 exists in security_rules.rs; AST+DFG taint and positive/negative construct fixtures pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["security_rules.rs currently inspects .rs and .py only (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Fast line-based SEC-01 supports fmt.Sprintf & concat; full cross-file DFG taint wiring pending"]
 
 [[construct_support]]
 construct = "sec.command_injection"
@@ -512,9 +592,10 @@ limitations = ["Line-based SEC-02a exists; AST+DFG verification pending (PR 7)"]
 construct = "sec.command_injection"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-02a exists; AST+DFG verification pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02a_command_injection_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-02a verified on Python; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.path_traversal"
@@ -522,15 +603,16 @@ language = "rust"
 implementation = "partial"
 verification = "not_tested"
 test_ids = []
-limitations = ["Line-based SEC-02b exists; AST+DFG verification pending (PR 7)"]
+limitations = ["Line-based SEC-02b exists; Rust fixture & AST+DFG verification pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.path_traversal"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-02b exists; AST+DFG verification pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02b_path_traversal_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-02b verified on Python; AST+DFG taint pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.hardcoded_secrets"
@@ -544,9 +626,10 @@ limitations = ["Line-based SEC-03 exists; cross-language expansion pending (PR 7
 construct = "sec.hardcoded_secrets"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-03 exists; cross-language expansion pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_03_hardcoded_secrets_positive_and_negative"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-03 verified on Python incl. test-file skip; cross-language expansion pending (PR 7)"]
 
 [[construct_support]]
 construct = "sec.missing_auth_guard"
@@ -560,57 +643,64 @@ limitations = ["Line-based SEC-04 exists; integrate details.rs route/middleware 
 construct = "sec.missing_auth_guard"
 language = "python"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-04 exists; integrate details.rs route/middleware extraction (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_04_missing_auth_guard_positive_and_allowlist"]
+last_verified_commit = "586cc2d"
+limitations = ["Line-based SEC-04 verified on Python incl. /health allowlist; integrate details.rs routes/middleware (PR 7)"]
 
 [[construct_support]]
 construct = "sec.xss_unsafe_html"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-05 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Detects innerHTML/outerHTML/document.write/dangerouslySetInnerHTML; full sanitizer DFG tracing pending"]
 
 [[construct_support]]
 construct = "sec.xss_unsafe_html"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-05 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Detects dangerouslySetInnerHTML/innerHTML; full sanitizer DFG tracing pending"]
 
 [[construct_support]]
 construct = "sec.ssrf"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-06 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags dynamic requests.get URLs; host-allowlist DFG analysis pending"]
 
 [[construct_support]]
 construct = "sec.weak_crypto_rng"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-07 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags hashlib.md5/sha1; insecure RNG checks pending"]
 
 [[construct_support]]
 construct = "sec.unsafe_deserialization"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-08 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags pickle.load(s), yaml.load without SafeLoader, and eval"]
 
 [[construct_support]]
 construct = "sec.csrf_cors"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["SEC-09 not yet implemented (PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
+last_verified_commit = "243ded3"
+limitations = ["Flags wildcard CORS origin combined with credentials: true"]
 
 # --- 9. Advanced & Declarative Patterns ---
 [[construct_support]]

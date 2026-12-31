@@ -50,12 +50,18 @@ impl From<u32> for ScopeId {
 pub enum ScopeKind {
     /// Top-level global or file scope.
     Global,
-    /// Module or namespace scope (e.g. `mod parser`, Python module).
+    /// Module scope (e.g. `mod parser`, Python module).
     Module,
+    /// Explicit namespace scope (e.g. TypeScript `namespace Foo`).
+    Namespace,
+    /// Package scope (e.g. Go `package foo`).
+    Package,
     /// Class, struct, trait, or interface scope.
     ClassOrStruct,
-    /// Function, method, or closure scope.
+    /// Function or method scope.
     FunctionOrMethod,
+    /// Closure / lambda scope capable of capturing outer bindings.
+    Closure,
     /// Lexical block, conditional branch, or loop body (`if`, `for`, `{ ... }`).
     Block,
 }
@@ -65,8 +71,11 @@ impl fmt::Display for ScopeKind {
         match self {
             Self::Global => write!(f, "Global"),
             Self::Module => write!(f, "Module"),
+            Self::Namespace => write!(f, "Namespace"),
+            Self::Package => write!(f, "Package"),
             Self::ClassOrStruct => write!(f, "ClassOrStruct"),
             Self::FunctionOrMethod => write!(f, "FunctionOrMethod"),
+            Self::Closure => write!(f, "Closure"),
             Self::Block => write!(f, "Block"),
         }
     }
@@ -89,6 +98,9 @@ pub struct Scope {
     pub name: Option<StringId>,
     /// Symbols declared directly in this lexical scope.
     pub declared_symbols: SmallVec<[SymbolId; 4]>,
+    /// Outer bindings captured by this scope (primarily populated for `ScopeKind::Closure`).
+    #[serde(default)]
+    pub captures: SmallVec<[StringId; 4]>,
 }
 
 /// Arena-backed lexical scope hierarchy for a source file.
@@ -110,6 +122,7 @@ impl ScopeTree {
             span: file_span,
             name: None,
             declared_symbols: SmallVec::new(),
+            captures: SmallVec::new(),
         };
 
         Self {
@@ -170,6 +183,7 @@ impl ScopeTree {
             span,
             name,
             declared_symbols: SmallVec::new(),
+            captures: SmallVec::new(),
         };
 
         self.scopes.push(new_scope);
@@ -194,6 +208,7 @@ impl ScopeTree {
             span,
             name,
             declared_symbols: SmallVec::new(),
+            captures: SmallVec::new(),
         };
 
         self.scopes.push(new_scope);
@@ -236,6 +251,17 @@ impl ScopeTree {
             .get_mut(scope_id)
             .ok_or(SemanticError::ScopeNotFound(scope_id))?;
         scope.declared_symbols.push(symbol_id);
+        Ok(())
+    }
+
+    /// Records a captured outer binding inside a closure (or nested) scope, deduplicating entries.
+    pub fn record_capture(&mut self, scope_id: ScopeId, name: StringId) -> SemanticResult<()> {
+        let scope = self
+            .get_mut(scope_id)
+            .ok_or(SemanticError::ScopeNotFound(scope_id))?;
+        if !scope.captures.contains(&name) {
+            scope.captures.push(name);
+        }
         Ok(())
     }
 
@@ -385,5 +411,38 @@ mod tests {
         // Outside file span
         let outside = tree.find_innermost_scope(Position::new(150, 1, 6000));
         assert_eq!(outside, None);
+    }
+
+    #[test]
+    fn test_namespace_package_and_closure_captures() {
+        let root_span = Span::new(Position::new(1, 1, 0), Position::new(50, 1, 2000));
+        let mut tree = ScopeTree::new(root_span);
+
+        let pkg_id = tree.enter_scope(
+            ScopeKind::Package,
+            None,
+            Span::new(Position::new(1, 1, 0), Position::new(50, 1, 2000)),
+        );
+        let ns_id = tree.enter_scope(
+            ScopeKind::Namespace,
+            None,
+            Span::new(Position::new(5, 1, 50), Position::new(40, 1, 1500)),
+        );
+        let closure_id = tree.enter_scope(
+            ScopeKind::Closure,
+            None,
+            Span::new(Position::new(10, 1, 150), Position::new(15, 1, 300)),
+        );
+
+        let captured = StringId::new(42);
+        tree.record_capture(closure_id, captured).expect("record");
+        tree.record_capture(closure_id, captured).expect("dedup");
+
+        let closure = tree.get(closure_id).expect("closure scope");
+        assert_eq!(closure.kind, ScopeKind::Closure);
+        assert_eq!(closure.captures.as_slice(), &[captured]);
+        assert_eq!(tree.get(pkg_id).expect("pkg").kind, ScopeKind::Package);
+        assert_eq!(tree.get(ns_id).expect("ns").kind, ScopeKind::Namespace);
+        assert_eq!(tree.depth(closure_id), 3);
     }
 }

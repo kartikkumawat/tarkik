@@ -392,8 +392,8 @@ impl<'a> CfgBuilder<'a> {
                 self.loop_stack.push((hdr, after));
                 let body_outs = self.build_children(node, vec![(hdr, CfgEdgeKind::TrueBranch)]);
                 self.loop_stack.pop();
-                for (src, ek) in body_outs {
-                    self.add_edge(src, hdr, ek);
+                for (src, _) in body_outs {
+                    self.add_edge(src, hdr, CfgEdgeKind::LoopBack);
                 }
                 if kind != "loop_expression" {
                     self.add_edge(hdr, after, CfgEdgeKind::FalseBranch);
@@ -1016,6 +1016,10 @@ impl<'a> EcmaScriptCfgBuilder<'a> {
 
             "for_statement" | "for_in_statement" | "while_statement" => {
                 let label = self.pending_label.take();
+                let is_for_await = kind == "for_in_statement"
+                    && (0..node.child_count())
+                        .filter_map(|i| node.child(i))
+                        .any(|c| c.kind() == "await");
                 let hdr = self.push_node(CfgNodeKind::LoopHeader {
                     start_line: node.start_position().row as u32 + 1,
                 });
@@ -1027,12 +1031,21 @@ impl<'a> EcmaScriptCfgBuilder<'a> {
                 for (src, ek) in incoming {
                     self.add_edge(src, hdr, ek);
                 }
+                let body_incoming = if is_for_await {
+                    let aw = self.push_node(CfgNodeKind::AsyncBoundary {
+                        start_line: node.start_position().row as u32 + 1,
+                    });
+                    self.add_edge(hdr, aw, CfgEdgeKind::TrueBranch);
+                    vec![(aw, CfgEdgeKind::AsyncSuspend)]
+                } else {
+                    vec![(hdr, CfgEdgeKind::TrueBranch)]
+                };
                 self.loop_stack.push((label.clone(), hdr, after));
                 self.break_stack.push((label, after));
                 let body_outs = if let Some(body) = node.child_by_field_name("body") {
-                    self.build_seq(body, vec![(hdr, CfgEdgeKind::TrueBranch)])
+                    self.build_seq(body, body_incoming)
                 } else {
-                    self.build_children(node, vec![(hdr, CfgEdgeKind::TrueBranch)])
+                    self.build_children(node, body_incoming)
                 };
                 self.break_stack.pop();
                 self.loop_stack.pop();
@@ -2357,6 +2370,72 @@ function healthy(x) {
                     _ => false,
                 });
                 assert!(!has_err_marker, "healthy function should not be flagged");
+            }
+        }
+
+        #[test]
+        fn test_ecmascript_try_catch_finally_throw_and_for_await_cfg() {
+            let src = br#"
+export async function streamItems(source) {
+    try {
+        for await (const item of source) {
+            if (!item) {
+                throw new Error("empty");
+            }
+        }
+    } catch (err) {
+        logError(err);
+    } finally {
+        cleanup();
+    }
+}
+export function* gen(items) {
+    for (const item of items) {
+        yield item;
+    }
+}
+"#;
+            for lang in [
+                SupportedLanguage::JavaScript,
+                SupportedLanguage::TypeScript,
+                SupportedLanguage::Tsx,
+            ] {
+                let cfgs = extract_function_cfgs(lang, src).unwrap();
+                let stream = cfgs
+                    .iter()
+                    .find(|c| c.key.fn_name == "streamItems")
+                    .unwrap_or_else(|| panic!("missing streamItems CFG for {lang}"));
+                assert!(stream
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, CfgNodeKind::ExceptionHandler { .. })));
+                assert!(stream
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, CfgNodeKind::FinallyBlock { .. })));
+                assert!(stream
+                    .edges
+                    .iter()
+                    .any(|e| e.kind == CfgEdgeKind::ExceptionRaise));
+                assert!(stream
+                    .edges
+                    .iter()
+                    .any(|e| e.kind == CfgEdgeKind::ExceptionFinally));
+                assert!(stream
+                    .edges
+                    .iter()
+                    .any(|e| e.kind == CfgEdgeKind::AsyncSuspend));
+                assert_eq!(stream.normalized_error_exit_count(), 1);
+                assert_eq!(stream.async_boundary_count(), 1);
+
+                let gen = cfgs
+                    .iter()
+                    .find(|c| c.key.fn_name == "gen")
+                    .unwrap_or_else(|| panic!("missing gen CFG for {lang}"));
+                assert!(gen.nodes.iter().any(|n| match &n.kind {
+                    CfgNodeKind::BasicBlock { calls, .. } => calls.iter().any(|c| c == "yield"),
+                    _ => false,
+                }));
             }
         }
     }

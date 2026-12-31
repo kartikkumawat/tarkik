@@ -31,7 +31,7 @@ pub use cfg::{
 pub use cst_walker::{
     safe_utf8_text, walk_cst_cursor, CstWalkOutput, KindTag, LanguageKindTable, PreResolvedFields,
 };
-pub use declaration::ParsedDeclaration;
+pub use declaration::{DeclarationFlags, ParsedDeclaration};
 pub use dfg::{
     diff_dfgs, extract_function_dfgs, DfgAdvisory, DfgAdvisoryKind, DfgBinding, DfgBindingKind,
     DfgDeltaWarning, FunctionDfg,

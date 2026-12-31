@@ -26,6 +26,8 @@ pub mod details;
 pub mod error;
 /// `tsconfig.json` / `jsconfig.json` path alias and module specifier resolution.
 pub mod js_paths;
+/// Lightweight OOP, trait, interface, and struct-embedding relationship extractor.
+pub mod oop;
 /// Unified, three-phase semantic ingestion pipeline.
 pub mod pipeline;
 /// Syntactic reference representations and classifications.
@@ -36,6 +38,8 @@ pub mod resolution;
 pub mod scope;
 /// Concurrent, multi-indexed repository symbol table.
 pub mod symbol_table;
+/// Foundational intra-procedural taint-tracking primitives for security analysis.
+pub mod taint;
 
 pub use analyzer::{SemanticAnalyzer, SemanticFileSummary, SymbolSpan};
 pub use config_parity::{
@@ -57,6 +61,7 @@ pub use error::{SemanticError, SemanticResult};
 pub use js_paths::{
     JsPathAliasConfig, ModuleResolution, ModuleResolutionMode, ResolutionSource, UnresolvedReason,
 };
+pub use oop::{extract_oop_relations, OopRelation, OopRelationKind};
 pub use pipeline::{
     DirtyProcessResult, DirtySourceFile, IncrementalDiscovery, ProcessedFileReport,
     SemanticIngestionSummary, SemanticPipeline,
@@ -67,6 +72,7 @@ pub use scope::{Scope, ScopeId, ScopeKind, ScopeTree};
 pub use symbol_table::{
     SymbolHotRecord, SymbolNameEntry, SymbolNameIndex, SymbolRecord, SymbolTable,
 };
+pub use taint::{trace_intraprocedural_taint, TaintFlow, TaintSink, TaintSource};
 
 #[cfg(test)]
 mod tests {

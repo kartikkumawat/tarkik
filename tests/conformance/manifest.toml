@@ -1,0 +1,433 @@
+# Executable Language-Agnostic Conformance Test Manifest (P0, issue #30).
+# Every case with `source` (or safe repo-relative `fixture`) is ACTUALLY EXECUTED by
+# `conformance_harness.rs` and every assertion is evaluated against Tarkik's real engines.
+schema_version = 1
+
+# --- Declarations & Functions (ParserPool) ---
+[[cases]]
+id = "FUN-001-RUST-001"
+construct = "fn.declaration_method"
+language = "rust"
+profile = "declaration"
+source = "pub async fn fetch_user(id: i32) -> i32 { id }\n"
+assertions = [
+  { kind = "declaration_present", expected = "fetch_user" },
+  { kind = "declaration_is_async", expected = "fetch_user:true" },
+  { kind = "declaration_param_count", expected = "fetch_user:1" },
+]
+
+[[cases]]
+id = "FUN-001-PYTHON-001"
+construct = "fn.declaration_method"
+language = "python"
+profile = "declaration"
+source = "async def fetch_user(id):\n    return id\n"
+assertions = [
+  { kind = "declaration_present", expected = "fetch_user" },
+  { kind = "declaration_is_async", expected = "fetch_user:true" },
+  { kind = "declaration_param_count", expected = "fetch_user:1" },
+]
+
+[[cases]]
+id = "FUN-001-JS-001"
+construct = "fn.declaration_method"
+language = "javascript"
+profile = "declaration"
+source = "export const fetchUser = () => 1;\n"
+assertions = [{ kind = "declaration_present", expected = "fetchUser" }]
+
+[[cases]]
+id = "FUN-001-TS-001"
+construct = "fn.declaration_method"
+language = "typescript"
+profile = "declaration"
+source = "export const fetchUser = (): number => 1;\n"
+assertions = [{ kind = "declaration_present", expected = "fetchUser" }]
+
+[[cases]]
+id = "FUN-001-TSX-001"
+construct = "adv.jsx_components"
+language = "tsx"
+profile = "declaration"
+source = "export const UserCard = () => <div />;\n"
+assertions = [{ kind = "declaration_present", expected = "UserCard" }]
+
+[[cases]]
+id = "FUN-001-GO-001"
+construct = "fn.declaration_method"
+language = "go"
+profile = "declaration"
+source = "package app\nfunc FetchUser() int { return 1 }\n"
+assertions = [{ kind = "declaration_present", expected = "FetchUser" }]
+
+# --- Loops & Control Flow (CFG) ---
+[[cases]]
+id = "LOP-001-RUST-001"
+construct = "loop.for_foreach_range"
+language = "rust"
+profile = "control_flow"
+source = "pub fn f(xs: &[i32]) -> i32 { let mut s = 0; for x in xs { if *x < 0 { continue; } if s > 5 { break; } s += x; } s }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_branch", expected = "1" },
+]
+
+[[cases]]
+id = "LOP-001-PYTHON-001"
+construct = "loop.for_foreach_range"
+language = "python"
+profile = "control_flow"
+source = "def f(xs):\n    s = 0\n    for x in xs:\n        if x < 0:\n            continue\n        s = s + x\n    return s\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_branch", expected = "1" },
+]
+
+[[cases]]
+id = "LOP-001-JS-001"
+construct = "loop.for_foreach_range"
+language = "javascript"
+profile = "control_flow"
+source = "export function f(xs) { let s = 0; for (const x of xs) { if (x < 0) { return -1; } s += x; } return s; }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_early_return", expected = "1" },
+]
+
+[[cases]]
+id = "LOP-001-TS-001"
+construct = "loop.for_foreach_range"
+language = "typescript"
+profile = "control_flow"
+source = "export function f(xs: number[]): number { let s = 0; for (const x of xs) { if (x < 0) { return -1; } s += x; } return s; }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_early_return", expected = "1" },
+]
+
+[[cases]]
+id = "LOP-001-GO-001"
+construct = "loop.for_foreach_range"
+language = "go"
+profile = "control_flow"
+source = "package app\nfunc f(xs []int) int { s := 0; for _, x := range xs { if x < 0 { return -1 }; s += x }; return s }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "cfg_early_return", expected = "1" },
+]
+
+# --- Exception Flow & Async Iteration (CFG) ---
+[[cases]]
+id = "ERR-003-JS-001"
+construct = "err.try_catch_finally"
+language = "javascript"
+profile = "control_flow"
+source = "export async function s(src) { try { for await (const x of src) { if (!x) throw new Error(); } } catch (e) {} finally { done(); } }\n"
+assertions = [
+  { kind = "cfg_exception_handler", expected = "1" },
+  { kind = "cfg_finally_block", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
+
+[[cases]]
+id = "ERR-003-TS-001"
+construct = "err.try_catch_finally"
+language = "typescript"
+profile = "control_flow"
+source = "export async function s(src: any) { try { for await (const x of src) { if (!x) throw new Error(); } } catch (e) {} finally { done(); } }\n"
+assertions = [
+  { kind = "cfg_exception_handler", expected = "1" },
+  { kind = "cfg_finally_block", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
+
+[[cases]]
+id = "ERR-003-PYTHON-001"
+construct = "err.try_catch_finally"
+language = "python"
+profile = "control_flow"
+source = "def s():\n    try:\n        work()\n    except Exception:\n        fail()\n    finally:\n        done()\n"
+assertions = [
+  { kind = "cfg_exception_handler", expected = "1" },
+  { kind = "cfg_finally_block", expected = "1" },
+]
+
+# --- Data Flow: Reassignment, Unused & Closure Capture (DFG) ---
+[[cases]]
+id = "DFG-003-RUST-001"
+construct = "decl.reassignment"
+language = "rust"
+profile = "data_flow"
+source = "pub fn r() -> i32 {\n    let mut v = 1;\n    let a = v;\n    v = 2;\n    let b = v;\n    a + b\n}\n"
+assertions = [
+  { kind = "dfg_binding_present", expected = "v" },
+  { kind = "dfg_reassigned", expected = "v" },
+  { kind = "dfg_use_count_min", expected = "v:2" },
+]
+
+[[cases]]
+id = "DFG-003-PYTHON-001"
+construct = "decl.reassignment"
+language = "python"
+profile = "data_flow"
+source = "def r():\n    v = 1\n    a = v\n    v = 2\n    b = v\n    return a + b\n"
+assertions = [
+  { kind = "dfg_binding_present", expected = "v" },
+  { kind = "dfg_reassigned", expected = "v" },
+  { kind = "dfg_use_count_min", expected = "v:2" },
+]
+
+[[cases]]
+id = "DEC-023-RUST-001"
+construct = "decl.unused_uninitialized"
+language = "rust"
+profile = "data_flow"
+source = "pub fn u() -> i32 { let _skip = 1; let dead = 2; let ok = 3; ok }\n"
+assertions = [{ kind = "dfg_unused_contains", expected = "dead" }]
+
+[[cases]]
+id = "SCP-009-GO-001"
+construct = "scope.closure_capture"
+language = "go"
+profile = "scope"
+source = "package app\nfunc c(factor int) func(int) int { return func(x int) int { return x * factor } }\n"
+assertions = [{ kind = "dfg_captured_escapes", expected = "factor" }]
+
+# --- OOP Relationships ---
+[[cases]]
+id = "OOP-017-RUST-001"
+construct = "oop.interface_trait_impl"
+language = "rust"
+profile = "semantic"
+source = "trait Handler {}\nstruct Svc;\nimpl Handler for Svc {}\n"
+assertions = [{ kind = "oop_relation", expected = "implements:Svc->Handler" }]
+
+[[cases]]
+id = "OOP-014-PYTHON-001"
+construct = "oop.inheritance"
+language = "python"
+profile = "semantic"
+source = "class Base: pass\nclass Sub(Base): pass\n"
+assertions = [{ kind = "oop_relation", expected = "extends:Sub->Base" }]
+
+[[cases]]
+id = "OOP-014-JS-001"
+construct = "oop.inheritance"
+language = "javascript"
+profile = "semantic"
+source = "class Sub extends Base {}\n"
+assertions = [{ kind = "oop_relation", expected = "extends:Sub->Base" }]
+
+[[cases]]
+id = "OOP-016-TS-001"
+construct = "oop.interface_trait_impl"
+language = "typescript"
+profile = "semantic"
+source = "interface Log {}\nclass Svc implements Log {}\n"
+assertions = [{ kind = "oop_relation", expected = "implements:Svc->Log" }]
+
+[[cases]]
+id = "OOP-018-GO-001"
+construct = "oop.composition_embedding"
+language = "go"
+profile = "semantic"
+source = "package app\ntype Svc struct { BaseLogger }\n"
+assertions = [{ kind = "oop_relation", expected = "embeds:Svc->BaseLogger" }]
+
+# --- Expanded Loop Conformance Suite (LOOP-* across all 6 executable languages) ---
+[[cases]]
+id = "LOOP-007-RUST-001"
+construct = "loop.while_dowhile"
+language = "rust"
+profile = "control_flow"
+source = "pub fn w(mut n: i32) -> i32 { while n > 0 { n -= 1; } n }\n"
+assertions = [
+  { kind = "declaration_present", expected = "w" },
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "dfg_binding_present", expected = "n" },
+]
+
+[[cases]]
+id = "LOOP-007-PYTHON-001"
+construct = "loop.while_dowhile"
+language = "python"
+profile = "control_flow"
+source = "def w(n):\n    while n > 0:\n        n = n - 1\n    return n\n"
+assertions = [
+  { kind = "declaration_present", expected = "w" },
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+  { kind = "dfg_reassigned", expected = "n" },
+]
+
+[[cases]]
+id = "LOOP-008-JS-001"
+construct = "loop.while_dowhile"
+language = "javascript"
+profile = "control_flow"
+source = "export function d(n) { do { n = n - 1; } while (n > 0); return n; }\n"
+assertions = [
+  { kind = "declaration_present", expected = "d" },
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-008-TS-001"
+construct = "loop.while_dowhile"
+language = "typescript"
+profile = "control_flow"
+source = "export function d(n: number): number { do { n = n - 1; } while (n > 0); return n; }\n"
+assertions = [
+  { kind = "declaration_present", expected = "d" },
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-008-TSX-001"
+construct = "loop.while_dowhile"
+language = "tsx"
+profile = "control_flow"
+source = "export function d(n: number): number { do { n = n - 1; } while (n > 0); return n; }\n"
+assertions = [
+  { kind = "declaration_present", expected = "d" },
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_loop_back", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-009-RUST-001"
+construct = "loop.infinite_detection"
+language = "rust"
+profile = "control_flow"
+source = "pub fn infinite() { loop { perform_work(); } }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "1" },
+  { kind = "cfg_loop_back_edge_count", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-009-GO-001"
+construct = "loop.infinite_detection"
+language = "go"
+profile = "control_flow"
+source = "package app\nfunc infinite() { for { performWork() } }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "1" },
+  { kind = "cfg_loop_back_edge_count", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-010-RUST-001"
+construct = "loop.nested"
+language = "rust"
+profile = "control_flow"
+source = "pub fn nested(xs: &[i32]) -> i32 { let mut t = 0; for i in xs { for j in 0..3 { t += i + j; } } t }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "2" },
+  { kind = "cfg_loop_back_edge_count", expected = "2" },
+  { kind = "dfg_binding_present", expected = "t" },
+  { kind = "dfg_binding_present", expected = "i" },
+  { kind = "dfg_binding_present", expected = "j" },
+]
+
+[[cases]]
+id = "LOOP-010-PYTHON-001"
+construct = "loop.nested"
+language = "python"
+profile = "control_flow"
+source = "def nested(xs):\n    t = 0\n    for i in xs:\n        for j in range(3):\n            t = t + i + j\n    return t\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "2" },
+  { kind = "cfg_loop_back_edge_count", expected = "2" },
+  { kind = "dfg_binding_present", expected = "t" },
+  { kind = "dfg_reassigned", expected = "t" },
+]
+
+[[cases]]
+id = "LOOP-010-JS-001"
+construct = "loop.nested"
+language = "javascript"
+profile = "control_flow"
+source = "export function nested(xs) { let t = 0; for (const i of xs) { for (let j = 0; j < 3; j++) { t = t + i + j; } } return t; }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "2" },
+  { kind = "cfg_loop_back_edge_count", expected = "2" },
+  { kind = "dfg_reassigned", expected = "t" },
+]
+
+[[cases]]
+id = "LOOP-010-TS-001"
+construct = "loop.nested"
+language = "typescript"
+profile = "control_flow"
+source = "export function nested(xs: number[]): number { let t = 0; for (const i of xs) { for (let j = 0; j < 3; j++) { t = t + i + j; } } return t; }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "2" },
+  { kind = "cfg_loop_back_edge_count", expected = "2" },
+  { kind = "dfg_reassigned", expected = "t" },
+]
+
+[[cases]]
+id = "LOOP-010-TSX-001"
+construct = "loop.nested"
+language = "tsx"
+profile = "control_flow"
+source = "export function nested(xs: number[]): number { let t = 0; for (const i of xs) { for (let j = 0; j < 3; j++) { t = t + i + j; } } return t; }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "2" },
+  { kind = "cfg_loop_back_edge_count", expected = "2" },
+  { kind = "dfg_reassigned", expected = "t" },
+]
+
+[[cases]]
+id = "LOOP-010-GO-001"
+construct = "loop.nested"
+language = "go"
+profile = "control_flow"
+source = "package app\nfunc nested(xs []int) int { t := 0; for _, i := range xs { for j := 0; j < 3; j++ { t = t + i + j } }; return t }\n"
+assertions = [
+  { kind = "cfg_loop_count", expected = "2" },
+  { kind = "cfg_loop_back_edge_count", expected = "2" },
+  { kind = "dfg_reassigned", expected = "t" },
+]
+
+[[cases]]
+id = "LOOP-019-JS-001"
+construct = "loop.async_generator"
+language = "javascript"
+profile = "control_flow"
+source = "export async function stream(src) { for await (const item of src) { handle(item); } }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-019-TS-001"
+construct = "loop.async_generator"
+language = "typescript"
+profile = "control_flow"
+source = "export async function stream(src: AsyncIterable<number>) { for await (const item of src) { handle(item); } }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
+
+[[cases]]
+id = "LOOP-019-TSX-001"
+construct = "loop.async_generator"
+language = "tsx"
+profile = "control_flow"
+source = "export async function stream(src: AsyncIterable<number>) { for await (const item of src) { handle(item); } }\n"
+assertions = [
+  { kind = "cfg_loop_header", expected = "1" },
+  { kind = "cfg_async_suspend", expected = "1" },
+]
