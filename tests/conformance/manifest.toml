@@ -215,3 +215,28 @@ language = "all"
 profile = "declaration"
 test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
 assertions = ["arrow_and_class_declarations_extracted"]
+
+# --- Real 6-Language While/Do-While, Guard Return, Nested If & Switch/Match ---
+[[cases]]
+id = "LOP-002-ALL-001"
+construct = "loop.while_dowhile"
+language = "all"
+profile = "control_flow"
+test_ref = "conformance_loops_and_control_flow::conformance_while_guard_and_branches"
+assertions = ["loop_header", "loop_back_edge", "do_while_supported_ecmascript"]
+
+[[cases]]
+id = "CFG-012-ALL-001"
+construct = "cf.guard_early_return"
+language = "all"
+profile = "control_flow"
+test_ref = "conformance_loops_and_control_flow::conformance_while_guard_and_branches"
+assertions = ["early_return_edge"]
+
+[[cases]]
+id = "CFG-005-ALL-001"
+construct = "cf.switch_match_pattern"
+language = "all"
+profile = "control_flow"
+test_ref = "conformance_loops_and_control_flow::conformance_while_guard_and_branches"
+assertions = ["nested_branch_nodes", "true_and_false_branch_edges"]

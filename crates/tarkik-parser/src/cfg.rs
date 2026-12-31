@@ -392,8 +392,8 @@ impl<'a> CfgBuilder<'a> {
                 self.loop_stack.push((hdr, after));
                 let body_outs = self.build_children(node, vec![(hdr, CfgEdgeKind::TrueBranch)]);
                 self.loop_stack.pop();
-                for (src, ek) in body_outs {
-                    self.add_edge(src, hdr, ek);
+                for (src, _) in body_outs {
+                    self.add_edge(src, hdr, CfgEdgeKind::LoopBack);
                 }
                 if kind != "loop_expression" {
                     self.add_edge(hdr, after, CfgEdgeKind::FalseBranch);
