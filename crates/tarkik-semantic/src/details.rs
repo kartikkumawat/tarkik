@@ -351,12 +351,191 @@ pub fn extract_rich_file_details(
         interner,
     );
 
+    attach_call_site_route_bindings(
+        &mut symbol_details,
+        &call_sites,
+        symbol_table,
+        interner,
+        lang,
+    );
+
     RichFileDetails {
         file_id,
         symbol_details,
         call_sites,
         component_call_sites,
         has_main_guard,
+    }
+}
+
+/// Attaches HTTP route bindings discovered from call-site registrations in JS/TS/TSX
+/// (Express/Fastify/Hono) and Go (`chi` / `net/http`) to matching declared handler symbols.
+fn attach_call_site_route_bindings(
+    symbol_details: &mut [SymbolDetails],
+    call_sites: &[CallSiteRecord],
+    symbol_table: &SymbolTable,
+    interner: &StringInterner,
+    lang: SupportedLanguage,
+) {
+    if !matches!(
+        lang,
+        SupportedLanguage::JavaScript
+            | SupportedLanguage::Tsx
+            | SupportedLanguage::TypeScript
+            | SupportedLanguage::Go
+    ) {
+        return;
+    }
+
+    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    for (idx, det) in symbol_details.iter().enumerate() {
+        if det.route.is_some() {
+            continue;
+        }
+        if let Some(rec) = symbol_table.get(det.symbol_id) {
+            if let Some(name) = interner.resolve(rec.name) {
+                name_to_idx.entry(name.to_string()).or_insert(idx);
+            }
+        }
+    }
+    if name_to_idx.is_empty() {
+        return;
+    }
+
+    for call in call_sites {
+        let Some(ref receiver) = call.receiver else {
+            continue;
+        };
+        let Some((method_kind, framework)) =
+            classify_route_registration(receiver, &call.callee_name, lang)
+        else {
+            continue;
+        };
+        let Some(first_arg) = call.passed_arguments.first() else {
+            continue;
+        };
+        // Support:
+        // - Standard path first arg: `app.get("/users/:id", mw, validator(s), handler)`
+        // - Go 1.22+ method-prefixed net/http: `mux.HandleFunc("GET /items/{id}", handler)`
+        // - Pathless middleware: `app.use(authMiddleware)`, `r.Use(loggingMiddleware)`
+        let (resolved_kind, path, handler_start_idx) =
+            if let Some(raw_path) = extract_first_quoted(&first_arg.expression) {
+                if let Some((m, p)) = parse_go_method_prefixed_pattern(&raw_path, lang) {
+                    (m, p, 1)
+                } else if raw_path.starts_with('/') {
+                    (method_kind, raw_path, 1)
+                } else {
+                    continue;
+                }
+            } else if method_kind == "MIDDLEWARE" {
+                ("MIDDLEWARE", "/*".to_string(), 0)
+            } else {
+                continue;
+            };
+
+        // Walk backward from last arg so middleware / validator wrappers before the final
+        // handler (e.g. `validate(schema)`, `zValidator("json", s)`) don't hide the handler.
+        for arg in call.passed_arguments.iter().skip(handler_start_idx).rev() {
+            let candidate = arg.expression.trim();
+            if let Some(&det_idx) = name_to_idx.get(candidate) {
+                if symbol_details[det_idx].route.is_none() {
+                    symbol_details[det_idx].route = Some(RouteBinding {
+                        kind: resolved_kind.to_string(),
+                        path: path.clone(),
+                        framework: framework.to_string(),
+                    });
+                }
+                break;
+            }
+        }
+    }
+}
+
+fn parse_go_method_prefixed_pattern(
+    raw: &str,
+    lang: SupportedLanguage,
+) -> Option<(&'static str, String)> {
+    if lang != SupportedLanguage::Go {
+        return None;
+    }
+    let (method, path) = raw.trim().split_once(' ')?;
+    let path = path.trim();
+    if !path.starts_with('/') {
+        return None;
+    }
+    let kind = match method.trim().to_ascii_uppercase().as_str() {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        "PATCH" => "PATCH",
+        "OPTIONS" => "OPTIONS",
+        "HEAD" => "HEAD",
+        _ => return None,
+    };
+    Some((kind, path.to_string()))
+}
+
+fn classify_route_registration(
+    receiver: &str,
+    callee: &str,
+    lang: SupportedLanguage,
+) -> Option<(&'static str, &'static str)> {
+    let recv_lower = receiver.to_ascii_lowercase();
+    let method_lower = callee.to_ascii_lowercase();
+    match lang {
+        SupportedLanguage::JavaScript | SupportedLanguage::Tsx | SupportedLanguage::TypeScript => {
+            let is_router_recv = matches!(
+                recv_lower.as_str(),
+                "app" | "router" | "server" | "fastify" | "hono" | "api"
+            ) || recv_lower.ends_with("router")
+                || recv_lower.ends_with("app");
+            if !is_router_recv {
+                return None;
+            }
+            let kind = match method_lower.as_str() {
+                "get" => "GET",
+                "post" => "POST",
+                "put" => "PUT",
+                "delete" => "DELETE",
+                "patch" => "PATCH",
+                "options" => "OPTIONS",
+                "head" => "HEAD",
+                "all" => "ROUTE",
+                "use" => "MIDDLEWARE",
+                _ => return None,
+            };
+            Some((kind, "Express/Fastify/Hono"))
+        }
+        SupportedLanguage::Go => {
+            if matches!(callee, "HandleFunc" | "Handle")
+                && (recv_lower == "http" || recv_lower.ends_with("mux"))
+            {
+                return Some(("ROUTE", "Go net/http"));
+            }
+            let is_router_recv = matches!(
+                recv_lower.as_str(),
+                "r" | "router" | "mux" | "api" | "group"
+            ) || recv_lower.ends_with("router")
+                || recv_lower.ends_with("mux");
+            if !is_router_recv {
+                return None;
+            }
+            let kind = match method_lower.as_str() {
+                "get" => "GET",
+                "post" => "POST",
+                "put" => "PUT",
+                "delete" => "DELETE",
+                "patch" => "PATCH",
+                "options" => "OPTIONS",
+                "head" => "HEAD",
+                "handlefunc" | "handle" => "ROUTE",
+                "use" | "with" => "MIDDLEWARE",
+                _ => return None,
+            };
+            Some((kind, "Go chi/Router"))
+        }
+        _ => None,
     }
 }
 
@@ -2633,5 +2812,221 @@ export class ApiClient {
             .expect("this.request call");
         assert_eq!(req_call.receiver.as_deref(), Some("this"));
         assert_eq!(req_call.passed_arguments.len(), 3);
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_js_ts_express_fastify_hono_route_extraction() {
+        let code = r#"
+function getUsers(req, res) {
+    return res.json([]);
+}
+function createUser(req, res) {
+    return res.status(201).json({});
+}
+app.get("/api/users", getUsers);
+router.post("/api/users", authMiddleware, createUser);
+"#;
+        let registry = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = tarkik_parser::ParserPool::new(registry);
+        let interner = Arc::new(StringInterner::new());
+        let symbol_table = Arc::new(SymbolTable::new());
+        let analyzer =
+            crate::SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+        let parsed = pool
+            .parse_source(SupportedLanguage::JavaScript, code)
+            .expect("parse js");
+        let file_id = FileId::new(91);
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, code.as_bytes())
+            .expect("analyze js");
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            code.as_bytes(),
+            &summary,
+            &symbol_table,
+            &interner,
+        );
+
+        let find_route = |sym_name: &str| {
+            details.symbol_details.iter().find_map(|d| {
+                let rec = symbol_table.get(d.symbol_id)?;
+                (interner.resolve(rec.name).as_deref() == Some(sym_name))
+                    .then_some(d.route.as_ref())
+            })
+        };
+        let get_r = find_route("getUsers").flatten().expect("getUsers route");
+        assert_eq!(get_r.kind, "GET");
+        assert_eq!(get_r.path, "/api/users");
+        assert_eq!(get_r.framework, "Express/Fastify/Hono");
+
+        let post_r = find_route("createUser")
+            .flatten()
+            .expect("createUser route");
+        assert_eq!(post_r.kind, "POST");
+        assert_eq!(post_r.path, "/api/users");
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_go_chi_and_net_http_route_extraction() {
+        let code = r#"package main
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {}
+func pingHandler(w http.ResponseWriter, r *http.Request) {}
+
+func setup() {
+    r.Get("/health", healthHandler)
+    http.HandleFunc("/api/ping", pingHandler)
+}
+"#;
+        let registry = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = tarkik_parser::ParserPool::new(registry);
+        let interner = Arc::new(StringInterner::new());
+        let symbol_table = Arc::new(SymbolTable::new());
+        let analyzer =
+            crate::SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+        let parsed = pool
+            .parse_source(SupportedLanguage::Go, code)
+            .expect("parse go");
+        let file_id = FileId::new(92);
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, code.as_bytes())
+            .expect("analyze go");
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            code.as_bytes(),
+            &summary,
+            &symbol_table,
+            &interner,
+        );
+
+        let find_route = |sym_name: &str| {
+            details.symbol_details.iter().find_map(|d| {
+                let rec = symbol_table.get(d.symbol_id)?;
+                (interner.resolve(rec.name).as_deref() == Some(sym_name))
+                    .then_some(d.route.as_ref())
+            })
+        };
+        let chi_r = find_route("healthHandler").flatten().expect("chi route");
+        assert_eq!(chi_r.kind, "GET");
+        assert_eq!(chi_r.path, "/health");
+        assert_eq!(chi_r.framework, "Go chi/Router");
+
+        let http_r = find_route("pingHandler").flatten().expect("net/http route");
+        assert_eq!(http_r.kind, "ROUTE");
+        assert_eq!(http_r.path, "/api/ping");
+        assert_eq!(http_r.framework, "Go net/http");
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_dynamic_routes_middlewares_validators_and_go_122_patterns() {
+        let js_code = r#"
+function authMiddleware(req, res, next) { next(); }
+function rateLimiter(req, res, next) { next(); }
+function updateUser(req, res) { return res.json({}); }
+function deleteItem(req, res) { return res.status(204).end(); }
+function patchItem(req, res) { return res.json({}); }
+app.use(authMiddleware);
+app.use("/api/*", rateLimiter);
+router.put("/api/users/:id", authMiddleware, validate(userSchema), updateUser);
+fastify.delete("/items/:id", deleteItem);
+hono.patch("/items/:slug?", zValidator("json", itemSchema), patchItem);
+"#;
+        let registry = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = tarkik_parser::ParserPool::new(Arc::clone(&registry));
+        let interner = Arc::new(StringInterner::new());
+        let symbol_table = Arc::new(SymbolTable::new());
+        let analyzer =
+            crate::SemanticAnalyzer::new(Arc::clone(&symbol_table), Arc::clone(&interner));
+        let parsed = pool
+            .parse_source(SupportedLanguage::JavaScript, js_code)
+            .expect("parse js");
+        let file_id = FileId::new(93);
+        let summary = analyzer
+            .analyze_file(file_id, &parsed, js_code.as_bytes())
+            .expect("analyze js");
+        let details = extract_rich_file_details(
+            file_id,
+            &parsed,
+            js_code.as_bytes(),
+            &summary,
+            &symbol_table,
+            &interner,
+        );
+        let find_js = |sym_name: &str| {
+            details.symbol_details.iter().find_map(|d| {
+                let rec = symbol_table.get(d.symbol_id)?;
+                (interner.resolve(rec.name).as_deref() == Some(sym_name))
+                    .then_some(d.route.as_ref())
+            })
+        };
+        let auth = find_js("authMiddleware").flatten().expect("auth mw");
+        assert_eq!(
+            (auth.kind.as_str(), auth.path.as_str()),
+            ("MIDDLEWARE", "/*")
+        );
+        let rl = find_js("rateLimiter").flatten().expect("rate limiter mw");
+        assert_eq!(
+            (rl.kind.as_str(), rl.path.as_str()),
+            ("MIDDLEWARE", "/api/*")
+        );
+        let upd = find_js("updateUser").flatten().expect("updateUser route");
+        assert_eq!(
+            (upd.kind.as_str(), upd.path.as_str()),
+            ("PUT", "/api/users/:id")
+        );
+        let del = find_js("deleteItem").flatten().expect("deleteItem route");
+        assert_eq!(
+            (del.kind.as_str(), del.path.as_str()),
+            ("DELETE", "/items/:id")
+        );
+        let pat = find_js("patchItem").flatten().expect("patchItem route");
+        assert_eq!(
+            (pat.kind.as_str(), pat.path.as_str()),
+            ("PATCH", "/items/:slug?")
+        );
+
+        let go_code = r#"package main
+
+func logMw() {}
+func getItem() {}
+func setup() {
+    r.Use(logMw)
+    mux.HandleFunc("GET /api/items/{id}", getItem)
+}
+"#;
+        let parsed_go = pool
+            .parse_source(SupportedLanguage::Go, go_code)
+            .expect("parse go");
+        let go_fid = FileId::new(94);
+        let go_sum = analyzer
+            .analyze_file(go_fid, &parsed_go, go_code.as_bytes())
+            .expect("analyze go");
+        let go_det = extract_rich_file_details(
+            go_fid,
+            &parsed_go,
+            go_code.as_bytes(),
+            &go_sum,
+            &symbol_table,
+            &interner,
+        );
+        let find_go = |sym_name: &str| {
+            go_det.symbol_details.iter().find_map(|d| {
+                let rec = symbol_table.get(d.symbol_id)?;
+                (interner.resolve(rec.name).as_deref() == Some(sym_name))
+                    .then_some(d.route.as_ref())
+            })
+        };
+        let mw = find_go("logMw").flatten().expect("go mw");
+        assert_eq!((mw.kind.as_str(), mw.path.as_str()), ("MIDDLEWARE", "/*"));
+        let item = find_go("getItem").flatten().expect("go 1.22 route");
+        assert_eq!(
+            (item.kind.as_str(), item.path.as_str()),
+            ("GET", "/api/items/{id}")
+        );
     }
 }
