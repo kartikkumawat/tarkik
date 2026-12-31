@@ -1,0 +1,49 @@
+# Automated GitHub Release Notes configuration
+# https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes
+
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - duplicate
+      - invalid
+    authors:
+      - dependabot[bot]
+
+  categories:
+    - title: "Breaking Changes"
+      labels:
+        - breaking-change
+        - breaking
+    - title: "Features"
+      labels:
+        - enhancement
+        - feature
+    - title: "Bug Fixes"
+      labels:
+        - bug
+        - fix
+    - title: "Languages & Grammars"
+      labels:
+        - language-support
+        - grammar
+    - title: "Performance"
+      labels:
+        - performance
+        - perf
+    - title: "Security"
+      labels:
+        - security
+    - title: "Documentation & Community"
+      labels:
+        - documentation
+        - docs
+        - i18n
+    - title: "Maintenance & CI"
+      labels:
+        - dependencies
+        - ci
+        - chore
+    - title: "Other Changes"
+      labels:
+        - "*"
