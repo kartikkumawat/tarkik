@@ -112,42 +112,47 @@ limitations = ["Unused local bindings detected via FunctionDfg::unused_bindings(
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_rust_and_python"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var/TDZ checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` suppression; uninitialized-var checks pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["DFG does not yet emit unused/uninitialized local variable diagnostics"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["Unused locals detected via FunctionDfg::unused_bindings() with `_` blank-id suppression; Go zero-inits vars by spec"]
 
 # --- 2. Scope & Visibility ---
 [[construct_support]]
@@ -180,50 +185,56 @@ limitations = ["ScopeKind::Namespace added to ScopeTree; TS AST namespace-scope 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_rust_and_python"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_rust_and_python"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 [[construct_support]]
 construct = "scope.closure_capture"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Closure capture lists not yet modeled in ScopeTree (PR 3)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_scopes_and_closures::conformance_unused_closure_and_decls_js_ts_tsx_go"]
+last_verified_commit = "9ea42a8"
+limitations = ["DFG marks captured bindings escapes_or_returned; ScopeTree::captures AST wiring pending"]
 
 # --- 3. Loops & Iteration ---
 [[construct_support]]

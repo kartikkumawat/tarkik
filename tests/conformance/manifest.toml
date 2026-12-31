@@ -190,3 +190,28 @@ language = "all"
 profile = "data_flow"
 test_ref = "conformance_dfg_and_decls::conformance_dfg_reassignment_branch_and_taint"
 assertions = ["taint_flow_propagates", "sanitizer_blocks_flow"]
+
+# --- Real 6-Language Unused Bindings, Closure Capture & Declarations ---
+[[cases]]
+id = "DEC-023-ALL-001"
+construct = "decl.unused_uninitialized"
+language = "all"
+profile = "data_flow"
+test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
+assertions = ["unused_local_detected", "underscore_discard_suppressed", "used_local_clean"]
+
+[[cases]]
+id = "SCP-009-ALL-001"
+construct = "scope.closure_capture"
+language = "all"
+profile = "scope"
+test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
+assertions = ["captured_binding_marks_escapes_or_returned"]
+
+[[cases]]
+id = "FUN-004-ALL-001"
+construct = "fn.arrow_lambda_anonymous"
+language = "all"
+profile = "declaration"
+test_ref = "conformance_scopes_and_closures::conformance_unused_closure_and_decls"
+assertions = ["arrow_and_class_declarations_extracted"]
