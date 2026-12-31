@@ -119,7 +119,7 @@ rayon = "1.10"
 crossbeam-channel = "0.5"
 crossbeam-utils = "0.8"
 parking_lot = "0.12"
-foldhash = "0.1"
+foldhash = "0.2"
 
 # Allocator & Low-level Primitives
 mimalloc = { version = "0.1", features = ["v2"] }
