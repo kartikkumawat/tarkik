@@ -28,6 +28,7 @@ pub mod rules;
 pub mod security_rules;
 pub mod sql_analyzer;
 pub mod symbol_occ;
+pub mod taint_security;
 pub mod types;
 pub mod visitor;
 
@@ -66,4 +67,5 @@ pub use symbol_occ::{
     extract_symbol_occ_digests_with_registry, verify_symbol_preconditions, with_edit_lock,
     OccVerificationOutcome, SymbolOccDigest, SymbolOccPrecondition,
 };
+pub use taint_security::{analyze_taint_security_for_files, TaintSecurityFinding};
 pub use types::{AnalysisReport, DiagnosticSeverity, OptimizationCategory, OptimizationSuggestion};
