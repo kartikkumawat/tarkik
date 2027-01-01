@@ -7,7 +7,7 @@
 //! - JS/TS/TSX: `class Sub extends Base implements IFace`, `interface A extends B`
 //! - Go: embedded struct fields (`type Service struct { Base; *Client }`) → [`OopRelationKind::Embeds`]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use tarkik_core::{Confidence, RelationshipKind};
@@ -143,7 +143,104 @@ fn strip_generics_and_ptr(raw: &str) -> String {
     no_gen.trim().to_string()
 }
 
+#[derive(Default)]
+struct GoInterfaceEntry {
+    name: String,
+    methods: Vec<String>,
+}
+
+#[derive(Default)]
+struct GoTypeMethodEntry {
+    name: String,
+    value_methods: Vec<String>,
+    pointer_methods: Vec<String>,
+    declaration_line: usize,
+}
+
+fn push_unique(vec: &mut Vec<String>, name: &str) {
+    if !vec.iter().any(|existing| existing == name) {
+        vec.push(name.to_string());
+    }
+}
+
+fn find_or_push_interface<'a>(
+    interfaces: &'a mut Vec<GoInterfaceEntry>,
+    name: &str,
+) -> &'a mut GoInterfaceEntry {
+    if let Some(pos) = interfaces.iter().position(|e| e.name == name) {
+        return &mut interfaces[pos];
+    }
+    interfaces.push(GoInterfaceEntry {
+        name: name.to_string(),
+        methods: Vec::new(),
+    });
+    interfaces.last_mut().expect("just pushed")
+}
+
+fn find_or_push_type_methods<'a>(
+    type_methods: &'a mut Vec<GoTypeMethodEntry>,
+    name: &str,
+) -> &'a mut GoTypeMethodEntry {
+    if let Some(pos) = type_methods.iter().position(|e| e.name == name) {
+        return &mut type_methods[pos];
+    }
+    type_methods.push(GoTypeMethodEntry {
+        name: name.to_string(),
+        value_methods: Vec::new(),
+        pointer_methods: Vec::new(),
+        declaration_line: 0,
+    });
+    type_methods.last_mut().expect("just pushed")
+}
+
+fn infer_go_implicit_interfaces_from_entries(
+    interfaces: &[GoInterfaceEntry],
+    type_methods: &[GoTypeMethodEntry],
+    out: &mut Vec<OopRelation>,
+) {
+    for iface in interfaces {
+        if iface.methods.is_empty() {
+            continue;
+        }
+        for method_set in type_methods {
+            if method_set.name == iface.name {
+                continue;
+            }
+            let value_satisfies = iface
+                .methods
+                .iter()
+                .all(|m| method_set.value_methods.iter().any(|vm| vm == m));
+            let receiver_is_pointer = if value_satisfies {
+                false
+            } else if iface.methods.iter().all(|m| {
+                method_set.value_methods.iter().any(|vm| vm == m)
+                    || method_set.pointer_methods.iter().any(|pm| pm == m)
+            }) {
+                true
+            } else {
+                continue;
+            };
+            let already_present = out.iter().any(|r| {
+                r.source_type == method_set.name
+                    && r.target_type == iface.name
+                    && r.kind == OopRelationKind::Implements
+            });
+            if !already_present {
+                out.push(OopRelation {
+                    source_type: method_set.name.clone(),
+                    target_type: iface.name.clone(),
+                    kind: OopRelationKind::Implements,
+                    line: method_set.declaration_line,
+                    confidence: Confidence::Inferred,
+                    receiver_is_pointer,
+                });
+            }
+        }
+    }
+}
+
 /// Extracts typed OOP relationships from a parsed AST root node.
+#[inline(never)]
 pub fn extract_oop_relations(
     lang: SupportedLanguage,
     root: Node<'_>,
@@ -154,8 +251,8 @@ pub fn extract_oop_relations(
     }
 
     let mut out = Vec::new();
-    let mut go_interfaces: BTreeMap<String, GoInterfaceMethods> = BTreeMap::new();
-    let mut go_type_methods: BTreeMap<String, GoTypeMethodSet> = BTreeMap::new();
+    let mut go_interfaces: Vec<GoInterfaceEntry> = Vec::new();
+    let mut go_type_methods: Vec<GoTypeMethodEntry> = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         let kind = node.kind();
@@ -265,14 +362,11 @@ pub fn extract_oop_relations(
                     continue;
                 }
                 if type_node.kind() == "struct_type" {
-                    go_type_methods
-                        .entry(src.clone())
-                        .or_default()
-                        .declaration_line = line;
+                    let entry = find_or_push_type_methods(&mut go_type_methods, &src);
+                    entry.declaration_line = line;
                     collect_go_embedded_fields(&src, type_node, source, &mut out);
                 } else if type_node.kind() == "interface_type" {
-                    let entry = go_interfaces.entry(src).or_default();
-                    entry.declaration_line = line;
+                    let entry = find_or_push_interface(&mut go_interfaces, &src);
                     collect_go_interface_methods(type_node, source, &mut entry.methods);
                 }
             }
@@ -290,17 +384,7 @@ pub fn extract_oop_relations(
     }
 
     if lang == SupportedLanguage::Go {
-        let inferred = infer_go_implicit_interfaces(&go_interfaces, &go_type_methods);
-        let mut seen: HashSet<(String, String, OopRelationKind)> = out
-            .iter()
-            .map(|r| (r.source_type.clone(), r.target_type.clone(), r.kind))
-            .collect();
-        for rel in inferred {
-            let key = (rel.source_type.clone(), rel.target_type.clone(), rel.kind);
-            if seen.insert(key) {
-                out.push(rel);
-            }
-        }
+        infer_go_implicit_interfaces_from_entries(&go_interfaces, &go_type_methods, &mut out);
     }
 
     out
@@ -413,7 +497,7 @@ fn collect_go_embedded_fields(
 fn collect_go_interface_methods(
     interface_node: Node<'_>,
     source: &[u8],
-    methods: &mut BTreeSet<String>,
+    methods: &mut Vec<String>,
 ) {
     for i in 0..interface_node.named_child_count() {
         let Some(child) = interface_node.named_child(i) else {
@@ -423,7 +507,7 @@ fn collect_go_interface_methods(
             if let Some(name_node) = child.child_by_field_name("name") {
                 let method_name = node_text(name_node, source);
                 if !method_name.is_empty() {
-                    methods.insert(method_name.to_string());
+                    push_unique(methods, method_name);
                 }
             }
         }
@@ -434,7 +518,7 @@ fn collect_go_method_receiver(
     method_node: Node<'_>,
     source: &[u8],
     line: usize,
-    type_methods: &mut BTreeMap<String, GoTypeMethodSet>,
+    type_methods: &mut Vec<GoTypeMethodEntry>,
 ) {
     let (Some(name_node), Some(receiver_node)) = (
         method_node.child_by_field_name("name"),
@@ -457,16 +541,14 @@ fn collect_go_method_receiver(
     if recv_type.is_empty() {
         return;
     }
-    let entry = type_methods.entry(recv_type).or_default();
+    let entry = find_or_push_type_methods(type_methods, &recv_type);
     if entry.declaration_line == 0 {
         entry.declaration_line = line;
     }
     if is_pointer {
-        entry
-            .pointer_receiver_methods
-            .insert(method_name.to_string());
+        push_unique(&mut entry.pointer_methods, method_name);
     } else {
-        entry.value_receiver_methods.insert(method_name.to_string());
+        push_unique(&mut entry.value_methods, method_name);
     }
 }
 
