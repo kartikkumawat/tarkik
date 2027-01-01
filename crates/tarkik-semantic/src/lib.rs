@@ -24,6 +24,8 @@ pub mod database;
 pub mod details;
 /// Semantic analysis and scope error types.
 pub mod error;
+/// Lazy interprocedural and cross-file DFG summaries and taint propagation (P0.6).
+pub mod interproc_dfg;
 /// `tsconfig.json` / `jsconfig.json` path alias and module specifier resolution.
 pub mod js_paths;
 /// Lightweight OOP, trait, interface, and struct-embedding relationship extractor.
@@ -58,6 +60,12 @@ pub use details::{
     SymbolDetails,
 };
 pub use error::{SemanticError, SemanticResult};
+pub use interproc_dfg::{
+    build_interprocedural_dfg, summarize_function_dfg, trace_interprocedural_taint,
+    FunctionDataFlowKey, FunctionDfgSummary, InterprocDfgGraph, InterprocEdgeKind,
+    InterprocFileInput, InterprocFlowEdge, InterprocTaintFlow, InterprocTaintSink,
+    InterprocTaintSource, UnresolvedCallFlow,
+};
 pub use js_paths::{
     JsPathAliasConfig, ModuleResolution, ModuleResolutionMode, ResolutionSource, UnresolvedReason,
 };
