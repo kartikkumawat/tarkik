@@ -293,7 +293,7 @@ fn unwrap_react_component_fn<'a>(node: Node<'a>, source: &[u8], depth: usize) ->
 
 /// Detects zero-allocation [`DeclarationFlags`] directly from a declaration AST node.
 /// Shared across bundled and dynamically installed grammars.
-fn detect_declaration_flags(
+pub(crate) fn detect_declaration_flags(
     node: &Node<'_>,
     name: &str,
     _source: &[u8],
