@@ -12,6 +12,9 @@ pub struct GraphEdge {
     pub confidence: Confidence,
     /// Spatial span of the invocation or reference site in the source code.
     pub call_site_span: Option<Span>,
+    /// Optional 1-based source line when no full call-site span is recorded (e.g. OOP relations).
+    #[serde(default)]
+    pub source_line: Option<u32>,
     /// Source revision hash associated with this edge occurrence.
     pub revision: Option<RevisionId>,
 }
@@ -23,6 +26,7 @@ impl GraphEdge {
             relationship,
             confidence,
             call_site_span: None,
+            source_line: None,
             revision: None,
         }
     }
@@ -30,6 +34,12 @@ impl GraphEdge {
     /// Attaches the exact call site span to the edge.
     pub fn with_call_site(mut self, span: Span) -> Self {
         self.call_site_span = Some(span);
+        self
+    }
+
+    /// Attaches a 1-based source line to the edge.
+    pub fn with_source_line(mut self, line: u32) -> Self {
+        self.source_line = Some(line);
         self
     }
 
