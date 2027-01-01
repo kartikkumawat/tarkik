@@ -22,6 +22,7 @@ use crate::analyzer::{
 };
 use crate::error::{SemanticError, SemanticResult};
 use crate::js_paths::JsPathAliasConfig;
+use crate::oop::{extract_oop_relations, OopRelation};
 use crate::resolution::ReferenceResolver;
 use crate::symbol_table::SymbolTable;
 
@@ -42,6 +43,8 @@ pub struct ProcessedFileReport {
     pub semantic: SemanticFileSummary,
     /// Discovered imports.
     pub imports: Vec<ImportInfo>,
+    /// Extracted OOP, trait, interface, and embedding relationships.
+    pub oop_relations: Vec<OopRelation>,
     /// Syntax errors encountered during parsing.
     pub syntax_errors_count: usize,
 }
@@ -375,6 +378,11 @@ impl SemanticPipeline {
                             &src.bytes,
                         ));
                     }
+                    let oop_relations = extract_oop_relations(
+                        src.language,
+                        parsed.tree.root_node(),
+                        source_str.as_bytes(),
+                    );
                     reports_mutex.lock().push(ProcessedFileReport {
                         relative_path: src.relative_path,
                         revision: src.revision,
@@ -383,6 +391,7 @@ impl SemanticPipeline {
                         line_count,
                         semantic,
                         imports,
+                        oop_relations,
                         syntax_errors_count: parsed.syntax_errors.len(),
                     });
                 }
@@ -519,6 +528,8 @@ impl SemanticPipeline {
                                 .push((discovered.relative_path.clone(), def_name));
                         }
                     }
+                    let oop_relations =
+                        extract_oop_relations(lang, parsed.tree.root_node(), source.as_bytes());
                     let report = ProcessedFileReport {
                         relative_path: discovered.relative_path,
                         revision: discovered.revision,
@@ -527,6 +538,7 @@ impl SemanticPipeline {
                         line_count,
                         semantic,
                         imports,
+                        oop_relations,
                         syntax_errors_count: parsed.syntax_errors.len(),
                     };
                     shared_results.lock().push(report);
@@ -1055,5 +1067,44 @@ export function Home() {
             .find(|r| pipeline.interner().resolve(r.name).as_deref() == Some("http"))
             .expect("http ref");
         assert_eq!(http_ref.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn test_full_and_incremental_ingestion_emit_identical_oop_relations() {
+        let dir = tempdir().expect("tempdir");
+        let src = r#"pub trait Greeter {
+    fn greet(&self);
+}
+
+pub struct Bot;
+
+impl Greeter for Bot {
+    fn greet(&self) {}
+}
+"#;
+        std::fs::write(dir.path().join("lib.rs"), src).expect("write lib.rs");
+
+        let full_pipeline = SemanticPipeline::new(Arc::new(LanguageRegistry::new()));
+        let full_summary = full_pipeline
+            .ingest_repository(dir.path())
+            .expect("full ingest");
+        let full_oop = &full_summary.files[0].oop_relations;
+        assert_eq!(full_oop.len(), 1);
+        assert_eq!(full_oop[0].source_type, "Bot");
+        assert_eq!(full_oop[0].target_type, "Greeter");
+
+        let inc_pipeline = SemanticPipeline::new(Arc::new(LanguageRegistry::new()));
+        let discovery = inc_pipeline
+            .discover_incremental_changes(dir.path(), &std::collections::HashMap::new())
+            .expect("discover");
+        assert_eq!(discovery.dirty_files.len(), 1);
+        let dirty_batch = discovery
+            .dirty_files
+            .into_iter()
+            .map(|d| (inc_pipeline.allocate_file_id(), d, Vec::new()))
+            .collect();
+        let inc_result = inc_pipeline.process_dirty_files(dirty_batch);
+        assert_eq!(inc_result.reports.len(), 1);
+        assert_eq!(&inc_result.reports[0].oop_relations, full_oop);
     }
 }

@@ -420,10 +420,15 @@ limitations = []
 [[construct_support]]
 construct = "oop.interface_trait_impl"
 language = "go"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Implicit Go interface satisfaction not yet modeled; explicit struct embedding supported via oop.composition_embedding"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = [
+  "tarkik_semantic::oop::tests::test_infer_go_implicit_interfaces_method_set_semantics",
+  "tarkik_semantic::oop::tests::test_oop_relation_kind_to_relationship_kind",
+  "tarkik_semantic::oop::tests::test_go_extract_oop_relations_infers_implicit_interfaces_with_real_lines",
+  "tarkik_semantic::pipeline::tests::test_full_and_incremental_ingestion_emit_identical_oop_relations",
+]
+limitations = ["Same-file method-name matching with Confidence::Inferred; full Go signature checking, embedded interface expansion, promoted methods, and cross-file package aggregation pending"]
 
 [[construct_support]]
 construct = "oop.composition_embedding"

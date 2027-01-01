@@ -489,7 +489,11 @@ impl TarkikGraph {
         let mut edges = Vec::with_capacity(self.graph.edge_count());
         self.for_each_edge(|src, dst, edge| {
             if let (Some(&s_idx), Some(&d_idx)) = (sym_to_idx.get(&src), sym_to_idx.get(&dst)) {
-                let line = edge.call_site_span.map_or(0, |sp| sp.start.line);
+                let line = edge
+                    .call_site_span
+                    .map(|sp| sp.start.line)
+                    .or(edge.source_line)
+                    .unwrap_or(0);
                 edges.push((
                     s_idx,
                     d_idx,

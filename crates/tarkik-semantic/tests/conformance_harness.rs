@@ -335,30 +335,38 @@ fn eval_assertion(
                 Err(format!("DFG assertion '{kind}({expected})' not satisfied"))
             }
         }
-        "oop_relation" => {
+        "oop_relation" | "oop_relation_absent" => {
             let parsed = pool
                 .parse_source(lang, source)
                 .map_err(|e| format!("parse error: {e}"))?;
             let rels = extract_oop_relations(lang, parsed.tree.root_node(), source.as_bytes());
             let (kind_str, pair) = expected
                 .split_once(':')
-                .ok_or_else(|| format!("invalid oop_relation spec '{expected}'"))?;
+                .ok_or_else(|| format!("invalid {kind} spec '{expected}'"))?;
             let (src_t, tgt_t) = pair
                 .split_once("->")
-                .ok_or_else(|| format!("invalid oop_relation pair '{expected}'"))?;
+                .ok_or_else(|| format!("invalid {kind} pair '{expected}'"))?;
             let want_kind = match kind_str {
                 "extends" => OopRelationKind::Extends,
                 "implements" => OopRelationKind::Implements,
                 "embeds" => OopRelationKind::Embeds,
                 other => return Err(format!("unknown OOP relation kind '{other}'")),
             };
-            if rels
+            let found = rels
                 .iter()
-                .any(|r| r.kind == want_kind && r.source_type == src_t && r.target_type == tgt_t)
-            {
+                .any(|r| r.kind == want_kind && r.source_type == src_t && r.target_type == tgt_t);
+            if kind == "oop_relation" {
+                if found {
+                    Ok(())
+                } else {
+                    Err(format!("expected OOP relation '{expected}', got {rels:?}"))
+                }
+            } else if !found {
                 Ok(())
             } else {
-                Err(format!("expected OOP relation '{expected}', got {rels:?}"))
+                Err(format!(
+                    "expected OOP relation '{expected}' to be absent, got {rels:?}"
+                ))
             }
         }
         other => Err(format!("unsupported assertion kind '{other}'")),
@@ -821,4 +829,22 @@ fn conformance_assertion_evaluator_catches_mutated_expectations() {
         "extends:A->B"
     )
     .is_err());
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        "trait Handler {}\nstruct Svc;\nimpl Handler for Svc {}\n",
+        "oop_relation_absent",
+        "implements:Svc->Handler"
+    )
+    .is_err());
+    assert!(eval_assertion(
+        &pool,
+        &registry,
+        SupportedLanguage::Rust,
+        "struct A;\n",
+        "oop_relation_absent",
+        "extends:A->B"
+    )
+    .is_ok());
 }
