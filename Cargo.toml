@@ -221,6 +221,10 @@ opt-level = 3
 [profile.release.package.tarkik-storage]
 opt-level = 3
 
+# Keep thin CLI frontend optimized for size so the stripped release binary stays under 10 MiB
+[profile.release.package.tarkik-cli]
+opt-level = "s"
+
 [profile.release.package.blake3]
 opt-level = 3
 

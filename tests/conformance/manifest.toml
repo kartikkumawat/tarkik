@@ -239,6 +239,25 @@ profile = "semantic"
 source = "package app\ntype Svc struct { BaseLogger }\n"
 assertions = [{ kind = "oop_relation", expected = "embeds:Svc->BaseLogger" }]
 
+[[cases]]
+id = "OOP-016-GO-001"
+construct = "oop.interface_trait_impl"
+language = "go"
+profile = "semantic"
+source = "package app\ntype Logger interface { Log(msg string) }\ntype Service struct{}\nfunc (s *Service) Log(msg string) {}\n"
+assertions = [{ kind = "oop_relation", expected = "implements:Service->Logger" }]
+
+[[cases]]
+id = "OOP-016-GO-NEG-001"
+construct = "oop.interface_trait_impl"
+language = "go"
+profile = "semantic"
+source = "package app\ntype ReadWriter interface { Read()\nWrite() }\ntype ReaderOnly struct{}\nfunc (r ReaderOnly) Read() {}\ntype Any interface{}\ntype AnotherService struct{}\nfunc (a AnotherService) Run() {}\n"
+assertions = [
+  { kind = "oop_relation_absent", expected = "implements:ReaderOnly->ReadWriter" },
+  { kind = "oop_relation_absent", expected = "implements:AnotherService->Any" },
+]
+
 # --- Expanded Loop Conformance Suite (LOOP-* across all 6 executable languages) ---
 [[cases]]
 id = "LOOP-007-RUST-001"
@@ -455,3 +474,7 @@ required_test_ids = ["LOOP-019-JS-001", "LOOP-019-TS-001", "LOOP-019-TSX-001"]
 [[required_test_suites]]
 construct = "decl.reassignment"
 required_test_ids = ["DFG-003-RUST-001", "DFG-003-PYTHON-001"]
+
+[[required_test_suites]]
+construct = "oop.interface_trait_impl"
+required_test_ids = ["OOP-016-GO-001", "OOP-016-GO-NEG-001"]

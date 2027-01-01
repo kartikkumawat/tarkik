@@ -429,6 +429,7 @@ impl IncrementalRuntime {
             line_count: count_source_lines(content),
             semantic: semantic_summary.clone(),
             imports: parsed_file.imports.clone(),
+            oop_relations: Vec::new(),
             syntax_errors_count: parsed_file.syntax_errors.len(),
         };
         GraphBuilder::ingest_file_references(&mut graph, &file_report);
@@ -599,6 +600,7 @@ impl IncrementalRuntime {
                 line_count: count_source_lines(&new_content),
                 semantic: semantic_summary.clone(),
                 imports: parsed_file.imports.clone(),
+                oop_relations: Vec::new(),
                 syntax_errors_count: parsed_file.syntax_errors.len(),
             };
             GraphBuilder::ingest_file_references(&mut graph, &file_report);

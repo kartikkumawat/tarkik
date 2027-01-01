@@ -61,7 +61,10 @@ pub use error::{SemanticError, SemanticResult};
 pub use js_paths::{
     JsPathAliasConfig, ModuleResolution, ModuleResolutionMode, ResolutionSource, UnresolvedReason,
 };
-pub use oop::{extract_oop_relations, OopRelation, OopRelationKind};
+pub use oop::{
+    extract_oop_relations, infer_go_implicit_interfaces, GoInterfaceMethods, GoTypeMethodSet,
+    OopRelation, OopRelationKind,
+};
 pub use pipeline::{
     DirtyProcessResult, DirtySourceFile, IncrementalDiscovery, ProcessedFileReport,
     SemanticIngestionSummary, SemanticPipeline,

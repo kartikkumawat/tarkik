@@ -695,6 +695,7 @@ mod tests {
                 external_references: 0,
             },
             imports: Vec::new(),
+            oop_relations: Vec::new(),
             syntax_errors_count: 0,
         }];
 
