@@ -7,8 +7,8 @@ use tarkik_language::{ImportInfo, LanguageAdapter, NodeCategory, SupportedLangua
 use tree_sitter::{Parser, Tree};
 
 use crate::cst_walker::{
-    class_or_struct_kind, extract_go_receiver_type, language_scope_delimiter,
-    trait_or_interface_kind, walk_cst_cursor, LanguageKindTable,
+    class_or_struct_kind, detect_declaration_flags, extract_go_receiver_type,
+    language_scope_delimiter, trait_or_interface_kind, walk_cst_cursor, LanguageKindTable,
 };
 use crate::declaration::ParsedDeclaration;
 use crate::error::{ParserError, ParserResult};
@@ -269,6 +269,8 @@ impl TarkikParser {
                         let is_async = self.adapter.is_async(&node, source);
                         let decorators = self.adapter.extract_decorators(&node, source);
                         let generics = self.adapter.extract_generics(&node, source);
+                        let flags =
+                            detect_declaration_flags(&node, name, source, self.adapter.language());
 
                         declarations.push(
                             ParsedDeclaration::new(
@@ -283,7 +285,8 @@ impl TarkikParser {
                             )
                             .with_async(is_async)
                             .with_decorators(decorators)
-                            .with_generics(generics),
+                            .with_generics(generics)
+                            .with_flags(flags),
                         );
                     }
                 }
@@ -301,6 +304,8 @@ impl TarkikParser {
                         let docstring = self.adapter.extract_doc_comment(&node, source);
                         let decorators = self.adapter.extract_decorators(&node, source);
                         let generics = self.adapter.extract_generics(&node, source);
+                        let flags =
+                            detect_declaration_flags(&node, name, source, self.adapter.language());
 
                         declarations.push(
                             ParsedDeclaration::new(
@@ -314,7 +319,8 @@ impl TarkikParser {
                                 docstring,
                             )
                             .with_decorators(decorators)
-                            .with_generics(generics),
+                            .with_generics(generics)
+                            .with_flags(flags),
                         );
 
                         next_scope = Some(qualified_name);
@@ -413,17 +419,22 @@ impl TarkikParser {
                         let span = node_to_span(&node);
                         let visibility = self.adapter.extract_visibility(&node, source);
                         let docstring = self.adapter.extract_doc_comment(&node, source);
+                        let flags =
+                            detect_declaration_flags(&node, name, source, self.adapter.language());
 
-                        declarations.push(ParsedDeclaration::new(
-                            SymbolKind::Constant,
-                            name,
-                            qualified_name,
-                            span,
-                            visibility,
-                            SmallVec::new(),
-                            None,
-                            docstring,
-                        ));
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                SymbolKind::Constant,
+                                name,
+                                qualified_name,
+                                span,
+                                visibility,
+                                SmallVec::new(),
+                                None,
+                                docstring,
+                            )
+                            .with_flags(flags),
+                        );
                     }
                 }
                 NodeCategory::Macro => {

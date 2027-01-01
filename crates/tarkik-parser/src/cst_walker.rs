@@ -11,7 +11,7 @@ use tarkik_core::SymbolKind;
 use tarkik_language::{ImportInfo, LanguageAdapter, SupportedLanguage};
 use tree_sitter::{Language, Node, Tree};
 
-use crate::declaration::ParsedDeclaration;
+use crate::declaration::{DeclarationFlags, ParsedDeclaration};
 use crate::error::{ParserError, ParserResult};
 use crate::span_utils::node_to_span;
 use crate::syntax_error::SyntaxError;
@@ -291,6 +291,69 @@ fn unwrap_react_component_fn<'a>(node: Node<'a>, source: &[u8], depth: usize) ->
     }
 }
 
+/// Detects zero-allocation [`DeclarationFlags`] directly from a declaration AST node.
+/// Shared across bundled and dynamically installed grammars.
+pub(crate) fn detect_declaration_flags(
+    node: &Node<'_>,
+    name: &str,
+    _source: &[u8],
+    language: SupportedLanguage,
+) -> DeclarationFlags {
+    let mut flags = DeclarationFlags::NONE;
+    let kind = node.kind();
+
+    if matches!(kind, "const_item" | "const_declaration" | "const_spec") {
+        flags = flags.union(DeclarationFlags::CONST);
+    }
+    if kind == "static_item" {
+        flags = flags.union(DeclarationFlags::STATIC);
+    }
+    if kind == "abstract_class_declaration" {
+        flags = flags.union(DeclarationFlags::ABSTRACT);
+    }
+    if matches!(
+        kind,
+        "generator_function_declaration" | "generator_function"
+    ) {
+        flags = flags.union(DeclarationFlags::GENERATOR);
+    }
+
+    match language {
+        SupportedLanguage::Python => {
+            if name == "__init__" {
+                flags = flags.union(DeclarationFlags::CONSTRUCTOR);
+            } else if name == "__del__" {
+                flags = flags.union(DeclarationFlags::DESTRUCTOR);
+            }
+        }
+        SupportedLanguage::JavaScript | SupportedLanguage::TypeScript | SupportedLanguage::Tsx => {
+            if name == "constructor" {
+                flags = flags.union(DeclarationFlags::CONSTRUCTOR);
+            }
+            for i in 0..node.child_count() {
+                if let Some(child) = node.child(i) {
+                    match child.kind() {
+                        "static" => flags = flags.union(DeclarationFlags::STATIC),
+                        "abstract" => flags = flags.union(DeclarationFlags::ABSTRACT),
+                        "override" | "override_modifier" => {
+                            flags = flags.union(DeclarationFlags::OVERRIDE);
+                        }
+                        "readonly" => flags = flags.union(DeclarationFlags::READONLY),
+                        "*" if kind == "method_definition" => {
+                            flags = flags.union(DeclarationFlags::GENERATOR);
+                        }
+                        "const" => flags = flags.union(DeclarationFlags::CONST),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    flags
+}
+
 /// Filters known upstream Tree-sitter 0.23 grammar false positives on valid JSX/CSS syntax
 /// without hiding real syntax errors (e.g. `} finaly {` or broken CSS declarations):
 ///
@@ -496,6 +559,7 @@ pub fn walk_cst_cursor(
                     let is_async = adapter.is_async(&node, source);
                     let decorators = adapter.extract_decorators(&node, source);
                     let generics = adapter.extract_generics(&node, source);
+                    let flags = detect_declaration_flags(&node, name, source, kind_table.language);
 
                     declarations.push(
                         ParsedDeclaration::new(
@@ -510,7 +574,8 @@ pub fn walk_cst_cursor(
                         )
                         .with_async(is_async)
                         .with_decorators(decorators)
-                        .with_generics(generics),
+                        .with_generics(generics)
+                        .with_flags(flags),
                     );
                 }
             }
@@ -530,6 +595,7 @@ pub fn walk_cst_cursor(
                     let docstring = adapter.extract_doc_comment(&node, source);
                     let decorators = adapter.extract_decorators(&node, source);
                     let generics = adapter.extract_generics(&node, source);
+                    let flags = detect_declaration_flags(&node, name, source, kind_table.language);
 
                     declarations.push(
                         ParsedDeclaration::new(
@@ -543,7 +609,8 @@ pub fn walk_cst_cursor(
                             docstring,
                         )
                         .with_decorators(decorators)
-                        .with_generics(generics),
+                        .with_generics(generics)
+                        .with_flags(flags),
                     );
 
                     scope_stack.push((depth, qualified_name));
@@ -664,16 +731,24 @@ pub fn walk_cst_cursor(
                             None => name.to_string(),
                         };
                         let visibility = go_visibility(name);
-                        declarations.push(ParsedDeclaration::new(
-                            symbol_kind,
-                            name,
-                            qualified_name,
-                            span,
-                            visibility,
-                            SmallVec::new(),
-                            None,
-                            docstring.clone(),
-                        ));
+                        let flags = if symbol_kind == SymbolKind::Constant {
+                            DeclarationFlags::CONST
+                        } else {
+                            DeclarationFlags::NONE
+                        };
+                        declarations.push(
+                            ParsedDeclaration::new(
+                                symbol_kind,
+                                name,
+                                qualified_name,
+                                span,
+                                visibility,
+                                SmallVec::new(),
+                                None,
+                                docstring.clone(),
+                            )
+                            .with_flags(flags),
+                        );
                     };
                     if let Some(fid) = name_field_id {
                         for name_node in node.children_by_field_id(fid, &mut spec_cursor) {
@@ -693,17 +768,21 @@ pub fn walk_cst_cursor(
                     let span = node_to_span(&node);
                     let visibility = adapter.extract_visibility(&node, source);
                     let docstring = adapter.extract_doc_comment(&node, source);
+                    let flags = detect_declaration_flags(&node, name, source, kind_table.language);
 
-                    declarations.push(ParsedDeclaration::new(
-                        SymbolKind::Constant,
-                        name,
-                        qualified_name,
-                        span,
-                        visibility,
-                        SmallVec::new(),
-                        None,
-                        docstring,
-                    ));
+                    declarations.push(
+                        ParsedDeclaration::new(
+                            SymbolKind::Constant,
+                            name,
+                            qualified_name,
+                            span,
+                            visibility,
+                            SmallVec::new(),
+                            None,
+                            docstring,
+                        )
+                        .with_flags(flags),
+                    );
                 }
             }
             KindTag::Macro => {
@@ -1104,7 +1183,7 @@ mod tests {
     use tarkik_core::{SymbolKind, Visibility};
     use tarkik_language::{LanguageRegistry, SupportedLanguage};
 
-    use crate::TarkikParser;
+    use crate::{DeclarationFlags, TarkikParser};
 
     fn parse_decls(
         lang: SupportedLanguage,
@@ -1526,5 +1605,102 @@ const notHoc = createThing(() => 1);
         assert_eq!(d2.kind, SymbolKind::Function);
         assert_eq!(d2.visibility, tarkik_core::Visibility::Public);
         assert!(d2.is_async);
+    }
+
+    #[test]
+    fn test_declaration_flags_populated_for_rust_and_python() {
+        let reg = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = crate::ParserPool::new(reg);
+
+        let rs = pool
+            .parse_source(
+                SupportedLanguage::Rust,
+                "pub const MAX: usize = 10;\npub static COUNT: usize = 0;\n",
+            )
+            .expect("parse rust");
+        let max_d = rs
+            .declarations
+            .iter()
+            .find(|d| d.name == "MAX")
+            .expect("MAX");
+        assert!(max_d.flags.contains(DeclarationFlags::CONST));
+        let cnt_d = rs
+            .declarations
+            .iter()
+            .find(|d| d.name == "COUNT")
+            .expect("COUNT");
+        assert!(cnt_d.flags.contains(DeclarationFlags::STATIC));
+
+        let py = pool
+            .parse_source(
+                SupportedLanguage::Python,
+                "class Box:\n    def __init__(self):\n        pass\n    def __del__(self):\n        pass\n",
+            )
+            .expect("parse python");
+        let init = py
+            .declarations
+            .iter()
+            .find(|d| d.name == "__init__")
+            .expect("__init__");
+        assert!(init.flags.contains(DeclarationFlags::CONSTRUCTOR));
+        let del = py
+            .declarations
+            .iter()
+            .find(|d| d.name == "__del__")
+            .expect("__del__");
+        assert!(del.flags.contains(DeclarationFlags::DESTRUCTOR));
+    }
+
+    #[cfg(feature = "bundled-extra-langs")]
+    #[test]
+    fn test_declaration_flags_populated_for_ts_js_and_go() {
+        let reg = Arc::new(tarkik_language::LanguageRegistry::new());
+        let pool = crate::ParserPool::new(reg);
+
+        let ts = pool
+            .parse_source(
+                SupportedLanguage::TypeScript,
+                r#"
+abstract class Base {
+    abstract run(): void;
+}
+class Child extends Base {
+    constructor() { super(); }
+    static create(): Child { return new Child(); }
+    override run(): void {}
+}
+export function* gen() { yield 1; }
+"#,
+            )
+            .expect("parse ts");
+        let find = |n: &str| {
+            ts.declarations
+                .iter()
+                .find(|d| d.name == n)
+                .unwrap_or_else(|| panic!("missing decl '{n}': {:?}", ts.declarations))
+        };
+        assert!(find("Base").flags.contains(DeclarationFlags::ABSTRACT));
+        assert!(find("constructor")
+            .flags
+            .contains(DeclarationFlags::CONSTRUCTOR));
+        assert!(find("create").flags.contains(DeclarationFlags::STATIC));
+        let child_run = ts
+            .declarations
+            .iter()
+            .find(|d| d.qualified_name == "Child.run")
+            .unwrap_or_else(|| panic!("missing Child.run: {:?}", ts.declarations));
+        assert!(child_run.flags.contains(DeclarationFlags::OVERRIDE));
+        // Note: TS `abstract_method_signature` is not yet indexed as a declaration node.
+        assert!(find("gen").flags.contains(DeclarationFlags::GENERATOR));
+
+        let go = pool
+            .parse_source(SupportedLanguage::Go, "package demo\nconst Limit = 5\n")
+            .expect("parse go");
+        let limit = go
+            .declarations
+            .iter()
+            .find(|d| d.name == "Limit")
+            .expect("Limit");
+        assert!(limit.flags.contains(DeclarationFlags::CONST));
     }
 }
