@@ -169,7 +169,7 @@ proptest = "1.5"
 scip = "0.10"
 
 # Distribution, Verification & Self-Update
-ureq = { version = "~3.2", default-features = false, features = ["native-tls"] }
+ureq = { version = "~3.6", default-features = false, features = ["native-tls"] }
 minisign-verify = "0.3"
 sha2 = "0.10"
 semver = "1"
