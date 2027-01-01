@@ -133,6 +133,7 @@ fn node_text<'a>(node: Node<'_>, source: &'a [u8]) -> &'a str {
     node.utf8_text(source).unwrap_or("").trim()
 }
 
+#[inline(never)]
 fn strip_generics_and_ptr(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('*').trim_start_matches('&');
     let no_gen = trimmed
@@ -193,6 +194,7 @@ fn find_or_push_type_methods<'a>(
     type_methods.last_mut().expect("just pushed")
 }
 
+#[inline(never)]
 fn infer_go_implicit_interfaces_from_entries(
     interfaces: &[GoInterfaceEntry],
     type_methods: &[GoTypeMethodEntry],
@@ -390,6 +392,7 @@ pub fn extract_oop_relations(
     out
 }
 
+#[inline(never)]
 fn collect_ts_heritage(
     source_type: &str,
     heritage: Node<'_>,
@@ -458,6 +461,7 @@ fn collect_ts_heritage(
     }
 }
 
+#[inline(never)]
 fn collect_go_embedded_fields(
     source_type: &str,
     struct_node: Node<'_>,
@@ -494,6 +498,7 @@ fn collect_go_embedded_fields(
     }
 }
 
+#[inline(never)]
 fn collect_go_interface_methods(
     interface_node: Node<'_>,
     source: &[u8],
@@ -514,6 +519,7 @@ fn collect_go_interface_methods(
     }
 }
 
+#[inline(never)]
 fn collect_go_method_receiver(
     method_node: Node<'_>,
     source: &[u8],

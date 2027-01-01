@@ -59,22 +59,23 @@ impl GraphBuilder {
         });
 
         // Stage 2: Ingest resolved references as directed GraphEdges
-        let mut seen_edges: HashSet<(SymbolId, SymbolId, RelationshipKind)> = HashSet::default();
-        for file_report in &summary.files {
-            Self::for_each_resolved_edge(
-                &file_report.revision,
-                &file_report.semantic.symbols,
-                &file_report.semantic.references,
-                |caller_id, target_id, edge| {
-                    seen_edges.insert((caller_id, target_id, edge.relationship));
-                    let _ = graph.add_edge(caller_id, target_id, edge);
-                },
-            );
-        }
-
-        // Stage 3: Ingest resolved OOP/trait/interface/embedding edges, deduplicating
-        // against both reference-emitted edges and earlier OOP edges.
         if let Some(interner) = interner {
+            let mut seen_edges: HashSet<(SymbolId, SymbolId, RelationshipKind)> =
+                HashSet::default();
+            for file_report in &summary.files {
+                Self::for_each_resolved_edge(
+                    &file_report.revision,
+                    &file_report.semantic.symbols,
+                    &file_report.semantic.references,
+                    |caller_id, target_id, edge| {
+                        seen_edges.insert((caller_id, target_id, edge.relationship));
+                        let _ = graph.add_edge(caller_id, target_id, edge);
+                    },
+                );
+            }
+
+            // Stage 3: Ingest resolved OOP/trait/interface/embedding edges, deduplicating
+            // against both reference-emitted edges and earlier OOP edges.
             for file_report in &summary.files {
                 Self::ingest_file_oop_relations_with_dedup(
                     &mut graph,
@@ -82,6 +83,17 @@ impl GraphBuilder {
                     symbol_table,
                     interner,
                     &mut seen_edges,
+                );
+            }
+        } else {
+            for file_report in &summary.files {
+                Self::for_each_resolved_edge(
+                    &file_report.revision,
+                    &file_report.semantic.symbols,
+                    &file_report.semantic.references,
+                    |caller_id, target_id, edge| {
+                        let _ = graph.add_edge(caller_id, target_id, edge);
+                    },
                 );
             }
         }
