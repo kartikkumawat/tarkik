@@ -171,11 +171,12 @@ fn find_or_push_interface<'a>(
     if let Some(pos) = interfaces.iter().position(|e| e.name == name) {
         return &mut interfaces[pos];
     }
+    let pos = interfaces.len();
     interfaces.push(GoInterfaceEntry {
         name: name.to_string(),
         methods: Vec::new(),
     });
-    interfaces.last_mut().expect("just pushed")
+    &mut interfaces[pos]
 }
 
 fn find_or_push_type_methods<'a>(
@@ -185,13 +186,34 @@ fn find_or_push_type_methods<'a>(
     if let Some(pos) = type_methods.iter().position(|e| e.name == name) {
         return &mut type_methods[pos];
     }
+    let pos = type_methods.len();
     type_methods.push(GoTypeMethodEntry {
         name: name.to_string(),
         value_methods: Vec::new(),
         pointer_methods: Vec::new(),
         declaration_line: 0,
     });
-    type_methods.last_mut().expect("just pushed")
+    &mut type_methods[pos]
+}
+
+#[inline(never)]
+fn push_oop_rel(
+    out: &mut Vec<OopRelation>,
+    source_type: &str,
+    target_type: &str,
+    kind: OopRelationKind,
+    line: usize,
+    confidence: Confidence,
+    receiver_is_pointer: bool,
+) {
+    out.push(OopRelation {
+        source_type: source_type.to_string(),
+        target_type: target_type.to_string(),
+        kind,
+        line,
+        confidence,
+        receiver_is_pointer,
+    });
 }
 
 #[inline(never)]
@@ -228,14 +250,15 @@ fn infer_go_implicit_interfaces_from_entries(
                     && r.kind == OopRelationKind::Implements
             });
             if !already_present {
-                out.push(OopRelation {
-                    source_type: method_set.name.clone(),
-                    target_type: iface.name.clone(),
-                    kind: OopRelationKind::Implements,
-                    line: method_set.declaration_line,
-                    confidence: Confidence::Inferred,
+                push_oop_rel(
+                    out,
+                    &method_set.name,
+                    &iface.name,
+                    OopRelationKind::Implements,
+                    method_set.declaration_line,
+                    Confidence::Inferred,
                     receiver_is_pointer,
-                });
+                );
             }
         }
     }
