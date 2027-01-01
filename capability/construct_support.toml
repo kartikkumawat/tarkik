@@ -300,13 +300,13 @@ test_ids = []
 limitations = ["Non-terminating loop heuristic not yet implemented (PR 4)"]
 
 [[construct_support]]
-construct = "loop.async_generator"
+construct = "loop.async_iteration"
 language = "javascript"
 implementation = "supported"
 verification = "unit_verified"
 test_ids = ["cfg::tests::extra_langs::test_ecmascript_try_catch_finally_throw_and_for_await_cfg"]
 last_verified_commit = "5c1e43a"
-limitations = ["for-await-of emits AsyncBoundary/AsyncSuspend and yield emits BasicBlock call in CFG"]
+limitations = ["for-await-of emits AsyncBoundary/AsyncSuspend in CFG"]
 
 # --- 4. Functions & Methods ---
 [[construct_support]]
