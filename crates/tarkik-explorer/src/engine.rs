@@ -3219,6 +3219,7 @@ impl ExplorerEngine {
                         external_references: 0,
                     },
                     imports: Default::default(),
+                    oop_relations: Vec::new(),
                     syntax_errors_count: f.syntax_errors_count,
                 });
             }
