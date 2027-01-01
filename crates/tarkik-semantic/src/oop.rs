@@ -278,133 +278,141 @@ pub fn extract_oop_relations(
     let mut out = Vec::new();
     let mut go_interfaces: Vec<GoInterfaceEntry> = Vec::new();
     let mut go_type_methods: Vec<GoTypeMethodEntry> = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        let kind = node.kind();
-        let line = node.start_position().row + 1;
+    let mut cursor = root.walk();
+    let mut descend = true;
+    loop {
+        if descend {
+            let node = cursor.node();
+            let kind = node.kind();
+            let line = node.start_position().row + 1;
 
-        match lang {
-            SupportedLanguage::Rust if kind == "impl_item" => {
-                if let (Some(trait_node), Some(type_node)) = (
-                    node.child_by_field_name("trait"),
-                    node.child_by_field_name("type"),
-                ) {
-                    let src = strip_generics_and_ptr(node_text(type_node, source));
-                    let tgt = strip_generics_and_ptr(node_text(trait_node, source));
-                    if !src.is_empty() && !tgt.is_empty() {
-                        out.push(OopRelation {
-                            source_type: src,
-                            target_type: tgt,
-                            kind: OopRelationKind::Implements,
-                            line,
-                            confidence: Confidence::Confirmed,
-                            receiver_is_pointer: false,
-                        });
-                    }
-                }
-            }
-            SupportedLanguage::Python if kind == "class_definition" => {
-                let Some(name_node) = node.child_by_field_name("name") else {
-                    continue;
-                };
-                let src = node_text(name_node, source).to_string();
-                if let Some(superclasses) = node.child_by_field_name("superclasses") {
-                    for i in 0..superclasses.named_child_count() {
-                        if let Some(arg) = superclasses.named_child(i) {
-                            if arg.kind() == "keyword_argument" {
-                                continue;
-                            }
-                            let tgt = strip_generics_and_ptr(node_text(arg, source));
-                            if !src.is_empty() && !tgt.is_empty() {
-                                out.push(OopRelation {
-                                    source_type: src.clone(),
-                                    target_type: tgt,
-                                    kind: OopRelationKind::Extends,
-                                    line,
-                                    confidence: Confidence::Confirmed,
-                                    receiver_is_pointer: false,
-                                });
-                            }
+            match lang {
+                SupportedLanguage::Rust if kind == "impl_item" => {
+                    if let (Some(trait_node), Some(type_node)) = (
+                        node.child_by_field_name("trait"),
+                        node.child_by_field_name("type"),
+                    ) {
+                        let src = strip_generics_and_ptr(node_text(type_node, source));
+                        let tgt = strip_generics_and_ptr(node_text(trait_node, source));
+                        if !src.is_empty() && !tgt.is_empty() {
+                            push_oop_rel(
+                                &mut out,
+                                &src,
+                                &tgt,
+                                OopRelationKind::Implements,
+                                line,
+                                Confidence::Confirmed,
+                                false,
+                            );
                         }
                     }
                 }
-            }
-            SupportedLanguage::JavaScript
-            | SupportedLanguage::TypeScript
-            | SupportedLanguage::Tsx
-                if matches!(kind, "class_declaration" | "abstract_class_declaration") =>
-            {
-                let Some(name_node) = node.child_by_field_name("name") else {
-                    continue;
-                };
-                let src = node_text(name_node, source).to_string();
-                for i in 0..node.named_child_count() {
-                    if let Some(child) = node.named_child(i) {
-                        if child.kind() == "class_heritage" {
-                            collect_ts_heritage(&src, child, source, line, &mut out);
-                        }
-                    }
-                }
-            }
-            SupportedLanguage::TypeScript | SupportedLanguage::Tsx
-                if kind == "interface_declaration" =>
-            {
-                let Some(name_node) = node.child_by_field_name("name") else {
-                    continue;
-                };
-                let src = node_text(name_node, source).to_string();
-                for i in 0..node.named_child_count() {
-                    if let Some(child) = node.named_child(i) {
-                        if child.kind() == "extends_type_clause" {
-                            for j in 0..child.named_child_count() {
-                                if let Some(t) = child.named_child(j) {
-                                    let tgt = strip_generics_and_ptr(node_text(t, source));
-                                    if !src.is_empty() && !tgt.is_empty() {
-                                        out.push(OopRelation {
-                                            source_type: src.clone(),
-                                            target_type: tgt,
-                                            kind: OopRelationKind::Extends,
+                SupportedLanguage::Python if kind == "class_definition" => {
+                    if let Some(name_node) = node.child_by_field_name("name") {
+                        let src = node_text(name_node, source);
+                        if !src.is_empty() {
+                            if let Some(superclasses) = node.child_by_field_name("superclasses") {
+                                let mut sc_cursor = superclasses.walk();
+                                for arg in superclasses.named_children(&mut sc_cursor) {
+                                    if arg.kind() == "keyword_argument" {
+                                        continue;
+                                    }
+                                    let tgt = strip_generics_and_ptr(node_text(arg, source));
+                                    if !tgt.is_empty() {
+                                        push_oop_rel(
+                                            &mut out,
+                                            src,
+                                            &tgt,
+                                            OopRelationKind::Extends,
                                             line,
-                                            confidence: Confidence::Confirmed,
-                                            receiver_is_pointer: false,
-                                        });
+                                            Confidence::Confirmed,
+                                            false,
+                                        );
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            SupportedLanguage::Go if kind == "type_spec" => {
-                let (Some(name_node), Some(type_node)) = (
-                    node.child_by_field_name("name"),
-                    node.child_by_field_name("type"),
-                ) else {
-                    continue;
-                };
-                let src = node_text(name_node, source).to_string();
-                if src.is_empty() {
-                    continue;
+                SupportedLanguage::JavaScript
+                | SupportedLanguage::TypeScript
+                | SupportedLanguage::Tsx
+                    if matches!(kind, "class_declaration" | "abstract_class_declaration") =>
+                {
+                    if let Some(name_node) = node.child_by_field_name("name") {
+                        let src = node_text(name_node, source);
+                        let mut c_cursor = node.walk();
+                        for child in node.named_children(&mut c_cursor) {
+                            if child.kind() == "class_heritage" {
+                                collect_ts_heritage(src, child, source, line, &mut out);
+                            }
+                        }
+                    }
                 }
-                if type_node.kind() == "struct_type" {
-                    let entry = find_or_push_type_methods(&mut go_type_methods, &src);
-                    entry.declaration_line = line;
-                    collect_go_embedded_fields(&src, type_node, source, &mut out);
-                } else if type_node.kind() == "interface_type" {
-                    let entry = find_or_push_interface(&mut go_interfaces, &src);
-                    collect_go_interface_methods(type_node, source, &mut entry.methods);
+                SupportedLanguage::TypeScript | SupportedLanguage::Tsx
+                    if kind == "interface_declaration" =>
+                {
+                    if let Some(name_node) = node.child_by_field_name("name") {
+                        let src = node_text(name_node, source);
+                        if !src.is_empty() {
+                            let mut c_cursor = node.walk();
+                            for child in node.named_children(&mut c_cursor) {
+                                if child.kind() == "extends_type_clause" {
+                                    let mut e_cursor = child.walk();
+                                    for t in child.named_children(&mut e_cursor) {
+                                        let tgt = strip_generics_and_ptr(node_text(t, source));
+                                        if !tgt.is_empty() {
+                                            push_oop_rel(
+                                                &mut out,
+                                                src,
+                                                &tgt,
+                                                OopRelationKind::Extends,
+                                                line,
+                                                Confidence::Confirmed,
+                                                false,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                SupportedLanguage::Go if kind == "type_spec" => {
+                    if let (Some(name_node), Some(type_node)) = (
+                        node.child_by_field_name("name"),
+                        node.child_by_field_name("type"),
+                    ) {
+                        let src = node_text(name_node, source);
+                        if !src.is_empty() {
+                            if type_node.kind() == "struct_type" {
+                                let entry = find_or_push_type_methods(&mut go_type_methods, src);
+                                entry.declaration_line = line;
+                                collect_go_embedded_fields(src, type_node, source, &mut out);
+                            } else if type_node.kind() == "interface_type" {
+                                let entry = find_or_push_interface(&mut go_interfaces, src);
+                                collect_go_interface_methods(type_node, source, &mut entry.methods);
+                            }
+                        }
+                    }
+                }
+                SupportedLanguage::Go if kind == "method_declaration" => {
+                    collect_go_method_receiver(node, source, line, &mut go_type_methods);
+                }
+                _ => {}
             }
-            SupportedLanguage::Go if kind == "method_declaration" => {
-                collect_go_method_receiver(node, source, line, &mut go_type_methods);
+
+            if cursor.goto_first_child() {
+                continue;
             }
-            _ => {}
         }
 
-        for i in (0..node.child_count()).rev() {
-            if let Some(child) = node.child(i) {
-                stack.push(child);
-            }
+        if cursor.goto_next_sibling() {
+            descend = true;
+        } else if cursor.goto_parent() {
+            descend = false;
+        } else {
+            break;
         }
     }
 
