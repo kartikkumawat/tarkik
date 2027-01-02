@@ -453,6 +453,28 @@ impl TarkikParser {
                         ));
                     }
                 }
+                NodeCategory::Namespace => {
+                    if let Some(name) = self.adapter.extract_name(&node, source) {
+                        let qualified_name: Arc<str> = match frame.scope.as_deref() {
+                            Some(scope) => format!("{scope}{delimiter}{name}").into(),
+                            None => Arc::from(name),
+                        };
+                        let span = node_to_span(&node);
+                        let visibility = self.adapter.extract_visibility(&node, source);
+                        let docstring = self.adapter.extract_doc_comment(&node, source);
+                        declarations.push(ParsedDeclaration::new(
+                            SymbolKind::Module,
+                            name,
+                            &*qualified_name,
+                            span,
+                            visibility,
+                            SmallVec::new(),
+                            None,
+                            docstring,
+                        ));
+                        next_scope = Some(qualified_name);
+                    }
+                }
                 NodeCategory::ImplBlock => {
                     if let Some(impl_target) = self.adapter.extract_name(&node, source) {
                         next_scope = Some(Arc::from(impl_target));

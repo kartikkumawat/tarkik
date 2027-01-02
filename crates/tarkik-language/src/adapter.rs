@@ -28,6 +28,8 @@ pub enum NodeCategory {
     ConstOrStatic,
     /// Macro definition or macro invocation.
     Macro,
+    /// Namespace or internal module declaration (e.g. TypeScript `namespace Foo`).
+    Namespace,
     /// Import or use statement.
     Import,
     /// Comment or documentation comment.

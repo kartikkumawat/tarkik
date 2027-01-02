@@ -38,6 +38,8 @@ pub enum KindTag {
     ConstOrStatic,
     /// Macro definition.
     Macro,
+    /// Namespace or internal module declaration (e.g. TypeScript `namespace Foo`).
+    Namespace,
     /// Import or `use` statement.
     Import,
     /// Comment or documentation comment.
@@ -153,6 +155,7 @@ impl LanguageKindTable {
                 ("interface_declaration", KindTag::TraitOrInterface),
                 ("enum_declaration", KindTag::Enum),
                 ("type_alias_declaration", KindTag::TypeAlias),
+                ("internal_module", KindTag::Namespace),
                 ("import_statement", KindTag::Import),
                 ("comment", KindTag::Comment),
                 ("html_comment", KindTag::Comment),
@@ -803,6 +806,28 @@ pub fn walk_cst_cursor(
                         None,
                         None,
                     ));
+                }
+            }
+            KindTag::Namespace => {
+                if let Some(name) = extract_name_fast(&node, tag, source, &kind_table.fields) {
+                    let qualified_name: Arc<str> = match current_scope {
+                        Some(scope) => format!("{scope}{delimiter}{name}").into(),
+                        None => Arc::from(name),
+                    };
+                    let span = node_to_span(&node);
+                    let visibility = adapter.extract_visibility(&node, source);
+                    let docstring = adapter.extract_doc_comment(&node, source);
+                    declarations.push(ParsedDeclaration::new(
+                        SymbolKind::Module,
+                        name,
+                        &*qualified_name,
+                        span,
+                        visibility,
+                        SmallVec::new(),
+                        None,
+                        docstring,
+                    ));
+                    scope_stack.push((depth, qualified_name));
                 }
             }
             KindTag::ImplBlock => {

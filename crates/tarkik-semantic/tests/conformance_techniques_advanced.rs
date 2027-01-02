@@ -656,6 +656,7 @@ export const PALETTE = {
         "Status",
         "BitMask",
         "MergeMe",
+        "Geometry",
         "Point",
         "origin",
         "isCircle",
@@ -668,9 +669,16 @@ export const PALETTE = {
             "missing TS declaration `{name}`"
         );
     }
-    // Note: `namespace Geometry` (`internal_module`) parses cleanly and its inner
-    // members (`Point`, `origin`) are extracted, though `NodeCategory` does not yet
-    // have a dedicated `Namespace` variant.
+    assert!(a
+        .parsed
+        .declarations
+        .iter()
+        .any(|d| d.qualified_name == "Geometry.Point"));
+    assert!(a
+        .parsed
+        .declarations
+        .iter()
+        .any(|d| d.qualified_name == "Geometry.origin"));
 
     assert!(a.cfgs.iter().any(|c| c.key.fn_name == "assertNonNull"));
     assert!(a.dfgs.iter().any(|d| d.key.fn_name == "isCircle"));

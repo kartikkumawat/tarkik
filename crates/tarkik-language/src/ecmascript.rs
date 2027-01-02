@@ -95,6 +95,7 @@ impl LanguageAdapter for EcmaScriptAdapter {
             "interface_declaration" => NodeCategory::TraitOrInterface,
             "enum_declaration" => NodeCategory::Enum,
             "type_alias_declaration" => NodeCategory::TypeAlias,
+            "internal_module" => NodeCategory::Namespace,
             "import_statement" => NodeCategory::Import,
             "comment" | "html_comment" => NodeCategory::Comment,
             _ => NodeCategory::Other,
@@ -111,7 +112,8 @@ impl LanguageAdapter for EcmaScriptAdapter {
             | "abstract_class_declaration"
             | "interface_declaration"
             | "enum_declaration"
-            | "type_alias_declaration" => node
+            | "type_alias_declaration"
+            | "internal_module" => node
                 .child_by_field_name("name")
                 .and_then(|n| Self::text(&n, source)),
             _ => None,
