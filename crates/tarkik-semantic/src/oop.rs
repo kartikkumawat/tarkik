@@ -136,11 +136,8 @@ fn node_text<'a>(node: Node<'_>, source: &'a [u8]) -> &'a str {
 #[inline(never)]
 fn strip_generics_and_ptr(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('*').trim_start_matches('&');
-    let no_gen = trimmed
-        .split_once('<')
-        .map_or(trimmed, |(left, _)| left)
-        .split_once('[')
-        .map_or(trimmed, |(left, _)| left);
+    let no_angle = trimmed.split_once('<').map_or(trimmed, |(left, _)| left);
+    let no_gen = no_angle.split_once('[').map_or(no_angle, |(left, _)| left);
     no_gen.trim().to_string()
 }
 
