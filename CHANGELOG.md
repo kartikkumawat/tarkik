@@ -5,6 +5,15 @@ All notable changes to **Tarkik Engine** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **P0 — Complete Programming Language Intelligence (`#30`):**
+  - **PR #31 (`P0.2`):** Canonical construct catalogue (`capability/constructs.toml`, `capability/construct_support.toml`) and verification policy docs.
+  - **PR #38 (consolidated `#32–#38`):** Multi-language `oop.rs`, `taint.rs`, `DeclarationFlags`, `ScopeKind::{Namespace, Package, Closure}`, `for await` CFG support, `SEC-01..09` rules, and the test-only `conformance_harness.rs` with CI Markdown/JSON artifact uploads.
+  - **PR #39:** Split loop taxonomy (`loop.while`, `loop.do_while`, `loop.async_iteration`, `loop.generator_iteration`), unified `LOOP-*` test IDs, and mandatory `[[required_test_suites]]` enforcement.
+  - **PR #40 (`P0.3/P0.5`):** Shared zero-allocation `detect_declaration_flags()` across `cst_walker.rs` and legacy `parser.rs` (parity verified) plus Go `const_spec` flag wiring.
+  - **PR #42 (`P0.5`):** Go implicit interface inference with strict value- vs. pointer-receiver method sets, `ProcessedFileReport::oop_relations` wired into both full and incremental ingestion pipelines, and `GraphEdge::source_line` resolution into `SoaCsrGraph`.
+  - **PR #43 (`P0.6`):** Lazy interprocedural and cross-file DFG (`tarkik-semantic/src/interproc_dfg.rs`) with `param_to_return` summaries, cross-file import/alias resolution, local shadowing guards, cycle-safe taint propagation, and six-language conformance suite (`conformance_interproc_dfg.rs`).
+  - **PR #44 (`P0.7`):** Lazy AST/DFG-backed taint security rules (`tarkik-analyzer/src/taint_security.rs`) connecting `SEC-01`, `SEC-02a`, `SEC-02b`, `SEC-05`, `SEC-06`, and `SEC-08` with automatic sanitizer barriers and six-language positive/negative/cross-file matrix (`taint_security_matrix.rs`).
+  - **PR #45 (`P0.8`):** TypeScript `abstract_method_signature` indexing (`NodeCategory::Method` + `DeclarationFlags::ABSTRACT`) and executable construct/grammar-node-inventory suite (`conformance_p08_constructs.rs`).
 - **P2 — Framework & Config Intelligence:**
   - Lightweight Vite / Rolldown entry discovery (`vite.config.*` `input:` / `entry:`, gated on `"vite"` in `package.json`, no Node.js required).
   - Static `import("./...")` & `React.lazy(() => import("./..."))` reachability edges in `dead_code.rs`.
@@ -15,6 +24,11 @@ All notable changes to **Tarkik Engine** are documented in this file.
 - `ROADMAP.md`, `FAQ.md`, `MAINTAINERS.md`, and `docs/i18n/LOCALIZATION.md`.
 - Full-parity multilingual READMEs in `docs/i18n/` (`zh-CN`, `es`, `hi`, `ar`, `pt-BR`, `fr`, `ja`) alongside English `README.md`, with Discussions badge and unified switcher.
 - `.github/PULL_REQUEST_TEMPLATE/` category templates (`bug_fix.md`, `feature.md`, `language_support.md`).
+
+### Fixed
+- **PR #42:** Replaced `O(N²)` `node.child(i)` reverse loop in `extract_oop_relations()` with strictly `O(N)` zero-allocation `tree_sitter::TreeCursor` traversal (fixing 20–60 min hangs on 11.5 MiB / 1.15M-comment ASTs; `chi` dropped from `24m2s` → `15s`).
+- **PR #42:** Optimized the thin `tarkik-cli` frontend for size (`[profile.release.package.tarkik-cli] opt-level = "s"`), keeping all core engine crates at `opt-level = 3` and bringing stripped Linux `target/release/tarkik` to `~10.03 MB` (**~450+ KiB under** the 10 MiB cap).
+- **PR #38:** Fixed Rust/Python loop back-edges in `cfg.rs` emitting `Sequential` instead of `CfgEdgeKind::LoopBack`.
 
 ### CI & Release Automation
 - `.github/workflows/release.yml`: Added `discussions: write` and `discussion_category_name: "Announcements"` so every release automatically posts its notes to GitHub Discussions → Announcements.
