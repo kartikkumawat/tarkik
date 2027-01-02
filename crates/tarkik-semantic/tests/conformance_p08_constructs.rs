@@ -254,6 +254,7 @@ export abstract class Service {
                 | NodeCategory::TypeAlias
                 | NodeCategory::ConstOrStatic
                 | NodeCategory::Macro
+                | NodeCategory::Namespace
                 | NodeCategory::ImplBlock => "declaration",
                 NodeCategory::Import => "import",
                 NodeCategory::Comment => "comment",
