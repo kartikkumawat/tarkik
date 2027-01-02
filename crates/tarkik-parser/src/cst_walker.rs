@@ -147,6 +147,7 @@ impl LanguageKindTable {
                 ("function_declaration", KindTag::Function),
                 ("generator_function_declaration", KindTag::Function),
                 ("method_definition", KindTag::Function),
+                ("abstract_method_signature", KindTag::Function),
                 ("class_declaration", KindTag::ClassOrStruct),
                 ("abstract_class_declaration", KindTag::ClassOrStruct),
                 ("interface_declaration", KindTag::TraitOrInterface),
@@ -308,7 +309,10 @@ pub(crate) fn detect_declaration_flags(
     if kind == "static_item" {
         flags = flags.union(DeclarationFlags::STATIC);
     }
-    if kind == "abstract_class_declaration" {
+    if matches!(
+        kind,
+        "abstract_class_declaration" | "abstract_method_signature"
+    ) {
         flags = flags.union(DeclarationFlags::ABSTRACT);
     }
     if matches!(
@@ -1690,7 +1694,12 @@ export function* gen() { yield 1; }
             .find(|d| d.qualified_name == "Child.run")
             .unwrap_or_else(|| panic!("missing Child.run: {:?}", ts.declarations));
         assert!(child_run.flags.contains(DeclarationFlags::OVERRIDE));
-        // Note: TS `abstract_method_signature` is not yet indexed as a declaration node.
+        let base_run = ts
+            .declarations
+            .iter()
+            .find(|d| d.qualified_name == "Base.run")
+            .unwrap_or_else(|| panic!("missing Base.run: {:?}", ts.declarations));
+        assert!(base_run.flags.contains(DeclarationFlags::ABSTRACT));
         assert!(find("gen").flags.contains(DeclarationFlags::GENERATOR));
 
         let go = pool
