@@ -90,7 +90,7 @@ impl LanguageAdapter for EcmaScriptAdapter {
     fn node_category(&self, node_kind: &str) -> NodeCategory {
         match node_kind {
             "function_declaration" | "generator_function_declaration" => NodeCategory::Function,
-            "method_definition" => NodeCategory::Method,
+            "method_definition" | "abstract_method_signature" => NodeCategory::Method,
             "class_declaration" | "abstract_class_declaration" => NodeCategory::ClassOrStruct,
             "interface_declaration" => NodeCategory::TraitOrInterface,
             "enum_declaration" => NodeCategory::Enum,
@@ -106,6 +106,7 @@ impl LanguageAdapter for EcmaScriptAdapter {
             "function_declaration"
             | "generator_function_declaration"
             | "method_definition"
+            | "abstract_method_signature"
             | "class_declaration"
             | "abstract_class_declaration"
             | "interface_declaration"
@@ -258,7 +259,10 @@ impl LanguageAdapter for EcmaScriptAdapter {
         {
             return Visibility::Public;
         }
-        if node.kind() == "method_definition" {
+        if matches!(
+            node.kind(),
+            "method_definition" | "abstract_method_signature"
+        ) {
             // Class methods in JS/TS are public unless prefixed (`#name`) or `private`/`protected`.
             if self
                 .extract_name(node, source)
