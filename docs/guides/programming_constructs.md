@@ -5,6 +5,14 @@
 
 Tracking issue: [#30](https://github.com/kartikkumawat/tarkik/issues/30)
 
+> **Recent P0 Executable Verification Suites (PRs #38–#45):**
+> - **OOP & Go Implicit Interfaces (#42):** `tarkik-semantic::oop` (strict value vs. pointer receiver method sets, real 1-based declaration lines, `ProcessedFileReport::oop_relations`, `GraphEdge::source_line` into `SoaCsrGraph`).
+> - **Interprocedural & Cross-File DFG (#43):** `crates/tarkik-semantic/tests/conformance_interproc_dfg.rs` (Rust, Python, JS, TS, TSX, Go — cross-file propagation, shadowing guard, mutual recursion termination, sanitizer barriers).
+> - **Taint-Backed Security Rules (#44):** `crates/tarkik-analyzer/tests/taint_security_matrix.rs` (`SEC-01`, `SEC-02a`, `SEC-02b`, `SEC-05`, `SEC-06`, `SEC-08` across all 6 executable languages).
+> - **Remaining Constructs & Grammar Inventory (#45):** `crates/tarkik-semantic/tests/conformance_p08_constructs.rs` (`ScopeKind::{Package, Namespace, Closure}`, destructuring, Rust ownership/borrowing basics, TS `abstract_method_signature`, per-node grammar mapping inventory across all 8 bundled grammars).
+>
+> *Note: Matrix cells below reflect the conservative TOML baseline until promoted individually with per-case `manifest.toml` evidence.*
+
 | Construct | Domain | rust | python | javascript | typescript | tsx | go | css | html |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `decl.variables` | declarations | untracked (not_tested) | untracked (not_tested) | untracked (not_tested) | untracked (not_tested) | untracked (not_tested) | untracked (not_tested) | not_applicable | not_applicable |
