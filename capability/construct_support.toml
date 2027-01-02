@@ -46,10 +46,11 @@ limitations = []
 [[construct_support]]
 construct = "decl.parameters_defaults"
 language = "tsx"
-implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Needs dedicated TSX default-parameter construct fixture (PR 2)"]
+implementation = "supported"
+verification = "unit_verified"
+test_ids = ["conformance_techniques_advanced::adv_tsx_default_parameters_compound_generic_and_react_patterns"]
+last_verified_commit = "e01d7c1"
+limitations = []
 
 [[construct_support]]
 construct = "decl.parameters_defaults"
