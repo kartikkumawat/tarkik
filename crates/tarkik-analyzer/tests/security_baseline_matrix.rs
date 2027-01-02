@@ -203,3 +203,93 @@ fn sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative() {
         .iter()
         .all(|f| f.rule_id != "SEC-09"));
 }
+
+#[test]
+fn sec_02a_02b_03_04_rust_positive_and_negative() {
+    // SEC-02a Command injection
+    let cmd_pos = r#"
+use std::process::Command;
+fn run(cmd: &str) {
+    Command::new("sh").arg("-c").arg(cmd);
+}
+"#;
+    let cmd_neg = r#"
+use std::process::Command;
+fn run(arg: &str) {
+    Command::new("ls").arg(arg);
+}
+"#;
+    assert!(scan_security_rules("src/exec.rs", cmd_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-02a"));
+    assert!(scan_security_rules("src/exec.rs", cmd_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-02a"));
+
+    // SEC-02b Path traversal (dynamic join vs literal join)
+    let path_pos = r#"
+use std::path::Path;
+fn load(base: &Path, user_file: &str) {
+    let _p = base.join(user_file);
+}
+"#;
+    let path_neg = r#"
+use std::path::Path;
+fn load(base: &Path) {
+    let _p = base.join("config.toml");
+}
+"#;
+    assert!(scan_security_rules("src/files.rs", path_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-02b"));
+    assert!(scan_security_rules("src/files.rs", path_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-02b"));
+
+    // SEC-03 Hardcoded secrets (skipped in #[cfg(test)])
+    let secret_pos = r#"const API_KEY: &str = "sk-1234567890abcdefghijklmnop";"#;
+    let secret_neg = r#"fn key() -> String { std::env::var("API_KEY").unwrap() }"#;
+    let secret_in_test = r#"
+#[cfg(test)]
+mod tests {
+    const API_KEY: &str = "sk-1234567890abcdefghijklmnop";
+}
+"#;
+    assert!(scan_security_rules("src/config.rs", secret_pos)
+        .iter()
+        .any(|f| f.rule_id == "SEC-03"));
+    assert!(scan_security_rules("src/config.rs", secret_neg)
+        .iter()
+        .all(|f| f.rule_id != "SEC-03"));
+    assert!(scan_security_rules("src/config.rs", secret_in_test)
+        .iter()
+        .all(|f| f.rule_id != "SEC-03"));
+
+    // SEC-04 Missing auth guard with sibling auth + /health allowlist
+    let routes_src = r#"
+#[get("/health")]
+async fn health() -> &'static str {
+    "ok"
+}
+
+#[get("/admin/users")]
+async fn list_users(auth: RequireAuth) -> &'static str {
+    "users"
+}
+
+#[get("/admin/export")]
+async fn export_data() -> &'static str {
+    "export"
+}
+"#;
+    let sec04: Vec<_> = scan_security_rules("src/routes.rs", routes_src)
+        .into_iter()
+        .filter(|f| f.rule_id == "SEC-04")
+        .collect();
+    assert_eq!(
+        sec04.len(),
+        1,
+        "expected only /admin/export flagged, got {sec04:?}"
+    );
+    assert!(sec04[0].line >= 12);
+}

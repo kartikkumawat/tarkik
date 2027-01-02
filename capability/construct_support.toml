@@ -598,9 +598,10 @@ limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-
 construct = "sec.command_injection"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-02a exists; AST+DFG verification pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02a_02b_03_04_rust_positive_and_negative"]
+last_verified_commit = "cbad831"
+limitations = ["Line-based SEC-02a verified on Rust; AST+DFG taint expansion pending"]
 
 [[construct_support]]
 construct = "sec.command_injection"
@@ -615,9 +616,10 @@ limitations = ["Line-based SEC-02a and lazy DFG taint analysis verified on Pytho
 construct = "sec.path_traversal"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-02b exists; Rust fixture & AST+DFG verification pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02a_02b_03_04_rust_positive_and_negative"]
+last_verified_commit = "cbad831"
+limitations = ["Line-based SEC-02b verified on Rust; AST+DFG taint expansion pending"]
 
 [[construct_support]]
 construct = "sec.path_traversal"
@@ -632,9 +634,10 @@ limitations = ["Line-based SEC-02b verified on Python; AST+DFG taint pending (PR
 construct = "sec.hardcoded_secrets"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-03 exists; cross-language expansion pending (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02a_02b_03_04_rust_positive_and_negative"]
+last_verified_commit = "cbad831"
+limitations = ["Line-based SEC-03 verified on Rust incl. #[cfg(test)] skip; cross-language expansion pending"]
 
 [[construct_support]]
 construct = "sec.hardcoded_secrets"
@@ -649,9 +652,10 @@ limitations = ["Line-based SEC-03 verified on Python incl. test-file skip; cross
 construct = "sec.missing_auth_guard"
 language = "rust"
 implementation = "partial"
-verification = "not_tested"
-test_ids = []
-limitations = ["Line-based SEC-04 exists; integrate details.rs route/middleware extraction (PR 7)"]
+verification = "unit_verified"
+test_ids = ["security_baseline_matrix::sec_02a_02b_03_04_rust_positive_and_negative"]
+last_verified_commit = "cbad831"
+limitations = ["Line-based SEC-04 verified on Rust incl. /health allowlist; integrate details.rs route/middleware extraction"]
 
 [[construct_support]]
 construct = "sec.missing_auth_guard"
