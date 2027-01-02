@@ -90,18 +90,20 @@ limitations = ["Object/array destructuring bindings tracked in DFG; nested rest/
 [[construct_support]]
 construct = "decl.destructuring"
 language = "typescript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Object/array destructuring not yet indexed as individual declarations"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_p08_constructs::p08_js_ts_destructuring_and_grammar_node_inventory"]
+last_verified_commit = "55ec6e3"
+limitations = ["Object/array destructuring bindings tracked in DFG; nested rest/default symbol indexing still pending"]
 
 [[construct_support]]
 construct = "decl.destructuring"
 language = "tsx"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Props destructuring not yet indexed as individual declarations"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_p08_constructs::p08_js_ts_destructuring_and_grammar_node_inventory"]
+last_verified_commit = "55ec6e3"
+limitations = ["Props destructuring bindings tracked in DFG; inline parameter-pattern symbol indexing still pending"]
 
 [[construct_support]]
 construct = "decl.unused_uninitialized"
