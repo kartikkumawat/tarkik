@@ -6,14 +6,10 @@
 //! - Rust ownership, borrowing, and mutable bindings in DFG
 //! - Per-node grammar mapping inventory across every active bundled grammar
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use tarkik_core::{FileId, Position, Span, StringInterner};
-use tarkik_language::{LanguageRegistry, NodeCategory, SupportedLanguage};
+use tarkik_core::{Position, Span, StringInterner};
+use tarkik_language::{LanguageRegistry, SupportedLanguage};
 use tarkik_parser::dfg::{extract_function_dfgs_with_language, DfgBindingKind};
-use tarkik_parser::ParserPool;
-use tarkik_semantic::{ScopeKind, ScopeTree, SemanticAnalyzer, SymbolTable};
+use tarkik_semantic::{ScopeKind, ScopeTree};
 
 fn span(sl: u32, el: u32, sb: usize, eb: usize) -> Span {
     Span::new(Position::new(sl, 1, sb), Position::new(el, 1, eb))
@@ -100,6 +96,13 @@ def py_unpack(pair):
 #[cfg(feature = "bundled-extra-langs")]
 #[test]
 fn p08_js_ts_destructuring_and_grammar_node_inventory() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use tarkik_core::FileId;
+    use tarkik_language::NodeCategory;
+    use tarkik_parser::ParserPool;
+    use tarkik_semantic::{SemanticAnalyzer, SymbolTable};
+
     let registry = Arc::new(LanguageRegistry::new());
     let pool = ParserPool::new(Arc::clone(&registry));
 
