@@ -299,10 +299,11 @@ limitations = []
 [[construct_support]]
 construct = "loop.infinite_detection"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Non-terminating loop heuristic not yet implemented (PR 4)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["construct_checks::tests::test_rust_unconditional_infinite_loop_detection"]
+last_verified_commit = "29e50ce"
+limitations = ["Lazy AST check detects unconditional `loop {}` without direct `break`/`return`; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "loop.async_iteration"
@@ -371,10 +372,11 @@ limitations = []
 [[construct_support]]
 construct = "fn.purity"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Side-effect/purity classification pending (PR 6)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["construct_checks::tests::test_rust_fn_purity_classification"]
+last_verified_commit = "29e50ce"
+limitations = ["Heuristic AST purity classifier (`&mut`, `unsafe`, I/O macros, mutating calls); interprocedural effect inference pending"]
 
 # --- 5. OOP ---
 [[construct_support]]
@@ -530,10 +532,11 @@ limitations = []
 [[construct_support]]
 construct = "err.swallowed_unhandled"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Swallowed exception rule pending (PR 4/PR 7)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["construct_checks::tests::test_python_swallowed_exception_detection"]
+last_verified_commit = "29e50ce"
+limitations = ["Lazy AST check detects `except ...: pass` / `...` handlers; CLI/MCP opt-in wiring pending"]
 
 # --- 8. Security Analysis (SEC-01..09) ---
 [[construct_support]]
