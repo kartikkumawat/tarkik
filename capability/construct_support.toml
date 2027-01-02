@@ -63,26 +63,29 @@ limitations = ["Go has no language-level default parameter values; variadic para
 [[construct_support]]
 construct = "decl.destructuring"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Destructured bindings not yet indexed as individual declarations"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_p08_constructs::p08_destructuring_and_rust_ownership_basics"]
+last_verified_commit = "20f7858"
+limitations = ["Tuple destructuring bindings tracked in DFG; full struct-pattern symbol indexing still pending"]
 
 [[construct_support]]
 construct = "decl.destructuring"
 language = "python"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Tuple/starred unpacking not yet indexed as individual declarations"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_p08_constructs::p08_destructuring_and_rust_ownership_basics"]
+last_verified_commit = "20f7858"
+limitations = ["Tuple unpacking bindings tracked in DFG; starred unpacking symbol indexing still pending"]
 
 [[construct_support]]
 construct = "decl.destructuring"
 language = "javascript"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Object/array destructuring not yet indexed as individual declarations"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_p08_constructs::p08_js_ts_destructuring_and_grammar_node_inventory"]
+last_verified_commit = "20f7858"
+limitations = ["Object/array destructuring bindings tracked in DFG; nested rest/default symbol indexing still pending"]
 
 [[construct_support]]
 construct = "decl.destructuring"
@@ -534,56 +537,56 @@ limitations = ["Swallowed exception rule pending (PR 4/PR 7)"]
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "rust"
-implementation = "partial"
-verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative"]
-last_verified_commit = "586cc2d"
-limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+DFG taint pending (PR 7)"]
+implementation = "supported"
+verification = "integration_verified"
+test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative", "taint_security_matrix::taint_sec_01_sql_injection_multi_hop_and_sanitizer_python_and_rust", "taint_security_matrix::taint_sec_cross_file_python_and_rust"]
+last_verified_commit = "20f7858"
+limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-file DFG taint analysis with sanitizer barriers; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "python"
-implementation = "partial"
-verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative"]
-last_verified_commit = "586cc2d"
-limitations = ["Line-based SEC-01 verified with positive/negative fixtures; AST+DFG taint pending (PR 7)"]
+implementation = "supported"
+verification = "integration_verified"
+test_ids = ["security_baseline_matrix::sec_01_sql_injection_positive_and_negative", "taint_security_matrix::taint_sec_01_sql_injection_multi_hop_and_sanitizer_python_and_rust", "taint_security_matrix::taint_sec_cross_file_python_and_rust"]
+last_verified_commit = "20f7858"
+limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-file DFG taint analysis with sanitizer barriers; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "javascript"
-implementation = "partial"
-verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
-last_verified_commit = "243ded3"
-limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
+implementation = "supported"
+verification = "integration_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative", "taint_security_matrix::taint_sec_js_ts_tsx_and_go"]
+last_verified_commit = "20f7858"
+limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-file DFG taint analysis with sanitizer barriers; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "typescript"
-implementation = "partial"
-verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
-last_verified_commit = "243ded3"
-limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
+implementation = "supported"
+verification = "integration_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative", "taint_security_matrix::taint_sec_js_ts_tsx_and_go"]
+last_verified_commit = "20f7858"
+limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-file DFG taint analysis with sanitizer barriers; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "tsx"
-implementation = "partial"
-verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
-last_verified_commit = "243ded3"
-limitations = ["Fast line-based SEC-01 supports template literals & concat; full cross-file DFG taint wiring pending"]
+implementation = "supported"
+verification = "integration_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative", "taint_security_matrix::taint_sec_js_ts_tsx_and_go"]
+last_verified_commit = "20f7858"
+limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-file DFG taint analysis with sanitizer barriers; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.sql_injection"
 language = "go"
-implementation = "partial"
-verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
-last_verified_commit = "243ded3"
-limitations = ["Fast line-based SEC-01 supports fmt.Sprintf & concat; full cross-file DFG taint wiring pending"]
+implementation = "supported"
+verification = "integration_verified"
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative", "taint_security_matrix::taint_sec_js_ts_tsx_and_go"]
+last_verified_commit = "20f7858"
+limitations = ["Supports fast line-based SEC-01 and lazy intra-procedural/cross-file DFG taint analysis with sanitizer barriers; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.command_injection"
@@ -598,9 +601,9 @@ construct = "sec.command_injection"
 language = "python"
 implementation = "partial"
 verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_02a_command_injection_positive_and_negative"]
-last_verified_commit = "586cc2d"
-limitations = ["Line-based SEC-02a verified on Python; AST+DFG taint pending (PR 7)"]
+test_ids = ["security_baseline_matrix::sec_02a_command_injection_positive_and_negative", "taint_security_matrix::taint_sec_02_06_08_python"]
+last_verified_commit = "20f7858"
+limitations = ["Line-based SEC-02a and lazy DFG taint analysis verified on Python; CLI/MCP opt-in wiring pending"]
 
 [[construct_support]]
 construct = "sec.path_traversal"
@@ -676,9 +679,9 @@ construct = "sec.ssrf"
 language = "python"
 implementation = "partial"
 verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
-last_verified_commit = "243ded3"
-limitations = ["Flags dynamic requests.get URLs; host-allowlist DFG analysis pending"]
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative", "taint_security_matrix::taint_sec_02_06_08_python"]
+last_verified_commit = "20f7858"
+limitations = ["Flags dynamic requests.get URLs via line-based SEC-06 and lazy DFG taint; host-allowlist analysis pending"]
 
 [[construct_support]]
 construct = "sec.weak_crypto_rng"
@@ -694,9 +697,9 @@ construct = "sec.unsafe_deserialization"
 language = "python"
 implementation = "partial"
 verification = "unit_verified"
-test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative"]
-last_verified_commit = "243ded3"
-limitations = ["Flags pickle.load(s), yaml.load without SafeLoader, and eval"]
+test_ids = ["security_baseline_matrix::sec_01_to_09_js_ts_tsx_go_and_html_positive_and_negative", "taint_security_matrix::taint_sec_02_06_08_python"]
+last_verified_commit = "20f7858"
+limitations = ["Flags pickle.load(s), yaml.load without SafeLoader, and eval via line-based SEC-08 and lazy DFG taint"]
 
 [[construct_support]]
 construct = "sec.csrf_cors"
@@ -720,10 +723,11 @@ limitations = []
 [[construct_support]]
 construct = "adv.ownership_borrowing"
 language = "rust"
-implementation = "missing"
-verification = "not_tested"
-test_ids = []
-limitations = ["Lifetime/borrow relationship extraction pending (PR 8)"]
+implementation = "partial"
+verification = "unit_verified"
+test_ids = ["conformance_p08_constructs::p08_destructuring_and_rust_ownership_basics"]
+last_verified_commit = "20f7858"
+limitations = ["Basic mutable parameter and borrow bindings tracked in DFG; full lifetime/borrow-checker analysis still pending"]
 
 [[construct_support]]
 construct = "adv.css_keyframes_selectors"
