@@ -136,6 +136,66 @@ export function destructure(user, items) {
         );
     }
 
+    // TypeScript object & array destructuring with type annotations
+    let ts_destruct_src = r#"
+export function destructureTs(user: { id: number; name: string }, items: number[]) {
+    const { id, name } = user;
+    const [first, second] = items;
+    return [id, name, first, second];
+}
+"#;
+    let ts_grammar = registry
+        .get(SupportedLanguage::TypeScript)
+        .unwrap()
+        .tree_sitter_language();
+    let ts_dfgs = extract_function_dfgs_with_language(
+        SupportedLanguage::TypeScript,
+        ts_grammar,
+        ts_destruct_src.as_bytes(),
+    )
+    .expect("ts dfg");
+    let ts_fn = ts_dfgs
+        .iter()
+        .find(|d| d.key.fn_name == "destructureTs")
+        .expect("destructureTs");
+    for expected in ["id", "name", "first", "second"] {
+        assert!(
+            ts_fn.bindings.iter().any(|b| b.name == expected),
+            "missing TS destructured binding '{expected}': {:?}",
+            ts_fn.bindings
+        );
+    }
+
+    // TSX component props destructuring
+    let tsx_destruct_src = r#"
+type CardProps = { title: string; active: boolean };
+export function Card(props: CardProps) {
+    const { title, active } = props;
+    return active ? <h1>{title}</h1> : null;
+}
+"#;
+    let tsx_grammar = registry
+        .get(SupportedLanguage::Tsx)
+        .unwrap()
+        .tree_sitter_language();
+    let tsx_dfgs = extract_function_dfgs_with_language(
+        SupportedLanguage::Tsx,
+        tsx_grammar,
+        tsx_destruct_src.as_bytes(),
+    )
+    .expect("tsx dfg");
+    let tsx_fn = tsx_dfgs
+        .iter()
+        .find(|d| d.key.fn_name == "Card")
+        .expect("Card");
+    for expected in ["title", "active"] {
+        assert!(
+            tsx_fn.bindings.iter().any(|b| b.name == expected),
+            "missing TSX destructured prop binding '{expected}': {:?}",
+            tsx_fn.bindings
+        );
+    }
+
     // TS abstract_method_signature indexed as Method + ABSTRACT flag
     let ts_src = r#"
 export abstract class Service {
