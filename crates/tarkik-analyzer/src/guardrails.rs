@@ -660,6 +660,22 @@ fn scan_migration_drop_events(
             }
         }
     }
+    events.sort_by(|a, b| {
+        (
+            a.file_path.as_str(),
+            a.line,
+            a.table.as_str(),
+            a.column.as_str(),
+            a.kind_label.as_str(),
+        )
+            .cmp(&(
+                b.file_path.as_str(),
+                b.line,
+                b.table.as_str(),
+                b.column.as_str(),
+                b.kind_label.as_str(),
+            ))
+    });
     events
 }
 
